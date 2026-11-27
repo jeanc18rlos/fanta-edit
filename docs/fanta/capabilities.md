@@ -40,9 +40,12 @@ represent. Trigger inputs and a state-machine view are deferred.
 
 Draw includes joining, closing and simplifying vector paths, segment bending,
 path reversal, breaking at an anchor and curved-anchor deletion. The
-[website exporter](website-export.md) packages a saved design with an explicitly
-supplied Fanta-JS runtime. Signed updates have settings, menu and About controls;
-release setup and end-to-end installation still require a published signed feed.
+[website exporter](website-export.md) writes a saved design as a static website
+that shows every page and plays the prototype and its motion clips, using a
+`fanta-runtime` build from Fanta-JS; with `--basic-auth` the site asks for a
+password on Vercel, Cloudflare Pages, Netlify or a local preview. Signed
+updates have settings, menu and About controls; release setup and end-to-end
+installation still require a published signed feed.
 These source additions have not been exercised in the installed app.
 
 ## Projects, pages and source

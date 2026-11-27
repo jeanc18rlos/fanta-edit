@@ -7,7 +7,7 @@
 - Added motion exports as a Claude Motion Stage package, MP4 (with ffmpeg), GIF and PNG frames.
 - Improved vector path joining, closing, simplification, segment bending and anchor editing.
 - Improved canvas speed on image-heavy pages: images decode off the render thread, at the size they are drawn.
-- Added a command-line website exporter using an explicitly supplied Fanta-JS runtime.
+- Added a command-line website exporter that plays the prototype and can ask for a password on Vercel, Cloudflare Pages, Netlify or a local preview.
 - Removed the unused RevenueCat integration; current billing uses Polar on the web.
 
 Release signing setup, backend feed verification, Fanta-JS playback/packaging and
