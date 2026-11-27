@@ -109,6 +109,15 @@ npx wrangler pages secret put FANTA_SITE_PASSWORD --project-name my-design
 npx wrangler pages deploy public --project-name my-design --branch main
 ```
 
+Then set the project to fail closed: in the Cloudflare dashboard, open Workers
+& Pages, select the project, go to Settings > Runtime > Fail open / closed and
+choose Fail closed. On the Workers Free plan, the account's Workers and
+Functions share 100,000 requests a day, and every request to the site counts,
+wrong passwords included. Once they are used up, a project that fails open
+serves `public/` without asking for the password until midnight UTC; one that
+fails closed shows an error page instead. A paid Workers plan has no daily
+limit.
+
 **Netlify:** `read -rs` takes the passphrase without showing it.
 
 ```sh
@@ -136,13 +145,16 @@ for a password: whoever has the link sees the design. Netlify's `_headers`
 basic auth is not used, because it needs the password in a file.
 
 Re-exporting rewrites `public/` and the files above and keeps everything else,
-such as the hosts' `.vercel/`, `.netlify/` and `.wrangler/` folders. A
-non-empty output folder without `public/`, such as an export made without
-`--basic-auth`, is refused.
+such as the hosts' `.vercel/`, `.netlify/` and `.wrangler/` folders. Any other
+non-empty output folder is refused: an earlier `--basic-auth` export is
+recognized by `public/` beside `site-auth.mjs`, so neither an export made
+without `--basic-auth` nor another project that has a `public/` folder is
+overwritten.
 
 The adapters follow each host's documentation as read in November 2026; the
 tests do not deploy them. Deploy once and check that the site asks for the
-password before you share the link.
+password before you share the link, and on Cloudflare Pages that the project
+fails closed.
 
 ## Tests
 

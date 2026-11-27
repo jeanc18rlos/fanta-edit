@@ -10,13 +10,15 @@ use crate::{SiteError, create_directory, write};
 /// The folder, inside the output, that holds the site itself.
 pub const SITE_DIRECTORY: &str = "public";
 
+/// The shared password check. Beside `public/` it marks an earlier protected
+/// export, so a re-export never replaces another project's `package.json` or
+/// `README.md` just because that project also has a `public/` folder.
+const CHECK_FILE: &str = "site-auth.mjs";
+
 /// The files written beside `public/`. A re-export rewrites these and nothing
 /// else, so a host's link state (`.vercel/`, `.netlify/`, `.wrangler/`) stays.
 const HOSTING_FILES: [(&str, &str); 9] = [
-    (
-        "site-auth.mjs",
-        include_str!("../assets/hosting/site-auth.mjs"),
-    ),
+    (CHECK_FILE, include_str!("../assets/hosting/site-auth.mjs")),
     (
         "middleware.js",
         include_str!("../assets/hosting/middleware.js"),
@@ -43,7 +45,8 @@ const HOSTING_FILES: [(&str, &str); 9] = [
 ];
 
 /// The `public/` folder to export the site into. `output` must be missing,
-/// empty or an earlier protected export, checked before anything is written.
+/// empty or an earlier protected export (`public/` beside `site-auth.mjs`),
+/// checked before anything is written.
 pub fn site_directory(output: &Path) -> Result<PathBuf, SiteError> {
     let site = output.join(SITE_DIRECTORY);
     let occupied = match std::fs::read_dir(output) {
@@ -56,7 +59,7 @@ pub fn site_directory(output: &Path) -> Result<PathBuf, SiteError> {
             });
         }
     };
-    if occupied && !site.is_dir() {
+    if occupied && !(site.is_dir() && output.join(CHECK_FILE).is_file()) {
         return Err(SiteError::OccupiedProtectedOutput(output.to_owned()));
     }
     Ok(site)

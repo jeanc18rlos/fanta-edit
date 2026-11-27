@@ -78,7 +78,7 @@ pub enum SiteError {
     )]
     OccupiedOutput(PathBuf),
     #[error(
-        "{} is not empty and is not a previous password-protected Fanta site export (it has no public/ folder)",
+        "{} is not empty and is not a previous password-protected Fanta site export, which holds public/ beside site-auth.mjs",
         .0.display()
     )]
     OccupiedProtectedOutput(PathBuf),

@@ -148,7 +148,7 @@ fn a_protected_export_holds_no_password_and_keeps_the_hosting_files_outside_publ
 }
 
 #[test]
-fn a_re_export_keeps_host_link_state_and_an_unrelated_folder_is_refused()
+fn a_re_export_keeps_host_link_state_and_unrelated_folders_are_refused()
 -> Result<(), Box<dyn Error>> {
     let project = project()?;
     let runtime = runtime()?;
@@ -183,13 +183,21 @@ fn a_re_export_keeps_host_link_state_and_an_unrelated_folder_is_refused()
 
     let unrelated = tempfile::tempdir()?;
     std::fs::write(unrelated.path().join("index.html"), "mine")?;
-    let refused = export(project.path(), runtime.path(), unrelated.path())?;
-    assert!(!refused.status.success());
-    let message = String::from_utf8_lossy(&refused.stderr);
-    assert!(message.contains("no public/ folder"), "{message}");
-    assert_eq!(
-        files(unrelated.path())?.into_keys().collect::<Vec<_>>(),
-        [PathBuf::from("index.html")]
-    );
+    let web_app = tempfile::tempdir()?;
+    std::fs::create_dir(web_app.path().join("public"))?;
+    for name in ["package.json", "README.md", "middleware.js"] {
+        std::fs::write(web_app.path().join(name), "mine")?;
+    }
+    for folder in [unrelated.path(), web_app.path()] {
+        let before = files(folder)?;
+        let refused = export(project.path(), runtime.path(), folder)?;
+        assert!(!refused.status.success(), "{}", folder.display());
+        let message = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            message.contains("is not a previous password-protected Fanta site export"),
+            "{message}"
+        );
+        assert_eq!(files(folder)?, before, "{}", folder.display());
+    }
     Ok(())
 }

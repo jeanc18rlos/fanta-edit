@@ -12,7 +12,8 @@ someone can guess. Everyone shares the one password. To revoke access, change
 it and deploy again.
 
 Run the commands below in this folder. Deploy once and check that the site
-asks for the password before you share the link.
+asks for the password before you share the link. On Cloudflare Pages, also set
+the project to fail closed, as its section explains.
 
 ## Vercel
 
@@ -35,6 +36,15 @@ npx wrangler pages deploy public --project-name my-design --branch main
 
 Wrangler uploads `functions/` from the folder it runs in. Uploads from the
 Cloudflare dashboard do not run Functions, so they cannot protect the site.
+
+Before you share the link, set the project to fail closed: in the Cloudflare
+dashboard, open Workers & Pages, select the project, go to Settings > Runtime >
+Fail open / closed and choose Fail closed. On the Workers Free plan, the
+account's Workers and Functions share 100,000 requests a day, and every
+request to the site counts, wrong passwords included. Once they are used up, a
+project that fails open serves `public/` without asking for the password until
+midnight UTC; one that fails closed shows an error page instead. A paid
+Workers plan has no daily limit.
 
 ## Netlify
 
