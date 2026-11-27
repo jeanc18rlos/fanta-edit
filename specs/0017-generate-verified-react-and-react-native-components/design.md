@@ -1,0 +1,194 @@
+# Design: Generate verified React and React Native components
+
+## Approach
+
+Three pieces, each in the layer it belongs to:
+
+| Piece | Where | Layer |
+| --- | --- | --- |
+| Generator: IR, theme, React and React Native emitters, stories, tests, manifest | new crate `crates/fanta-codegen` (lib `src/fanta_codegen.rs`, Apache-2.0) | persistence (Skia-free; uses `fanta-doc` and `fanta-format`'s CSS helpers) |
+| CLI: open headlessly, render goldens, write safely | `fanta-codegen` bin in `crates/fanta-site` | hosts |
+| App: Export Code, terminal | `crates/fanta` (composition root) | app |
+
+The JavaScript and configuration templates are assets of `fanta-codegen`
+(`include_str!`), per ADR 0036.
+
+### Generator
+
+`fanta_codegen::generate(doc, assets, options, render) -> Generation` returns
+`files: BTreeMap<String, Vec<u8>>`, `goldens: Vec<GoldenRequest>` (story id,
+node id, modes, scale) and the manifest. `render` is
+`Option<&dyn fanta_format::project::WebRenderSource>`, the trait
+`fanta-headless` already implements, for raster fallbacks and boolean
+outlines. Nothing here renders goldens.
+
+The IR is built once from the settled document and both emitters read it:
+
+- `CodeModule { theme, components, screens, assets, findings }`
+- `CodeComponent { design ids (set, defs, roots), name, level, dir, props,
+  interaction_axis, variants, stories }`
+- `CodeNode { design_id, name, element (Box, Text, Image, Svg, Instance,
+  Raster), layout (Flex, Grid, Free), sizing per axis (Fixed, Hug, Fill),
+  position (InFlow, Absolute), declarations [(property, Token or Literal)],
+  text, visible, mode_pins, instance, children, findings }`
+
+Naming: the last `/` segment of the set or definition name, PascalCase,
+unique. Levels per R4. Variants: each member's tree is aligned with the
+default member by the rule `componentize` uses (same kinds, same child
+order); aligned members become one tree with per-member class sets emitted
+through `cva`; members that do not align become a switch, with a finding.
+Instances: axis values and `prop_values` become props; an override on a node
+a text or boolean property drives becomes that prop; any other override
+inlines the expanded instance (`expand_instance`), with a finding.
+
+### Theme
+
+Shared by both targets, under `theme/` in the workspace:
+
+- `tokens.css`: `--<collection>-<variable>` per variable (names from
+  `fanta_format`'s `slugify`, collisions suffixed `-2`, `-3` in id order),
+  `:root` for the active or default mode, `.<collection>--<mode>` per mode,
+  aliases as `var(--target)`, floats in `px` unless the variable feeds
+  opacity, typography variables split into family, size, line height,
+  weight and letter spacing, and one `@font-face` per copied font file.
+- `tailwind.theme.cjs`: `theme.extend` with `colors`, `spacing`,
+  `borderRadius`, `borderWidth`, `opacity`, `fontFamily` and `fontSize`
+  tuples, all as `var()` values, plus a `px` spacing scale so web (16 px
+  rem) and NativeWind (14 px rem) agree.
+- `tokens.json`: the token list with modes, for tools.
+
+The web package loads it with Tailwind 4's `@config`; the native package
+spreads it into a Tailwind 3 configuration with `nativewind/preset`. A mode
+pin on a frame becomes its mode class.
+
+### Generated workspace
+
+```
+<out>/
+  package.json            npm workspaces: web, native; scripts test, storybook
+  fanta-codegen.json      manifest: components, screens, file hashes, findings
+  README.md               how to run, regenerate, and what is generated
+  .github/workflows/design-system.yml
+  theme/                  tokens.css, tailwind.theme.cjs, tokens.json, fonts/
+  goldens/<story-id>.png  engine renders, scale 1
+  web/                    React 19, Vite, Tailwind 4, Storybook 10, Playwright
+    src/components/<level>/<Name>/{<Name>.tsx,<Name>.stories.tsx,index.ts}
+    src/screens/<Screen>/{<Screen>.tsx,<Screen>.stories.tsx}
+    src/app/{App.tsx,routes.ts} src/main.tsx src/index.ts src/lib/cn.ts
+    .storybook/{main.ts,preview.tsx}
+    tests/{golden,a11y,flows}.spec.ts tests/stories.json playwright.config.ts
+  native/                 Expo (pinned SDK), NativeWind 4, expo-router,
+                          react-native-svg, Storybook on react-native-web
+    app/{_layout.tsx,index.tsx,<screen>.tsx}
+    src/components/..., src/screens/...
+    .storybook/ tests/ playwright.config.ts
+```
+
+Story ids are computed by the generator with Storybook's sanitising rule
+(`title` like `Atoms/Button`, export name like `StateHover`), so
+`goldens/<story-id>.png` and `tests/stories.json` (story id, golden, width,
+height, offset) need no Storybook run. Each story renders inside a fixed box
+of the golden's size with the node at the golden's offset (shadows and
+strokes outside the node's bounds included). Interaction variants are
+rendered with their explicit prop, so the golden test needs no pointer.
+
+### Tests in the package
+
+- `golden.spec.ts`: for every entry in `stories.json`, open
+  `iframe.html?id=<id>` from the built Storybook at device scale 1 with
+  animations off and fonts loaded, screenshot the story box with a
+  transparent background, and compare with `goldens/<id>.png` through
+  Playwright's `toHaveScreenshot` (`snapshotPathTemplate` points at
+  `goldens/`, `updateSnapshots: "none"`, so a run never rewrites a design
+  golden). The threshold and mismatch budget are A4's calibration.
+- `a11y.spec.ts`: `@axe-core/playwright` on every story; serious and
+  critical violations fail and name the rule.
+- `flows.spec.ts`: one test per navigate-on-click reaction: open the source
+  screen's route, click `[data-fanta-id=…]`, expect the target screen.
+
+### React Native
+
+Same IR. Elements map to `View`, `Text` (all text inside `Text`), `Image`,
+`Pressable` and `react-native-svg`; `className` through NativeWind; modes by
+the mode class on the root; `data-fanta-id` becomes `testID`. Grid becomes
+nested flex rows; inset shadows, blend modes, masks and filters fall back to
+the engine image. Stories run in Storybook's react-native-web framework, so
+the golden, accessibility tests and Chromatic work as on the web, labelled
+as a browser rendering.
+
+### CLI
+
+`fanta-codegen <project> <out> [--target web|native|all] [--offline]
+[--font-dir <dir>]` in `crates/fanta-site`: open with `HeadlessProject`,
+build `ProjectRenderSource`, call `generate`, then:
+
+1. Refuse an output inside the project tree other than `exports/`, and a
+   non-empty output without `fanta-codegen.json`.
+2. Write each file unless its bytes on disk differ from the hash the
+   previous manifest recorded (an edit by the team), in which case keep it
+   and report it. Goldens and stories always refresh.
+3. Render each `GoldenRequest` with `fanta_headless::export::export_node`
+   (`ExportSizing::Scale(1.0)`, a clone of the document with the story's
+   modes active), offline.
+4. Copy the font faces the text uses with `FontLibrary` and
+   `requested_faces`.
+
+### App
+
+`ExportCode` and `ExportWebsite` (spec 0016) live in `fanta_actions::fanta`
+and the Design menu, handled in the `fanta` crate because `fig_viewer` may
+not depend on hosts. Export Code clones the open document and assets,
+generates in the background into `<project>/exports/code/`, shows a notice,
+and offers "Open in Terminal", which calls `Workspace::spawn_in_terminal`
+in the export folder.
+
+The terminal: `TerminalPanel::load` returns to `initialize_panels` under
+`not(feature = "mac_app_store")`; View › Terminal; `terminal_panel` and
+`workspace::NewTerminal` leave the palette's hidden list; macOS
+`` ctrl-` `` binds `terminal_panel::Toggle` again; the dead "Spawn Task"
+item leaves the terminal's "+" menu.
+
+### The proof
+
+`script/prove-design-flow` builds the two CLIs, generates the sample design
+system (`docs/samples/design-system`, an FNX project with light and dark
+tokens, text styles, atoms, a molecule, an organism, two screens and the
+navigation between them), installs with frozen lockfiles, builds both
+Storybooks, runs the package tests on both, and exports the Expo web build.
+The `web` job in Check runs it on Ubuntu.
+
+## Interfaces and data
+
+- `fanta_codegen::generate(&Doc, &RawAssets, &Options, Option<&dyn WebRenderSource>) -> Generation`
+- `Options { targets, project_name }`
+- Manifest `fanta-codegen.json`: `{ "format": "fanta-codegen", "version": 1,
+  "project": …, "components": [{ "name", "level", "design": "n_…", "files",
+  "hash" }], "screens": [...], "files": { path: sha256 }, "findings": [...] }`
+- Story parameters: `parameters.fanta = { node: "n_…", golden: "<id>.png" }`
+
+## Alternatives
+
+- **Hover and press by pointer simulation in the golden test.** Fragile
+  timing; explicit props render the same classes deterministically.
+- **Commit the generated sample.** Large and platform-dependent goldens; the
+  flow script regenerates it instead.
+- **Only a Tailwind 4 `@theme`.** NativeWind 4 cannot read it; one Tailwind
+  3-shaped theme serves both until NativeWind 5.
+
+## Risks
+
+- **Text metrics** differ between Skia and Chromium; tolerances may hide
+  small colour changes. The difference images and spec 0010's style score
+  (its T2) cover that later.
+- **JavaScript tool churn**: every version is pinned in the templates and
+  updated by Dependabot in generated repositories.
+- **Large designs**: many variants times modes make many goldens; generation
+  time grows linearly and is reported.
+- **Imported `.fig` files** yield fewer props (ADR 0034 consequences).
+
+## Verification
+
+- A1 to A3, A8, A9: `cargo test -p fanta-codegen` (expected-output files for
+  code-built fixtures, determinism) and `cargo test -p fanta-site`.
+- A4 to A7, A11: `script/prove-design-flow` locally and in the `web` job.
+- A10: mounted GPUI tests in the `fanta` crate.
