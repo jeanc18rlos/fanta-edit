@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
@@ -34,14 +34,24 @@ struct Arguments {
     /// Site title; defaults to the document title.
     #[arg(long)]
     title: Option<String>,
+    /// Write the site into OUTPUT/public/ and, beside it, the files that make
+    /// Vercel, Cloudflare Pages, Netlify or the local serve.mjs ask for a
+    /// password first. The password is the host's FANTA_SITE_PASSWORD secret;
+    /// the export never contains it.
+    #[arg(long)]
+    basic_auth: bool,
 }
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
+    let site = if arguments.basic_auth {
+        fanta_site::hosting::site_directory(&arguments.output)?
+    } else {
+        arguments.output.clone()
+    };
     if arguments.plain {
-        let report =
-            fanta_site::web::export_web(&arguments.project, Some(&arguments.output))?;
-        println!("Exported plain web files to {}", arguments.output.display());
+        let report = fanta_site::web::export_web(&arguments.project, Some(&site))?;
+        println!("Exported plain web files to {}", site.display());
         for page in &report.pages {
             match &page.error {
                 None => println!("  page  {}  {}", page.slug, page.name),
@@ -57,7 +67,7 @@ fn main() -> Result<()> {
         for warning in &report.warnings {
             eprintln!("warning: {warning}");
         }
-        return Ok(());
+        return finish_hosting(arguments.basic_auth, &arguments.output);
     }
     let mut substitutions = BTreeMap::new();
     for substitution in &arguments.substitutions {
@@ -82,14 +92,9 @@ fn main() -> Result<()> {
         substitutions,
         download_fonts: !arguments.offline,
     };
-    let report =
-        fanta_site::export_project(&arguments.project, &arguments.output, &assets, &options)?;
+    let report = fanta_site::export_project(&arguments.project, &site, &assets, &options)?;
 
-    println!(
-        "Exported {:?} to {}",
-        report.title,
-        arguments.output.display()
-    );
+    println!("Exported {:?} to {}", report.title, site.display());
     for page in &report.pages {
         println!("  page  {}/  {}", page.slug, page.name);
     }
@@ -109,8 +114,23 @@ fn main() -> Result<()> {
         }
     }
     println!(
-        "Runtime bundle: {} KiB. Upload the whole directory to any static host.",
+        "Runtime bundle: {} KiB.",
         report.bundle_bytes.div_ceil(1024)
+    );
+    finish_hosting(arguments.basic_auth, &arguments.output)
+}
+
+/// With `--basic-auth`, the files that ask for the password go beside the
+/// site only once it exported without errors.
+fn finish_hosting(basic_auth: bool, output: &Path) -> Result<()> {
+    if !basic_auth {
+        println!("Upload the whole directory to any static host.");
+        return Ok(());
+    }
+    fanta_site::hosting::write_hosting_files(output)?;
+    println!(
+        "Visitors need a password: set FANTA_SITE_PASSWORD on the host as {} explains.",
+        output.join("README.md").display()
     );
     Ok(())
 }

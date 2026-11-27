@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
+pub mod hosting;
 pub mod web;
 
 pub const SITE_FORMAT: &str = "fanta-site";
@@ -76,6 +77,11 @@ pub enum SiteError {
         .0.display()
     )]
     OccupiedOutput(PathBuf),
+    #[error(
+        "{} is not empty and is not a previous password-protected Fanta site export (it has no public/ folder)",
+        .0.display()
+    )]
+    OccupiedProtectedOutput(PathBuf),
 }
 
 /// How fonts are chosen for an export and what the site is called.
