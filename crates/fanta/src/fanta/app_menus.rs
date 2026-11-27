@@ -17,6 +17,8 @@ pub fn app_menus() -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("File Tree", fanta_actions::project_panel::ToggleFocus),
         MenuItem::action("Git Changes", git_ui::git_panel::ToggleFocus),
+        #[cfg(not(feature = "mac_app_store"))]
+        MenuItem::action("Terminal", terminal_view::terminal_panel::Toggle),
         MenuItem::separator(),
         MenuItem::action("Toggle Agent Panel", fanta_actions::assistant::Toggle),
         MenuItem::action("Toggle Threads Rail", workspace::ToggleWorkspaceSidebar),
@@ -142,6 +144,9 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Export MP4 Video…", fig_viewer::ExportMotionVideo),
                 MenuItem::action("Export GIF…", fig_viewer::ExportMotionGif),
                 MenuItem::action("Export PNG Frames…", fig_viewer::ExportMotionFrames),
+                MenuItem::separator(),
+                MenuItem::action("Export Website…", fanta_actions::fanta::ExportWebsite),
+                MenuItem::action("Export Code…", fanta_actions::fanta::ExportCode),
             ],
         },
         Menu {

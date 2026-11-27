@@ -1,0 +1,206 @@
+{
+  "format": "fanta-codegen",
+  "version": 1,
+  "project": "Design System",
+  "components": [
+    {
+      "name": "Button",
+      "level": "atoms",
+      "design": "n_00000000000000000000000005",
+      "files": [
+        "web/src/components/atoms/Button/Button.stories.tsx",
+        "web/src/components/atoms/Button/Button.tsx",
+        "web/src/components/atoms/Button/index.ts"
+      ],
+      "hash": "fbb68fff79e28dcc486bddb20f348f8c3d3ff4961410253565b26edde5f412b0"
+    },
+    {
+      "name": "Icon",
+      "level": "atoms",
+      "design": "n_0000000000000000000000000E",
+      "files": [
+        "web/src/components/atoms/Icon/Icon.stories.tsx",
+        "web/src/components/atoms/Icon/Icon.tsx",
+        "web/src/components/atoms/Icon/index.ts"
+      ],
+      "hash": "450240b0f2ef0696b9bc1d6bc740636fec1e4f88f3fe7d17fcead667d491e246"
+    },
+    {
+      "name": "Check",
+      "level": "atoms",
+      "design": "n_0000000000000000000000000G",
+      "files": [
+        "web/src/components/atoms/Check/Check.stories.tsx",
+        "web/src/components/atoms/Check/Check.tsx",
+        "web/src/components/atoms/Check/index.ts"
+      ],
+      "hash": "e7ec16bfc7ccbfb3c46c723fa667a692e4196cd24f75273aa1a6f027fe1a3b4d"
+    },
+    {
+      "name": "Card",
+      "level": "molecules",
+      "design": "n_0000000000000000000000000J",
+      "files": [
+        "web/src/components/molecules/Card/Card.stories.tsx",
+        "web/src/components/molecules/Card/Card.tsx",
+        "web/src/components/molecules/Card/index.ts"
+      ],
+      "hash": "879643fd72d9372c33852af567a8c4e7503bbb5efac4435afce488926e2e0372"
+    },
+    {
+      "name": "Header",
+      "level": "organisms",
+      "design": "n_0000000000000000000000000Q",
+      "files": [
+        "web/src/components/organisms/Header/Header.stories.tsx",
+        "web/src/components/organisms/Header/Header.tsx",
+        "web/src/components/organisms/Header/index.ts"
+      ],
+      "hash": "968da1b99f4743738911e93ee38df4cfe04070eebb3aa892a9ef86c6e861a690"
+    },
+    {
+      "name": "PageLayout",
+      "level": "templates",
+      "design": "n_0000000000000000000000000V",
+      "files": [
+        "web/src/components/templates/PageLayout/PageLayout.stories.tsx",
+        "web/src/components/templates/PageLayout/PageLayout.tsx",
+        "web/src/components/templates/PageLayout/index.ts"
+      ],
+      "hash": "04964940a12fda6a1fcf90fe2da36b843b75b4e398a3314fa0026204fd5aa4ee"
+    },
+    {
+      "name": "Badge",
+      "level": "atoms",
+      "design": "n_0000000000000000000000000Z",
+      "files": [
+        "web/src/components/atoms/Badge/Badge.stories.tsx",
+        "web/src/components/atoms/Badge/Badge.tsx",
+        "web/src/components/atoms/Badge/index.ts"
+      ],
+      "hash": "f73f4fd944c7d54bcdd76ddcdf8c268e922ead23ac9e04856902da5d2178277a"
+    }
+  ],
+  "screens": [
+    {
+      "name": "Home",
+      "design": "n_00000000000000000000000003",
+      "route": "/",
+      "files": [
+        "web/src/screens/Home/Home.stories.tsx",
+        "web/src/screens/Home/Home.tsx"
+      ],
+      "hash": "0c05e25a52ea5d6eb4fcdbed4d3b3250d075b8361d1b3cb15796d5ca333a771c",
+      "links": [
+        {
+          "node": "n_00000000000000000000000018",
+          "to": "/about"
+        },
+        {
+          "node": "n_0000000000000000000000001A",
+          "to": "/about"
+        }
+      ]
+    },
+    {
+      "name": "About",
+      "design": "n_00000000000000000000000004",
+      "route": "/about",
+      "files": [
+        "web/src/screens/About/About.stories.tsx",
+        "web/src/screens/About/About.tsx"
+      ],
+      "hash": "e717b18186701f76a551cd17e7594afdc58b38c11f82526a985daed1863b48ea",
+      "links": [
+        {
+          "node": "n_0000000000000000000000001D",
+          "to": "/"
+        }
+      ]
+    }
+  ],
+  "files": {
+    "theme/tailwind.theme.cjs": "7c06a90b5249c7dc4d9ff4a074a111423fd2ac70ea0671add14c2dd54c262f49",
+    "theme/tokens.css": "45b7ab9bf777d7c33636420b40cfe9afceab2b3bd641cd86aa238890a1b3281d",
+    "theme/tokens.json": "df2d5b791590f4add2f162e83b74234655e708177ddb0873b24377e7f4f41430",
+    "web/src/app/App.tsx": "db6c79ef744de359a8f56dfc50ee5dc43b7b45fd33c57a96d07dab905a970baa",
+    "web/src/app/routes.ts": "f2cf6a0af722c3cdfe71cefbae84ceb610dd83459805106050d08251ec50f744",
+    "web/src/assets/hero.png": "96a89aedaa591e812929132e8b23f8baf3920cedf38f9d2d5c86fc81b9dc862e",
+    "web/src/components/atoms/Badge/Badge.stories.tsx": "b2b469fc098bbadfa877edfc001adeb9bf5c9c6c99e78fe09e55ffbc5ebda43a",
+    "web/src/components/atoms/Badge/Badge.tsx": "3283dd4e921f5e7916112f910ccebef92f4fd7bade53c0b2355937f6d93e6529",
+    "web/src/components/atoms/Badge/index.ts": "86848a8356755e24fdfdff3d542b1555613c14b715132c8e7f1928600605bce9",
+    "web/src/components/atoms/Button/Button.stories.tsx": "20b383071a84cb414adedba8fd1403561184559d3f62ccf24ff26f041982d2cb",
+    "web/src/components/atoms/Button/Button.tsx": "15e7ceb6b87cb9bfcee8d2daf5ca4879b117ae6b207abdcc22d3bd63cb29a902",
+    "web/src/components/atoms/Button/index.ts": "3723c99ca55b2c62a17d407edfa668c85856888d2a37368bb04b43b2c91c2a1d",
+    "web/src/components/atoms/Check/Check.stories.tsx": "dd912f980caec6661991fe5138fa34291bb6c340e6860460afea9e6ad7f89cba",
+    "web/src/components/atoms/Check/Check.tsx": "b48b3f3132b9a58bb5168190f1d4fe40e77550b67eb1c92cb27e8cb8274e6340",
+    "web/src/components/atoms/Check/index.ts": "f659dd919496eeac33b2d11b23a266b678224fffe4a03b1605bd04edfb33dfb5",
+    "web/src/components/atoms/Icon/Icon.stories.tsx": "0d199dbf535a14dbf6fdc0a277eb53cd60983a9c2a245084ab44a238bcf4b694",
+    "web/src/components/atoms/Icon/Icon.tsx": "dd24d28ca30985f8326481726570c421c9c9fbef97a5c0d3ce27e0205b1fe39a",
+    "web/src/components/atoms/Icon/index.ts": "8e3e6c888a72b672b0db7f52a6199ba8afb9c150cabecb6001143ed5a06009d6",
+    "web/src/components/molecules/Card/Card.stories.tsx": "30023f58fd98e5763fe223ce2493c9b9b771cbe2cfa2b9c526b6bdeb95ed1278",
+    "web/src/components/molecules/Card/Card.tsx": "7b2bd8a4252f45026b3327fdf20425c7117e091ad452b328f05807ca27bddbf0",
+    "web/src/components/molecules/Card/index.ts": "5dd3b4b30400aef3175d962c75d5d10eccd40573c9d8508c14fc40095d6b2832",
+    "web/src/components/organisms/Header/Header.stories.tsx": "991d35fc5bb39deb28bb9e2d0e244023c80010b03ea7e61c4a4f128ae2ec0d69",
+    "web/src/components/organisms/Header/Header.tsx": "077fbe823ae8b65f19915e7c22d493964b81a023f25b053821ba4d7d8302b72e",
+    "web/src/components/organisms/Header/index.ts": "bb4477dd737999a9506d4df29fb8cc3239347ffc23a253305b28d2c7064d561f",
+    "web/src/components/templates/PageLayout/PageLayout.stories.tsx": "5060e2d9204747f8ee41cc92865098686ff692b9f460d7ddc4a306e9297ffc5b",
+    "web/src/components/templates/PageLayout/PageLayout.tsx": "bbe15423bf2c8f4aeb56891fbbe6cf5db1e10c22176bfc2ce8d9e12a2332d386",
+    "web/src/components/templates/PageLayout/index.ts": "91f36d88612ff0183761f7b0237a76460d72a8430319a954297b58167988c2c6",
+    "web/src/index.ts": "b70a5c3ffd2b3c64d07aefda1a98672946609cfd74d1b4e9dfafb29ae7565564",
+    "web/src/lib/cn.ts": "f3f47c68a4b42dd745e7316e36304967ed88ec64c280a83fb8bf6da29f792c3d",
+    "web/src/lib/golden-frame.tsx": "e67f6f438893a1d63f57fd335cfa6e8b5203b05e677b840a17fe296bd794bb7d",
+    "web/src/screens/About/About.stories.tsx": "5e80b2866ed38825753dec3101a09d9abe69f77084ccfa846f4e24c343938fc1",
+    "web/src/screens/About/About.tsx": "bd52c434b256f4b1b55e647ca7c22a9b1d019b9a41ecd2ed6265f3cf61b8f6c1",
+    "web/src/screens/Home/Home.stories.tsx": "1578c417752d05505b528937732c3b29966f7e8657558de91c933c1f2cc02848",
+    "web/src/screens/Home/Home.tsx": "934070e09f9fa1f78ebaa4885a874e614ba25dce0e4ddd142043191d452540fa",
+    "web/tests/stories.json": "3e54b897f6355f768e04552a1420cbbffaa89152455a8ee9ad3bd111e7312a84"
+  },
+  "findings": [
+    {
+      "node": "n_00000000000000000000000006",
+      "code": "a11y.target_size",
+      "message": "This 87 by 40 target is smaller than the 44 by 44 point target React Native needs"
+    },
+    {
+      "node": "n_00000000000000000000000008",
+      "code": "a11y.target_size",
+      "message": "This 87 by 40 target is smaller than the 44 by 44 point target React Native needs"
+    },
+    {
+      "node": "n_0000000000000000000000000S",
+      "code": "a11y.target_size",
+      "message": "This 44 by 24 target is smaller than the 44 by 44 point target React Native needs"
+    },
+    {
+      "node": "n_0000000000000000000000000Z",
+      "code": "variant.switch",
+      "message": "The variants of Badge do not share one structure, so the component switches between whole trees and the pointer shows no pseudo-class styles"
+    },
+    {
+      "node": "n_00000000000000000000000017",
+      "code": "instance.inlined",
+      "message": "This instance of Card overrides layers no component property exposes, so it is written out in place"
+    },
+    {
+      "node": "n_00000000000000000000000019",
+      "code": "a11y.contrast",
+      "message": "Text contrast 2.06:1 against #FFFFFF is below WCAG AA 4.5:1"
+    },
+    {
+      "node": "n_0000000000000000000000001A",
+      "code": "a11y.target_size",
+      "message": "This 16 by 16 target is smaller than the 24 by 24 CSS pixel target the web needs and the 44 by 44 points React Native needs"
+    },
+    {
+      "node": "n_0000000000000000000000001A",
+      "code": "interaction.unsupported",
+      "message": "Icon is not a button, so this click target cannot be reached with the keyboard"
+    },
+    {
+      "node": "n_0000000000000000000000001D",
+      "code": "a11y.target_size",
+      "message": "This 87 by 40 target is smaller than the 44 by 44 point target React Native needs"
+    }
+  ]
+}

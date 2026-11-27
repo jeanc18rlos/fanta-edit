@@ -1,6 +1,7 @@
 mod app_menus;
 #[cfg(feature = "mac_app_store")]
 mod app_store_billing;
+mod design_exports;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 pub mod mcp_stdio;
@@ -998,6 +999,23 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             }
         })?;
 
+        #[cfg(not(feature = "mac_app_store"))]
+        {
+            let terminal_panel = terminal_view::terminal_panel::TerminalPanel::load(
+                workspace_handle.clone(),
+                cx.clone(),
+            )
+            .await?;
+            workspace_handle.update_in(cx, |workspace, window, cx| {
+                if workspace
+                    .panel::<terminal_view::terminal_panel::TerminalPanel>(cx)
+                    .is_none()
+                {
+                    workspace.add_panel(terminal_panel, window, cx);
+                }
+            })?;
+        }
+
         anyhow::Ok(())
     })
 }
@@ -1466,6 +1484,7 @@ fn register_actions(
         });
     }
 
+    design_exports::register(workspace);
     workspace.register_action(sidebar::dump_workspace_info);
 
     #[cfg(debug_assertions)]
@@ -2956,5 +2975,111 @@ mod trust_tests {
         fs::write(root.join(".git"), "gitdir: /tmp/somewhere-else\n").expect("git file");
         assert!(!git_repository_cannot_execute_anything(&root));
         fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[cfg(all(test, not(feature = "mac_app_store")))]
+mod terminal_panel_tests {
+    use super::{app_menus, initialize_panels, reload_keymaps};
+    use command_palette_hooks::CommandPaletteFilter;
+    use gpui::{Focusable as _, MenuItem, TestAppContext, VisualTestContext};
+    use project::Project;
+    use std::time::Duration;
+    use terminal_view::{
+        TerminalView, default_working_directory,
+        terminal_panel::{self, TerminalPanel},
+    };
+    use workspace::{AppState, MultiWorkspace, Panel as _};
+
+    #[gpui::test]
+    async fn terminal_panel_toggle_opens_a_bottom_dock_shell_at_the_project_folder(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        // The shell really starts, so the project folder must exist on disk too.
+        let root =
+            std::env::temp_dir().join(format!("fanta-terminal-panel-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&root).expect("project folder");
+
+        let app_state = cx.update(AppState::test);
+        cx.update(|cx| {
+            language_model::init(cx);
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            project_panel::init(cx);
+            git_ui::init(cx);
+            terminal_view::init(cx);
+            command_palette_hooks::init(cx);
+            crate::hide_unshipped_actions_from_command_palette(cx);
+            reload_keymaps(cx, Vec::new());
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree_from_real_fs(&root, &root)
+            .await;
+        let project = Project::test(app_state.fs.clone(), [root.as_path()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("workspace window");
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        workspace
+            .update_in(cx, |_, window, cx| initialize_panels(window, cx))
+            .await
+            .expect("the workspace panels load");
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_handle(cx).focus(window, cx)
+        });
+        cx.simulate_keystrokes("ctrl-`");
+
+        let terminal_pane = workspace
+            .read_with(cx, |workspace, cx| workspace.panel::<TerminalPanel>(cx))
+            .and_then(|panel| panel.read_with(cx, |panel, _| panel.pane()))
+            .expect("the terminal panel is mounted");
+        for _ in 0..200 {
+            if terminal_pane.read_with(cx, |pane, _| pane.items_len() > 0) {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(50)).await;
+        }
+
+        workspace.read_with(cx, |workspace, cx| {
+            let bottom_dock = workspace.bottom_dock().read(cx);
+            assert!(bottom_dock.panel::<TerminalPanel>().is_some());
+            assert!(bottom_dock.is_open());
+            let item = terminal_pane
+                .read(cx)
+                .active_item()
+                .expect("the terminal panel spawned no shell");
+            assert!(
+                item.downcast::<TerminalView>().is_some(),
+                "the shell did not start: {}",
+                item.tab_content_text(0, cx)
+            );
+            assert_eq!(
+                default_working_directory(workspace, cx).as_deref(),
+                Some(root.as_path())
+            );
+        });
+
+        let view_menu = app_menus()
+            .into_iter()
+            .find(|menu| menu.name == "View")
+            .expect("View menu");
+        assert!(view_menu.items.iter().any(|item| matches!(
+            item,
+            MenuItem::Action { name, action, .. }
+                if name == "Terminal" && action.partial_eq(&terminal_panel::Toggle)
+        )));
+        cx.update(|_, cx| {
+            let filter = CommandPaletteFilter::try_global(cx).expect("command palette filter");
+            assert!(!filter.is_hidden(&terminal_panel::Toggle));
+            assert!(!filter.is_hidden(&workspace::NewTerminal::default()));
+        });
+
+        std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -31,6 +31,18 @@ FAST_CHECKS = [
     ("ui-feedback", ["script/check-ui-feedback"]),
     # Starts a server on a free loopback port; no network.
     ("serve-project", ["python3", "script/test-serve-project"]),
+    # The password check of a shared site and serve.mjs, which starts on a free
+    # loopback port. Files are named: Node 20 has no globs, and Node 22 reads a
+    # folder as a module.
+    (
+        "hosting-adapters",
+        [
+            "node",
+            "--test",
+            "crates/fanta-site/assets/hosting/site-auth.test.mjs",
+            "crates/fanta-site/assets/hosting/serve.test.mjs",
+        ],
+    ),
     ("typos", ["typos", "--config", "typos.toml"]),
     # Offline: the online audits need a GitHub token. Ignores are in zizmor.yml.
     ("zizmor", ["zizmor", "--offline", ".github/workflows", ".github/actions"]),
@@ -43,7 +55,7 @@ FAST_CHECKS = [
     ),
 ]
 # Seconds a check may take. Only a check that could wait forever needs one.
-TIMEOUTS = {"serve-project": 60}
+TIMEOUTS = {"serve-project": 60, "hosting-adapters": 60}
 
 
 def run(name, command, list_only):

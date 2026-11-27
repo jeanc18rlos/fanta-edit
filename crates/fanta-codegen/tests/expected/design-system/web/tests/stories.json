@@ -1,0 +1,222 @@
+[
+  {
+    "id": "atoms-badge--kind-info",
+    "golden": "atoms-badge--kind-info.png",
+    "width": 44.0,
+    "height": 26.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-badge--kind-warning",
+    "golden": "atoms-badge--kind-warning.png",
+    "width": 90.0,
+    "height": 26.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-button--size-large-state-default",
+    "golden": "atoms-button--size-large-state-default.png",
+    "width": 95.0,
+    "height": 48.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-button--size-large-state-default-theme-dark",
+    "golden": "atoms-button--size-large-state-default-theme-dark.png",
+    "width": 95.0,
+    "height": 48.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-button--size-large-state-hover",
+    "golden": "atoms-button--size-large-state-hover.png",
+    "width": 95.0,
+    "height": 48.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-button--size-large-state-hover-theme-dark",
+    "golden": "atoms-button--size-large-state-hover-theme-dark.png",
+    "width": 95.0,
+    "height": 48.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-button--size-small-state-default",
+    "golden": "atoms-button--size-small-state-default.png",
+    "width": 87.0,
+    "height": 40.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-button--size-small-state-default-theme-dark",
+    "golden": "atoms-button--size-small-state-default-theme-dark.png",
+    "width": 87.0,
+    "height": 40.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-button--size-small-state-hover",
+    "golden": "atoms-button--size-small-state-hover.png",
+    "width": 87.0,
+    "height": 40.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-button--size-small-state-hover-theme-dark",
+    "golden": "atoms-button--size-small-state-hover-theme-dark.png",
+    "width": 87.0,
+    "height": 40.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-check--default",
+    "golden": "atoms-check--default.png",
+    "width": 24.0,
+    "height": 24.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-icon--default",
+    "golden": "atoms-icon--default.png",
+    "width": 24.0,
+    "height": 24.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "atoms-icon--default-theme-dark",
+    "golden": "atoms-icon--default-theme-dark.png",
+    "width": 24.0,
+    "height": 24.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "molecules-card--default",
+    "golden": "molecules-card--default.png",
+    "width": 300.0,
+    "height": 160.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "molecules-card--default-theme-dark",
+    "golden": "molecules-card--default-theme-dark.png",
+    "width": 300.0,
+    "height": 160.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "organisms-header--default",
+    "golden": "organisms-header--default.png",
+    "width": 390.0,
+    "height": 64.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "organisms-header--default-theme-dark",
+    "golden": "organisms-header--default-theme-dark.png",
+    "width": 390.0,
+    "height": 64.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "screens-about--default",
+    "golden": "screens-about--default.png",
+    "width": 390.0,
+    "height": 844.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "screens-home--default",
+    "golden": "screens-home--default.png",
+    "width": 390.0,
+    "height": 844.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "screens-home--default-theme-dark",
+    "golden": "screens-home--default-theme-dark.png",
+    "width": 390.0,
+    "height": 844.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "templates-pagelayout--default",
+    "golden": "templates-pagelayout--default.png",
+    "width": 390.0,
+    "height": 600.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "id": "templates-pagelayout--default-theme-dark",
+    "golden": "templates-pagelayout--default-theme-dark.png",
+    "width": 390.0,
+    "height": 600.0,
+    "offset": [
+      0.0,
+      0.0
+    ]
+  }
+]
