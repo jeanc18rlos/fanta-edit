@@ -13,13 +13,17 @@ tool is left without files to show.
 - The FNX reader (`crates/fanta-format/src/project/read.rs`) resolves `asset`
   values in a pass over the decoded element before it is deserialized, which
   is where a path fails today with `invalid length`. A value that is not an
-  `AssetId` is validated (R3), read, hashed to an id the way `media.rs` mints
-  one, added to the asset map and recorded in `doc.asset_library` with its
-  path. A file that is missing or refused keeps a placeholder id derived from
-  the path, so the link survives a save.
+  `AssetId` is validated (R3), read, hashed with its path to an id the way
+  `media.rs` mints one (so two links never share an id, nor a link and a
+  stored asset), added to the asset map and recorded in `doc.asset_library`
+  with its path. A file that is missing or refused keeps a placeholder id
+  derived from the path, so the link survives a save.
 - The FNX writer writes the path for a linked asset and skips it when writing
-  `assets/<family>/` and the index. The export's `asset_hrefs`
-  (`crates/fanta-format/src/project/web.rs`) uses the path as the href.
+  `assets/<family>/` and the index. A save into a folder that lacks the file
+  (Save As, a new project, an import, the web export) stores a linked image,
+  video or sound in `assets/` and writes its id instead. The export's
+  `asset_hrefs` (`crates/fanta-format/src/project/web.rs`) uses the path as
+  the href.
 - `natural_size` becomes optional in the FNX decode and falls back to the
   node's size. `fanta-format` has no image decoder, so the real size is
   filled in by `fanta-headless`, which both hosts open projects through and

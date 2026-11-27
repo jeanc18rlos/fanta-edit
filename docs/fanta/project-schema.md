@@ -93,7 +93,7 @@ added, and an existing code never changes meaning.
 
 | Code | Meaning |
 | --- | --- |
-| `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded, or an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are |
+| `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded, or, when the editor or the engine opens the project, an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are, even when the file is repaired before the save |
 | `asset.unindexed` | A file in `assets/` named by an asset id that `assets/index.json` does not list (warning). It is loaded, and the next save lists it |
 | `edit.not_kept` | A hand edit to a node's SVG or CSS could not be applied, or sits where the loader does not read (an inline `style`); the next save regenerates it |
 | `edit.selector_outside_dialect` | A CSS rule's selector is not a single node id; the rule is regenerated on save |
@@ -144,12 +144,16 @@ versioned format handler; its source reference remains a small asset ID.
 
 An `asset` in FNX source can also name a file by its path relative to the
 project root, as in `<Image asset="images/photo.png" … />` or an image
-fill (ADR 0033). The loader reads the file, gives it the ID its bytes mint
-and records the path in `doc/asset_library.json` (`"path"`). A save writes
-the path back and leaves the file where it is: it is never copied into
-`assets/` or listed in the index. A path that leaves the project is refused
-and never read, and a linked file that is gone keeps a placeholder until it
-is back.
+fill (ADR 0033). The loader reads the file, gives it an ID minted from the
+path and the bytes, so a link never shares an ID with another link or with
+a stored asset, and records the path in `doc/asset_library.json`
+(`"path"`). A save writes the path back and leaves the file where it is: it
+is never copied into `assets/` or listed in the index. A save into a folder
+that does not hold the file (Save As, a new project, an import, the web
+export) stores a linked image, video or sound in that folder's `assets/`
+and names it by ID instead; it copies no other linked file. A path that
+leaves the project is refused and never read, and a linked file that is
+gone keeps a placeholder until it is back.
 
 ## Editing and recovery
 

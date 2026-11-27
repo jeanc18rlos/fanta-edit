@@ -1026,11 +1026,11 @@ fn bitmaps(doc: &Doc) -> Vec<(NodeId, fanta_doc::BitmapNode)> {
 /// as its pixel size, gives the check nothing to report, and keeps its path
 /// through a save, which leaves the file as it is and copies nothing into
 /// `assets/`. The web writer, which every save uses until spec 0015 T6,
-/// keeps the path too.
+/// keeps the path too. The link's id is not the id the same bytes get in
+/// the store, and the next load gives it again.
 #[test]
 fn an_image_linked_by_its_path_loads_and_keeps_its_path_through_a_save() {
     let photo = b"\x89PNG\r\n\x1a\nlinked photo".to_vec();
-    let asset = fanta_format::asset_id_for_bytes(&photo);
     for web in [false, true] {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
@@ -1052,7 +1052,8 @@ fn an_image_linked_by_its_path_loads_and_keeps_its_path_through_a_save() {
         let [(_, image)] = &bitmaps(&doc)[..] else {
             panic!("one image");
         };
-        assert_eq!(image.asset, asset);
+        let asset = image.asset;
+        assert_ne!(asset, fanta_format::asset_id_for_bytes(&photo));
         assert_eq!(image.natural_size, [64, 48]);
         assert_eq!(assets.get(&asset), Some(&photo));
         assert_eq!(
@@ -1345,4 +1346,299 @@ fn asset_store_problems_are_findings_and_a_save_leaves_the_files_alone() {
             );
         }
     }
+
+    // Repaired between the load and the save, as the repair skill tells an
+    // agent to do while a host keeps the project open: the load's finding
+    // keeps the file and its record, and the next load verifies it.
+    for (case, damage) in [("changed", changed), ("truncated", truncated)] {
+        for web in [false, true] {
+            let scratch = tempfile::tempdir().unwrap();
+            let root = scratch.path().canonicalize().unwrap();
+            copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+            let images: Vec<PathBuf> = files_in(&root.join("assets/images")).into_keys().collect();
+            let [photo] = &images[..] else {
+                panic!("the pristine project holds one image");
+            };
+            let original = fs::read(photo).unwrap();
+            let mut bytes = original.clone();
+            damage(&mut bytes);
+            fs::write(photo, bytes).unwrap();
+            let (doc, assets, session) =
+                fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+            assert_eq!(
+                summary(&session.open_warnings)[0]["code"],
+                "asset.damaged",
+                "{case}"
+            );
+            fs::write(photo, &original).unwrap();
+            if web {
+                fanta_format::write_web_project_tree(
+                    &root,
+                    &doc,
+                    &assets,
+                    None,
+                    &session.open_warnings,
+                )
+                .unwrap();
+            } else {
+                fanta_format::write_legacy_project_tree_with_warnings(
+                    &root,
+                    &doc,
+                    &assets,
+                    &session.open_warnings,
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                fs::read(photo).unwrap(),
+                original,
+                "{case}, web: {web}: the save kept the repaired file"
+            );
+            let (_, assets, session) =
+                fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+            assert_eq!(session.open_warnings, Vec::new(), "{case}, web: {web}");
+            assert_eq!(
+                assets.into_values().collect::<Vec<_>>(),
+                [original],
+                "{case}, web: {web}: the next load verifies it"
+            );
+        }
+    }
+}
+
+/// Spec 0015 R2: a linked file's id comes from its path and its bytes. Two
+/// links to equal bytes each keep their own path through a save, and a link
+/// to a copy of a stored asset neither takes that asset over nor removes its
+/// file, so an element that paints the stored asset keeps it.
+#[test]
+fn links_to_equal_bytes_keep_their_paths_and_the_stored_asset_its_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    let images: Vec<PathBuf> = files_in(&root.join("assets/images")).into_keys().collect();
+    let [stored] = &images[..] else {
+        panic!("the pristine project holds one image");
+    };
+    let bytes = fs::read(stored).unwrap();
+    let links = [
+        ("Left", "images/left.png"),
+        ("Right", "images/right.png"),
+        ("Copy", "images/copy.png"),
+    ];
+    fs::create_dir_all(root.join("images")).unwrap();
+    for (name, path) in links {
+        fs::write(root.join(path), &bytes).unwrap();
+        add_to_home(
+            &root,
+            &format!(
+                r#"<Image asset="{path}" name="{name}" x={{0}} y={{0}} width={{64}} height={{48}} />"#
+            ),
+        );
+    }
+    let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
+    let photo = line_named(&source, "Photo").to_owned();
+    let store = files_in(&root.join("assets"));
+
+    let (doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    assert_eq!(session.open_warnings, Vec::new());
+    let ids: Vec<AssetId> = links
+        .iter()
+        .map(|(name, _)| {
+            let [node] = named(&doc, name)[..] else {
+                panic!("{name}: one image");
+            };
+            match &doc.scene.get(node).unwrap().data {
+                NodeData::Bitmap(bitmap) => bitmap.asset,
+                other => panic!("{name}: {other:?}"),
+            }
+        })
+        .collect();
+    assert!(
+        ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
+        "{ids:?}"
+    );
+    assert!(!ids.contains(&fanta_format::asset_id_for_bytes(&bytes)));
+    fanta_format::write_legacy_project_tree_with_warnings(
+        &root,
+        &doc,
+        &assets,
+        &session.open_warnings,
+    )
+    .unwrap();
+
+    let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
+    for (name, path) in links {
+        assert!(
+            line_named(&source, name).contains(&format!("asset=\"{path}\"")),
+            "{name}: {source}"
+        );
+    }
+    assert_eq!(line_named(&source, "Photo"), photo);
+    assert_eq!(files_in(&root.join("assets")), store);
+    let (_, _, session) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    assert_eq!(session.open_warnings, Vec::new());
+    assert_eq!(fanta_format::check_project(&root).unwrap(), Vec::new());
+}
+
+/// Spec 0015 R2 and R6 for a save into another folder (Save As, a new
+/// project, an import, a format export): a linked image the folder does not
+/// hold is stored in its `assets/` and named by id, so the copy opens with
+/// the image. A linked file that is not media is not copied.
+#[test]
+fn a_copy_of_a_project_stores_the_linked_images_it_lacks() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap().join("original");
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    let photo = b"\x89PNG\r\n\x1a\nlinked photo".to_vec();
+    fs::create_dir_all(root.join("images")).unwrap();
+    fs::write(root.join("images/photo.png"), &photo).unwrap();
+    fs::write(root.join("notes.txt"), b"not an image").unwrap();
+    add_to_home(
+        &root,
+        r#"<Image asset="images/photo.png" name="Linked" x={0} y={0} width={64} height={48} />"#,
+    );
+    add_to_home(
+        &root,
+        r#"<Image asset="notes.txt" name="Notes" x={0} y={0} width={64} height={48} />"#,
+    );
+    let original = files_in(&root);
+    let (doc, assets, _) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+
+    let copy = scratch.path().canonicalize().unwrap().join("copy");
+    fanta_format::scaffold_project_tree(&copy).unwrap();
+    fanta_format::write_project_tree(&copy, &doc, &assets).unwrap();
+    assert_eq!(files_in(&root), original, "the original is untouched");
+    assert!(!copy.join("images").exists());
+    assert!(!copy.join("notes.txt").exists());
+
+    let (copied, copied_assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&copy).unwrap();
+    let [linked] = named(&copied, "Linked")[..] else {
+        panic!("one linked image");
+    };
+    let NodeData::Bitmap(bitmap) = &copied.scene.get(linked).unwrap().data else {
+        panic!("an image");
+    };
+    assert_eq!(copied_assets.get(&bitmap.asset), Some(&photo));
+    assert_eq!(copied.asset_library[&bitmap.asset].path, None);
+    let [notes] = named(&copied, "Notes")[..] else {
+        panic!("one notes image");
+    };
+    let found: Vec<_> = session
+        .open_warnings
+        .iter()
+        .map(|finding| {
+            (
+                finding.code,
+                finding.file.as_deref(),
+                finding.node_id.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "ref.missing_asset",
+            Some("notes.txt"),
+            Some(notes.to_string())
+        )]
+    );
+}
+
+/// Spec 0015 R1 in the editor's incremental reload: a changed page that
+/// links media by path, or holds an element without a name, asks for the
+/// full reader, which resolves both, instead of failing the reload.
+#[test]
+fn an_incremental_reload_leaves_links_and_unnamed_elements_to_the_full_reader() {
+    let pristine =
+        fs::read_to_string(corpus_dir().join("fnx-pristine/pages/home/page.fnx")).unwrap();
+    let unnamed = without_id(line_named(&pristine, "Photo")).replace(" name=\"Photo\"", "");
+    for element in [
+        r#"<Image asset="images/photo.png" name="Linked" x={0} y={0} width={64} height={48} />"#,
+        unnamed.trim(),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+        fs::create_dir_all(root.join("images")).unwrap();
+        fs::write(root.join("images/photo.png"), b"\x89PNG\r\n\x1a\nlinked").unwrap();
+        add_to_home(&root, element);
+        let (doc, _, session) =
+            fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+        let baseline = session.disk_snapshot();
+        edit(&root, "pages/home/page.fnx", |fnx| {
+            fnx.replace("name=\"Photo\"", "name=\"Renamed photo\"")
+        });
+
+        let mut reopened = fanta_format::WorkspaceSession::open(&root).unwrap();
+        let report = reopened.reconcile_from_disk_snapshot(&baseline).unwrap();
+        assert!(!report.requires_full_reload, "{element}");
+        let (applied, _) = reopened
+            .apply_report_to_owned_doc(doc, &report)
+            .unwrap_or_else(|error| panic!("{element}: {error}"));
+        assert_eq!(
+            applied,
+            fanta_format::IncrementalDocApply::RequiresFullReload,
+            "{element}"
+        );
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    }
+}
+
+/// Spec 0015 R6 for source edits: validating a page edit does not refuse it
+/// for a damaged file in the store, and reports that file and a link to a
+/// file the project lacks, which the open would report too.
+#[test]
+fn source_edit_validation_reports_asset_problems_instead_of_refusing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    let images: Vec<PathBuf> = files_in(&root.join("assets/images")).into_keys().collect();
+    let [photo] = &images[..] else {
+        panic!("the pristine project holds one image");
+    };
+    let mut bytes = fs::read(photo).unwrap();
+    bytes[12] ^= 1;
+    fs::write(photo, bytes).unwrap();
+    let page = root.join("pages/home/page.fnx");
+    let source = fs::read_to_string(&page).unwrap().replacen(
+        "\n    </Frame>\n",
+        "\n      <Image asset=\"images/typo.png\" name=\"Typo\" x={0} y={0} width={64} height={48} />\n    </Frame>\n",
+        1,
+    );
+
+    let (edit, diagnostics) =
+        fanta_format::apply_project_source_edit_with_diagnostics(&root, &page, &source)
+            .expect("a damaged store file does not refuse a page edit");
+    assert_eq!(fs::read_to_string(&page).unwrap(), source);
+    let [typo] = named(&edit.document, "Typo")[..] else {
+        panic!("one linked image");
+    };
+    let mut codes: Vec<_> = diagnostics
+        .iter()
+        .map(|finding| (finding.code, finding.node_id.clone()))
+        .collect();
+    codes.sort();
+    let painter = node_id_in(line_named(&source, "Photo")).to_string();
+    assert_eq!(
+        codes,
+        [
+            ("asset.damaged", Some(painter)),
+            ("ref.missing_asset", Some(typo.to_string())),
+        ],
+        "{diagnostics:#?}"
+    );
+
+    let metadata = root.join("doc/metadata.json");
+    let json = fs::read_to_string(&metadata).unwrap();
+    let (_, diagnostics) =
+        fanta_format::validate_project_json_edit_with_diagnostics(&root, &metadata, &json)
+            .expect("a damaged store file does not refuse a JSON edit");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|finding| finding.code == "asset.damaged"),
+        "{diagnostics:#?}"
+    );
 }

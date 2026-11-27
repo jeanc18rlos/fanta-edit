@@ -35,6 +35,8 @@ use fanta_doc::{AssetId, ComponentId, Doc, DocId, NodeId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(feature = "native")]
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -371,10 +373,11 @@ pub fn stage_new_project_tree(
         ));
     }
     let syncs_before = SUCCESSFUL_PROJECT_SYNCS.get();
-    let asset_hrefs = crate::project::web::asset_hrefs(doc, assets);
+    let doc = with_absent_links_stored(dir, doc, assets);
+    let asset_hrefs = crate::project::web::asset_hrefs(&doc, assets);
     let mut files =
-        crate::project::web::web_project_files(doc, &asset_hrefs, render, warnings)?.files;
-    let managed = managed_assets(doc, assets);
+        crate::project::web::web_project_files(&doc, &asset_hrefs, render, warnings)?.files;
+    let managed = managed_assets(&doc, assets);
     files.insert(
         PathBuf::from(ASSETS_DIR).join(ASSET_INDEX_FILE),
         Arc::new(asset_index_bytes(&managed)?),
@@ -435,16 +438,24 @@ fn write_legacy_project_tree_impl(
     if let Some(expected_disk) = expected_disk {
         validate_expected_disk_paths(expected_disk)?;
     }
-    let mut files = project_files_cached_with_sources(doc, cache, sources)?;
-    let managed = managed_assets(doc, assets);
+    let doc = with_absent_links_stored(dir, doc, assets);
+    let mut files = project_files_cached_with_sources(&doc, cache, sources)?;
+    let managed = managed_assets(&doc, assets);
     files.insert(
         PathBuf::from(ASSETS_DIR).join(ASSET_INDEX_FILE),
         Arc::new(asset_index_bytes(&managed)?),
     );
     let asset_files = project_asset_files(&managed, media_registry)?;
     let mut kept = unavailable_designs(&files, warnings)?;
-    kept.extend(linked_asset_files(doc, assets).into_keys());
-    sync_project_files(dir, &files, &asset_files, expected_disk, &kept)
+    kept.extend(linked_asset_files(&doc, assets).into_keys());
+    sync_project_files(
+        dir,
+        &files,
+        &asset_files,
+        expected_disk,
+        &kept,
+        &unverified_assets(warnings),
+    )
 }
 
 /// The design directories the load left out (spec 0009 R11), from its
@@ -487,6 +498,9 @@ pub(crate) fn sync_project_files(
     // Design directories (spec 0009 R11) and linked files (ADR 0033) whose
     // files are never removed.
     unavailable: &[PathBuf],
+    // Asset files the load reported as damaged: kept, with their index
+    // records (spec 0015 R6).
+    unverified: &BTreeSet<PathBuf>,
 ) -> Result<WriteReport> {
     // The writer is synchronous; a per-thread delta includes shared recovery and
     // editor-support helpers without counting concurrent saves on other threads.
@@ -522,7 +536,8 @@ pub(crate) fn sync_project_files(
             .any(|design| removal.relative.starts_with(design))
     });
     let index_path = Path::new(ASSETS_DIR).join(ASSET_INDEX_FILE);
-    let kept_index = keep_unverified_assets(dir, &mut removals, files.get(&index_path))?;
+    let kept_index =
+        keep_unverified_assets(dir, &mut removals, files.get(&index_path), unverified)?;
     let mut writes = Vec::new();
     for (relative, bytes) in files.iter() {
         let bytes = match &kept_index {
@@ -1475,11 +1490,73 @@ pub(crate) fn write_linked_paths(node: &mut Value, linked: &BTreeMap<String, Str
     });
 }
 
+/// `doc` as a save into `dir` writes it. A linked image, video or sound
+/// whose file is not inside `dir` at its path (Save As, a new project, an
+/// import, the web export, or a file deleted since the load) becomes a
+/// managed asset: its bytes go into `assets/` and the source names its id,
+/// so the save loses nothing. Other linked files are never copied.
+#[cfg(feature = "native")]
+pub(crate) fn with_absent_links_stored<'a>(
+    dir: &Path,
+    doc: &'a Doc,
+    assets: &BTreeMap<AssetId, Vec<u8>>,
+) -> Cow<'a, Doc> {
+    let absent: Vec<AssetId> = doc
+        .asset_library
+        .iter()
+        .filter(|(id, asset)| {
+            asset
+                .path
+                .as_deref()
+                .and_then(super::media::linked_path)
+                .is_some_and(|relative| !holds_file(dir, &relative))
+                && assets
+                    .get(id)
+                    .is_some_and(|bytes| super::media::is_linkable_media(bytes))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    if absent.is_empty() {
+        return Cow::Borrowed(doc);
+    }
+    let mut stored = doc.clone_for_persist();
+    for id in absent {
+        if let Some(asset) = stored.asset_library.get_mut(&id) {
+            asset.path = None;
+        }
+    }
+    Cow::Owned(stored)
+}
+
+/// Whether `relative` names a regular file inside `dir`, through no symlink
+/// that leads out of it: the reader's rule for a linked file.
+#[cfg(feature = "native")]
+fn holds_file(dir: &Path, relative: &Path) -> bool {
+    let (Ok(root), Ok(path)) = (fs::canonicalize(dir), fs::canonicalize(dir.join(relative))) else {
+        return false;
+    };
+    path.starts_with(&root) && fs::metadata(&path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// The files the load reported as `asset.damaged`. The document does not
+/// hold them, yet they are not stale, even once their bytes are restored
+/// (spec 0015 R6).
+#[cfg(feature = "native")]
+pub(crate) fn unverified_assets(
+    warnings: &[super::diagnostic::SourceDiagnostic],
+) -> BTreeSet<PathBuf> {
+    warnings
+        .iter()
+        .filter(|finding| finding.code == super::diagnostic::ASSET_DAMAGED)
+        .filter_map(|finding| finding.file.as_deref().map(PathBuf::from))
+        .collect()
+}
+
 /// The files `doc` links by project path that `assets` holds, at their
 /// project-relative paths. A save never writes, moves or removes them, even
-/// under `assets/`; a copy of the design made outside the project needs
-/// them beside it for the links to resolve (ADR 0033).
-pub fn linked_asset_files<'a>(
+/// under `assets/` (ADR 0033).
+#[cfg(feature = "native")]
+pub(crate) fn linked_asset_files<'a>(
     doc: &Doc,
     assets: &'a BTreeMap<AssetId, Vec<u8>>,
 ) -> BTreeMap<PathBuf, &'a [u8]> {
@@ -1934,16 +2011,18 @@ fn stale_managed_files(dir: &Path, keep: &BTreeSet<&Path>) -> Result<Vec<Planned
     Ok(removals)
 }
 
-/// Take out of `removals` the managed asset files that the index on disk
-/// lists with other bytes. The load could not verify them, so the document
-/// does not hold them, yet they are not stale: a save leaves them as they
-/// are (spec 0015 R6). Returns the projected index with their records kept,
-/// so the next load still finds them damaged instead of taking them for new
-/// files, when it has to change.
+/// Take out of `removals` the managed asset files the load could not verify:
+/// those `reported` names, and those the index on disk lists with other
+/// bytes, whoever the caller is. The document does not hold them, yet they
+/// are not stale: a save leaves them as they are (spec 0015 R6), even when
+/// their bytes were restored since the load. Returns the projected index
+/// with their records kept, so the next load checks them against those
+/// records instead of taking them for new files, when it has to change.
 fn keep_unverified_assets(
     dir: &Path,
     removals: &mut Vec<PlannedRemoval>,
     projected_index: Option<&Arc<Vec<u8>>>,
+    reported: &BTreeSet<PathBuf>,
 ) -> Result<Option<Arc<Vec<u8>>>> {
     let asset_id = |relative: &Path| -> Option<AssetId> {
         if relative.components().next()?.as_os_str() != ASSETS_DIR {
@@ -1958,36 +2037,39 @@ fn keep_unverified_assets(
         return Ok(None);
     }
     let index = match fs::read(dir.join(ASSETS_DIR).join(ASSET_INDEX_FILE)) {
-        Ok(bytes) => super::media::read_asset_index(&bytes),
+        Ok(bytes) => match super::media::read_asset_index(&bytes) {
+            Ok(index) => Some(index),
+            Err(error) => {
+                // Which files verify cannot be told, so none is removed.
+                tracing::warn!(
+                    target: "fanta::format",
+                    "keeping every stale asset file: assets/index.json does not read ({error})"
+                );
+                removals.retain(|removal| asset_id(&removal.relative).is_none());
+                return Ok(None);
+            }
+        },
         // Without an index every asset file was loaded as it is.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
-    };
-    let index = match index {
-        Ok(index) => index,
-        Err(error) => {
-            // Which files verify cannot be told, so none is removed.
-            tracing::warn!(
-                target: "fanta::format",
-                "keeping every stale asset file: assets/index.json does not read ({error})"
-            );
-            removals.retain(|removal| asset_id(&removal.relative).is_none());
-            return Ok(None);
-        }
     };
     let mut kept = BTreeSet::new();
     removals.retain(|removal| {
-        let unverified = match (asset_id(&removal.relative), &removal.old) {
-            (Some(id), FileState::Regular(sha256)) if index.lists_other_digest(id, sha256) => {
-                kept.insert(id);
-                true
-            }
+        let Some(id) = asset_id(&removal.relative) else {
+            return true;
+        };
+        let other_bytes = match (&index, &removal.old) {
+            (Some(index), FileState::Regular(sha256)) => index.lists_other_digest(id, sha256),
             _ => false,
         };
-        !unverified
+        if !other_bytes && !reported.contains(&removal.relative) {
+            return true;
+        }
+        kept.insert(id);
+        false
     });
-    match projected_index {
-        Some(projected) if !kept.is_empty() => Ok(Some(Arc::new(
+    match (projected_index, index) {
+        (Some(projected), Some(index)) if !kept.is_empty() => Ok(Some(Arc::new(
             super::media::index_bytes_keeping(projected, &index, &kept)?,
         ))),
         _ => Ok(None),

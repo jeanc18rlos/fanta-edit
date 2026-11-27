@@ -252,6 +252,21 @@ pub(crate) fn placeholder_asset_id(path: &str) -> AssetId {
     compute_asset_id(format!("fanta-linked-file\0{path}").as_bytes()).0
 }
 
+/// The id of a file linked by `path` that holds `bytes`. The path is part of
+/// it, so two links to equal bytes, or a link to a copy of a stored asset,
+/// never share an id, whose library entry holds one path (spec 0015 R2).
+pub(crate) fn linked_asset_id(path: &str, bytes: &[u8]) -> AssetId {
+    let mut salted = format!("fanta-linked-content\0{path}\0").into_bytes();
+    salted.extend_from_slice(bytes);
+    compute_asset_id(&salted).0
+}
+
+/// Whether `bytes` are an image, an SVG, a video or a sound: the only linked
+/// files a save copies into `assets/` and an export publishes.
+pub(crate) fn is_linkable_media(bytes: &[u8]) -> bool {
+    matches!(sniff_media(bytes).0, "images" | "svg" | "video" | "audio")
+}
+
 /// The library kind of a linked file, from its leading bytes.
 pub(crate) fn library_kind(bytes: Option<&[u8]>) -> fanta_doc::ProjectAssetKind {
     use fanta_doc::ProjectAssetKind;

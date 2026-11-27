@@ -115,11 +115,12 @@ pub use web::{
 pub use web::write_web_project_tree;
 #[cfg(feature = "native")]
 pub use source_edit::{
-    ProjectSourceEdit, apply_project_json_edit, apply_project_source_edit,
-    apply_project_source_edit_with_diagnostics, validate_project_json_edit,
+    ProjectSourceEdit, apply_project_json_edit, apply_project_json_edit_with_diagnostics,
+    apply_project_source_edit, apply_project_source_edit_with_diagnostics,
+    validate_project_json_edit, validate_project_json_edit_with_diagnostics,
     validate_project_source_edit, validate_project_source_edit_with_diagnostics,
 };
-pub use write::{ProjectWriteCache, WriteReport, is_project_managed_path, linked_asset_files};
+pub use write::{ProjectWriteCache, WriteReport, is_project_managed_path};
 #[cfg(feature = "native")]
 pub use write::{
     ProjectUpgrade, projected_design_dirs, stage_new_project_tree, upgrade_project,

@@ -49,7 +49,10 @@ use super::layout::{
 use super::diagnostic::SourceDiagnostic;
 use super::media::{ASSET_INDEX_FILE, asset_index_bytes, sniff_media};
 #[cfg(feature = "native")]
-use super::write::{WriteReport, linked_asset_files, sync_project_files, unavailable_designs};
+use super::write::{
+    WriteReport, linked_asset_files, sync_project_files, unavailable_designs, unverified_assets,
+    with_absent_links_stored,
+};
 use super::write::{
     ProjectedFiles, design_grouping, linked_asset_paths, managed_assets, project_asset_files,
     project_design_headers, project_doc_singletons, project_loose_nodes, write_linked_paths,
@@ -158,18 +161,26 @@ pub fn write_web_project_tree(
     render: Option<&dyn WebRenderSource>,
     warnings: &[SourceDiagnostic],
 ) -> Result<(WriteReport, WebReport)> {
-    let asset_hrefs = asset_hrefs(doc, assets);
-    let projection = web_project_files(doc, &asset_hrefs, render, warnings)?;
+    let doc = with_absent_links_stored(dir, doc, assets);
+    let asset_hrefs = asset_hrefs(&doc, assets);
+    let projection = web_project_files(&doc, &asset_hrefs, render, warnings)?;
     let mut files = projection.files;
-    let managed = managed_assets(doc, assets);
+    let managed = managed_assets(&doc, assets);
     files.insert(
         PathBuf::from(ASSETS_DIR).join(ASSET_INDEX_FILE),
         Arc::new(asset_index_bytes(&managed)?),
     );
     let asset_files = project_asset_files(&managed, None)?;
     let mut kept = unavailable_designs(&files, warnings)?;
-    kept.extend(linked_asset_files(doc, assets).into_keys());
-    let write = sync_project_files(dir, &files, &asset_files, None, &kept)?;
+    kept.extend(linked_asset_files(&doc, assets).into_keys());
+    let write = sync_project_files(
+        dir,
+        &files,
+        &asset_files,
+        None,
+        &kept,
+        &unverified_assets(warnings),
+    )?;
     Ok((write, projection.report))
 }
 

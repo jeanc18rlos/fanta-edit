@@ -32,7 +32,7 @@ use super::tree_source::TreeSource;
 /// written by a newer doc schema than this build understands. Older schemas
 /// are migrated in JSON space before deserialization.
 pub fn read_project_tree(dir: &Path) -> Result<(Doc, BTreeMap<AssetId, Vec<u8>>)> {
-    read_project_tree_with_source_override(dir, None)
+    read_project_tree_with_source_override(dir, None, None)
 }
 
 /// [`read_project_tree`], also returning the loader's diagnostics: hand edits
@@ -337,9 +337,12 @@ pub(super) struct FnxSourceOverride<'a> {
     pub sidecar: Option<&'a fanta_fnx::FnxSidecar>,
 }
 
+/// `warnings`, when given, receives the findings about links and asset files
+/// the load could not use, which then do not fail it (spec 0015 R6).
 pub(super) fn read_project_tree_with_source_override(
     dir: &Path,
     source_override: Option<&FnxSourceOverride<'_>>,
+    warnings: Option<&mut Vec<SourceDiagnostic>>,
 ) -> Result<(Doc, BTreeMap<AssetId, Vec<u8>>)> {
     super::layout::with_project_read_lock(dir, || {
         read_project_tree_with_source_override_locked(
@@ -349,7 +352,7 @@ pub(super) fn read_project_tree_with_source_override(
             None,
             None,
             None,
-            None,
+            warnings,
             None,
         )
     })
@@ -360,9 +363,11 @@ pub(super) struct JsonSourceOverride<'a> {
     pub value: &'a Value,
 }
 
+/// `warnings` as in [`read_project_tree_with_source_override`].
 pub(super) fn read_project_tree_with_json_override(
     dir: &Path,
     source_override: &JsonSourceOverride<'_>,
+    warnings: Option<&mut Vec<SourceDiagnostic>>,
 ) -> Result<(Doc, BTreeMap<AssetId, Vec<u8>>)> {
     super::layout::with_project_read_lock(dir, || {
         read_project_tree_with_source_override_locked(
@@ -372,7 +377,7 @@ pub(super) fn read_project_tree_with_json_override(
             Some(source_override),
             None,
             None,
-            None,
+            warnings,
             None,
         )
     })
@@ -466,8 +471,7 @@ fn read_project_tree_with_source_override_locked(
     mut warnings: Option<&mut Vec<SourceDiagnostic>>,
     // `Some` for the collecting load (spec 0009 R11): the design directories
     // to leave out of the document, to which a design whose source does not
-    // decode is added. A listed asset whose file is gone is then a finding
-    // and not a failed open.
+    // decode is added.
     mut collecting: Option<&mut Collecting>,
 ) -> Result<(Doc, BTreeMap<AssetId, Vec<u8>>)> {
     if let Some(collecting) = collecting.as_deref_mut() {
@@ -736,10 +740,12 @@ fn read_project_tree_with_source_override_locked(
     let mut assets = if skip_assets {
         BTreeMap::new()
     } else {
-        // The collecting load reports an asset file it cannot use, where any
-        // other load fails on it (spec 0015 R6).
+        // A directory load with a findings sink reports an asset file it
+        // cannot use (spec 0015 R6): every save to a directory keeps such a
+        // file. An in-memory load fails on it, because a host writing the
+        // emitted files back would drop the file's index record.
         let mut problems = Vec::new();
-        let tolerant = collecting.is_some() && warnings.is_some();
+        let tolerant = warnings.is_some() && matches!(source, TreeSource::Dir);
         let assets = read_assets(
             source,
             dir,
@@ -2045,12 +2051,12 @@ pub(super) struct LinkedMedia {
 }
 
 /// Resolve every `asset` that names a file by its project-relative path:
-/// read the file, give it the id its content mints, and record the path in
-/// the asset library, from which a save writes the link back (ADR 0033). A
-/// path that leaves the project is never read, and a file that cannot be
-/// read keeps a placeholder id made from its path, so the link survives a
-/// save. Both are findings; neither fails the load. Without `read_files`
-/// every link gets its placeholder.
+/// read the file, give it the id its path and content mint, and record the
+/// path in the asset library, from which a save writes the link back
+/// (ADR 0033). A path that leaves the project is never read, and a file
+/// that cannot be read keeps a placeholder id made from its path, so the
+/// link survives a save. Both are findings; neither fails the load. Without
+/// `read_files` every link gets its placeholder.
 fn resolve_linked_media(
     source: &TreeSource<'_>,
     dir: &Path,
@@ -2061,7 +2067,7 @@ fn resolve_linked_media(
 ) -> Result<LinkedMedia> {
     use super::diagnostic::{REF_ASSET_OUTSIDE_PROJECT, REF_MISSING_ASSET};
     use super::media::{
-        compute_asset_id, for_each_asset_reference, is_asset_id, library_kind, linked_path,
+        for_each_asset_reference, is_asset_id, library_kind, linked_asset_id, linked_path,
         placeholder_asset_id,
     };
 
@@ -2098,7 +2104,6 @@ fn resolve_linked_media(
     }
     let mut linked = LinkedMedia::default();
     let mut ids = BTreeMap::new();
-    // In path order, so the first of two paths to the same bytes names them.
     for (value, keys) in &users {
         let relative = linked_path(value);
         let read = match &relative {
@@ -2107,7 +2112,7 @@ fn resolve_linked_media(
         };
         let id = match read {
             Ok(Some(bytes)) => {
-                let id = compute_asset_id(&bytes).0;
+                let id = linked_asset_id(value, &bytes);
                 linked.bytes.entry(id).or_insert(bytes);
                 linked.files.extend(relative);
                 id
@@ -2189,6 +2194,19 @@ fn name_unnamed_nodes(nodes: &mut Map<String, Value>) {
             object.insert("name".to_owned(), Value::from(data.default_name()));
         }
     }
+}
+
+/// Whether a decoded node holds what only the full reader resolves: an
+/// `asset` that links a file by path, or no `name`.
+#[cfg(feature = "native")]
+pub(crate) fn needs_full_reader(node: &mut Value) -> bool {
+    let mut linked = false;
+    super::media::for_each_asset_reference(node, &mut |asset| {
+        linked |= asset
+            .as_str()
+            .is_some_and(|value| !super::media::is_asset_id(value));
+    });
+    linked || node.get("name").is_none()
 }
 
 /// A node as a finding names it: its `n_…` id, and that id with its name.
@@ -2415,9 +2433,9 @@ fn collect_assets(
             let linked = linked.contains(&path);
             match (index.matches(id, &bytes), problems.as_deref_mut()) {
                 (Some(true), _) => {}
-                // A linked file is the link's: no save lists it.
-                (None, _) if linked => {}
-                (Some(false), _) if linked => continue,
+                // A linked file is the link's, which loads it under its own
+                // id: no save lists it.
+                _ if linked => continue,
                 (None, Some(problems)) => problems.push(AssetProblem::Unindexed(path.clone())),
                 (Some(false), Some(problems)) => {
                     problems.push(AssetProblem::Damaged(id, path));
@@ -3129,6 +3147,7 @@ mod tests {
                 path: &manifest_path,
                 value: &manifest,
             },
+            None,
         )?;
         assert_eq!(
             serde_json::to_value(&migrated)?,
@@ -3157,6 +3176,7 @@ mod tests {
                 path: &metadata_path,
                 value: &metadata,
             },
+            None,
         );
         match result {
             Err(FormatError::InvalidProjectTree(message)) => {
@@ -3173,6 +3193,7 @@ mod tests {
             read_project_tree_with_json_override(
                 directory.path(),
                 &JsonSourceOverride { path: &manifest_path, value: &manifest },
+                None,
             ),
             Err(FormatError::UnsupportedSchema { found, supported })
                 if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION

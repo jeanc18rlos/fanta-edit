@@ -2205,6 +2205,7 @@ impl FigItem {
                                     base.clone_for_persist(),
                                     assets.clone(),
                                     None,
+                                    damaged_asset_findings(session),
                                 )
                             })
                     })
@@ -2484,6 +2485,7 @@ impl FigItem {
                                     document.doc.clone_for_persist(),
                                     document.raw_assets.clone(),
                                     Some(document.cached_asset_presentation()),
+                                    damaged_asset_findings(session),
                                 )
                             })
                     })
@@ -2691,10 +2693,11 @@ impl FigItem {
                                     &source,
                                 )
                             }
-                            Some("json") => {
-                                fanta_format::apply_project_json_edit(&root, &source_path, &source)
-                                    .map(|edit| (edit, Vec::new()))
-                            }
+                            Some("json") => fanta_format::apply_project_json_edit_with_diagnostics(
+                                &root,
+                                &source_path,
+                                &source,
+                            ),
                             _ => Err(fanta_format::FormatError::InvalidProjectTree(
                                 "unsupported source file".into(),
                             )),
@@ -4559,8 +4562,7 @@ fn load_project_document_with_session(
     root: &Path,
 ) -> Result<(FigDocument, fanta_format::WorkspaceSession)> {
     let _perf_span = crate::perf_span("document load: document and workspace session");
-    let (doc, assets, session) = fanta_format::WorkspaceSession::open_project_document(root)
-        .with_context(|| format!("reading Fanta project at {}", root.display()))?;
+    let (doc, assets, session) = fanta_headless::open_project_document(root)?;
     let mut document = FigDocument::from_doc(doc, assets);
     document.prewarm_default_page_assets();
     Ok((document, session))
@@ -4571,13 +4573,29 @@ type IncrementalProjectLoad = (
     Doc,
     Arc<BTreeMap<AssetId, Vec<u8>>>,
     Option<CachedAssetPresentation>,
+    Vec<fanta_format::SourceDiagnostic>,
 );
+
+/// The findings for asset files the load that produced the document's assets
+/// could not use. A session that replaces it while the document keeps those
+/// assets must carry them, or a save prunes such a file once its bytes are
+/// restored (spec 0015 R6).
+fn damaged_asset_findings(
+    session: &fanta_format::WorkspaceSession,
+) -> Vec<fanta_format::SourceDiagnostic> {
+    session
+        .open_warnings
+        .iter()
+        .filter(|finding| finding.code == fanta_format::ASSET_DAMAGED)
+        .cloned()
+        .collect()
+}
 
 fn load_changed_project_document(
     root: &Path,
     incremental: Option<IncrementalProjectLoad>,
 ) -> Result<Option<(FigDocument, fanta_format::WorkspaceSession)>> {
-    if let Some((baseline, doc, assets, cached_assets)) = incremental {
+    if let Some((baseline, doc, assets, cached_assets, damaged)) = incremental {
         let mut session = open_workspace_session(root)?;
         let report = session.reconcile_from_disk_snapshot(&baseline)?;
         if !report.requires_full_reload {
@@ -4586,6 +4604,7 @@ fn load_changed_project_document(
             }
             match session.apply_report_to_owned_doc(doc, &report)? {
                 (fanta_format::IncrementalDocApply::Applied, doc) => {
+                    session.open_warnings.extend(damaged);
                     let mut document =
                         FigDocument::from_doc_with_cached_assets(doc, assets, cached_assets);
                     document.prewarm_default_page_assets();
@@ -9081,6 +9100,162 @@ mod tests {
             !original.exists(),
             "recovery must not recreate the original folder"
         );
+        Ok(())
+    }
+
+    fn bitmap_named(doc: &Doc, name: &str) -> Result<fanta_doc::BitmapNode> {
+        doc.scene
+            .roots()
+            .iter()
+            .flat_map(|root| doc.scene.descendants_of(*root))
+            .filter_map(|id| doc.scene.get(id))
+            .find_map(|node| match &node.data {
+                fanta_doc::NodeData::Bitmap(bitmap) if node.name == name => Some(bitmap.clone()),
+                _ => None,
+            })
+            .with_context(|| format!("no image named {name}"))
+    }
+
+    /// Spec 0015 R4 and R6 in the editor: its open reads a linked image's
+    /// pixel size from the file, as the engine's does, and reports a linked
+    /// image that does not decode. Save As stores the linked image in the
+    /// copy, which opens with it.
+    #[test]
+    fn linked_images_open_at_their_file_size_and_survive_save_as() -> Result<()> {
+        use fanta_doc::{BitmapNode, CanvasNode, ImageFitMode, NodeData, ProjectAsset};
+        let directory = tempfile::tempdir()?;
+        let original = directory.path().join("Original");
+        let mut document = doc_with_one_page();
+        let page = document.active_page().context("active page")?;
+        let mut photo = Vec::new();
+        image::RgbaImage::from_pixel(4, 3, image::Rgba([255, 0, 0, 255])).write_to(
+            &mut std::io::Cursor::new(&mut photo),
+            image::ImageFormat::Png,
+        )?;
+        let broken = b"\x89PNG\r\n\x1a\ntruncated".to_vec();
+        for (name, path, bytes) in [
+            ("Photo", "images/photo.png", &photo),
+            ("Broken", "images/broken.png", &broken),
+        ] {
+            let asset = fanta_format::asset_id_for_bytes(bytes);
+            let mut image = CanvasNode::new(NodeData::Bitmap(BitmapNode {
+                asset,
+                natural_size: [64, 48],
+                local_size: [64.0, 48.0],
+                crop: None,
+                fit: ImageFitMode::Fill,
+                tint: None,
+            }));
+            image.name = name.to_owned();
+            image.parent = Some(page);
+            document.apply(Operation::create_node(image))?;
+            document.asset_library.insert(
+                asset,
+                ProjectAsset {
+                    name: name.to_owned(),
+                    kind: fanta_doc::ProjectAssetKind::Image,
+                    path: Some(path.to_owned()),
+                },
+            );
+            let file = original.join(path);
+            std::fs::create_dir_all(file.parent().context("image folder")?)?;
+            std::fs::write(&file, bytes)?;
+        }
+        write_project(&original, &document, &BTreeMap::new())?;
+
+        let (loaded, session) = load_project_document_with_session(&original)?;
+        assert_eq!(bitmap_named(&loaded.doc, "Photo")?.natural_size, [4, 3]);
+        let damaged: Vec<_> = session
+            .open_warnings
+            .iter()
+            .filter(|finding| finding.code == fanta_format::ASSET_DAMAGED)
+            .map(|finding| finding.file.as_deref())
+            .collect();
+        assert_eq!(damaged, [Some("images/broken.png")]);
+
+        let copy = directory.path().join("Copy");
+        write_project_copy(&copy, Some(&original), &loaded.doc, &loaded.raw_assets)?;
+        let (copied, session) = load_project_document_with_session(&copy)?;
+        let asset = bitmap_named(&copied.doc, "Photo")?.asset;
+        assert_eq!(copied.raw_assets.get(&asset), Some(&photo));
+        assert!(
+            !session
+                .open_warnings
+                .iter()
+                .any(|finding| finding.code == "ref.missing_asset"),
+            "{:#?}",
+            session.open_warnings
+        );
+        Ok(())
+    }
+
+    /// Spec 0015 R6 in the editor: an incremental reload keeps the document's
+    /// assets, so the new session keeps the load's `asset.damaged` findings,
+    /// and a save keeps the file even once it is repaired.
+    #[test]
+    fn an_incremental_reload_keeps_the_findings_of_damaged_assets() -> Result<()> {
+        use fanta_doc::{BitmapNode, CanvasNode, ImageFitMode, NodeData};
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("Project");
+        let mut document = doc_with_one_page();
+        let page = document.active_page().context("active page")?;
+        let photo = b"\x89PNG\r\n\x1a\nstored photo".to_vec();
+        let asset = fanta_format::asset_id_for_bytes(&photo);
+        let mut image = CanvasNode::new(NodeData::Bitmap(BitmapNode {
+            asset,
+            natural_size: [64, 48],
+            local_size: [64.0, 48.0],
+            crop: None,
+            fit: ImageFitMode::Fill,
+            tint: None,
+        }));
+        image.name = "Photo".to_owned();
+        image.parent = Some(page);
+        document.apply(Operation::create_node(image))?;
+        fanta_format::write_legacy_project_tree(
+            &root,
+            &document,
+            &BTreeMap::from([(asset, photo.clone())]),
+        )?;
+        let stored = root.join("assets/images").join(format!("{asset}.png"));
+        let mut damaged = photo.clone();
+        damaged[9] ^= 1;
+        std::fs::write(&stored, damaged)?;
+        let (loaded, session) = load_project_document_with_session(&root)?;
+        assert_eq!(damaged_asset_findings(&session).len(), 1);
+
+        std::fs::write(&stored, &photo)?;
+        let source = fanta_format::locate_page_source(&root, page).context("page source")?;
+        let text = std::fs::read_to_string(&source)?;
+        std::fs::write(
+            &source,
+            text.replace("name=\"Photo\"", "name=\"Renamed photo\""),
+        )?;
+        let incremental = (
+            session.disk_snapshot(),
+            loaded.doc.clone_for_persist(),
+            loaded.raw_assets,
+            None,
+            damaged_asset_findings(&session),
+        );
+        let (reloaded, session) =
+            load_changed_project_document(&root, Some(incremental))?.context("the page changed")?;
+        bitmap_named(&reloaded.doc, "Renamed photo")?;
+        assert!(
+            !reloaded.raw_assets.contains_key(&asset),
+            "the reload was incremental"
+        );
+        assert_eq!(damaged_asset_findings(&session).len(), 1);
+
+        write_project_cached_report(
+            &root,
+            &reloaded.doc,
+            &reloaded.raw_assets,
+            &session.open_warnings,
+        )?;
+        assert_eq!(std::fs::read(&stored)?, photo);
+        let (reopened, _) = load_project_document_with_session(&root)?;
+        assert_eq!(reopened.raw_assets.get(&asset), Some(&photo));
         Ok(())
     }
 

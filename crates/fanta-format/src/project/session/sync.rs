@@ -215,7 +215,13 @@ impl WorkspaceSession {
             if !self.artifacts.contains_key(id) {
                 continue;
             }
-            self.open_artifact(id.clone())?;
+            match self.open_artifact(id.clone()) {
+                Ok(_) => {}
+                Err(SessionError::NeedsFullReader(_)) => {
+                    return Ok(IncrementalDocApply::RequiresFullReload);
+                }
+                Err(error) => return Err(error),
+            }
             let session = self.open.get(id).ok_or(SessionError::NotOpen)?;
             if matches!(
                 session.state,

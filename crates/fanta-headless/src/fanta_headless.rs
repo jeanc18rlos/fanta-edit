@@ -147,6 +147,21 @@ pub struct HeadlessProject {
     snapshots: bool,
 }
 
+/// Read the project at `root` as the editor and [`HeadlessProject::open`]
+/// both do: the collecting load, then the pixel size of each image linked by
+/// path from its file (spec 0015 R4). A linked image that does not decode
+/// joins the session's open warnings, which a save is given.
+#[cfg(feature = "native")]
+pub fn open_project_document(
+    root: &Path,
+) -> Result<(Doc, BTreeMap<fanta_doc::AssetId, Vec<u8>>, WorkspaceSession)> {
+    let (mut doc, raw_assets, mut session) = WorkspaceSession::open_project_document(root)
+        .with_context(|| format!("reading Fanta project at {}", root.display()))?;
+    let findings = assets::refresh_linked_image_sizes(&mut doc, &raw_assets);
+    session.open_warnings.extend(findings);
+    Ok((doc, raw_assets, session))
+}
+
 #[cfg(feature = "native")]
 impl HeadlessProject {
     /// Read the project at `root` the way the editor opens it, solve the
@@ -157,16 +172,13 @@ impl HeadlessProject {
             .canonicalize()
             .with_context(|| format!("resolving {}", root.display()))?;
         let loaded_hashes = hash_project_files(&root)?;
-        let (mut doc, raw_assets, session) = WorkspaceSession::open_project_document(&root)
-            .with_context(|| format!("reading Fanta project at {}", root.display()))?;
-        let image_findings = assets::refresh_linked_image_sizes(&mut doc, &raw_assets);
+        let (mut doc, raw_assets, session) = open_project_document(&root)?;
         // Overrides that merely restate the master pin an instance and keep
         // master edits from reaching it; the editor drops them on load too.
         fanta_doc::strip_redundant_instance_overrides(&mut doc.scene, &doc.components);
         let visible_page_roots = pages::visible_page_roots(&doc);
         let default_page_root = pages::default_page_root(&doc, &visible_page_roots);
         let mut warnings = session.open_warnings.clone();
-        warnings.extend(image_findings);
         let pending_layout_output_nodes = layout::solve_pending(&mut doc).unwrap_or_else(|error| {
             warnings.push(fanta_format::SourceDiagnostic::warning(
                 fanta_format::LOAD_OMITTED_GEOMETRY,

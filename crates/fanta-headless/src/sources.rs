@@ -69,15 +69,17 @@ pub fn validate_agent_source_edit(
     if validate_managed_json(relative, source)
         .with_context(|| format!("Invalid managed JSON in {}", source_path.display()))?
     {
-        let scope = if source_path.is_file() {
-            fanta_format::validate_project_json_edit(&canonical_root, &source_path, source)
+        let (scope, diagnostics) = if source_path.is_file() {
+            let (_, diagnostics) = fanta_format::validate_project_json_edit_with_diagnostics(
+                &canonical_root, &source_path, source,
+            )
                 .context("the JSON candidate cannot be materialized; the existing source has not been overwritten")?;
-            "project"
+            ("project", serde_json::to_value(diagnostics)?)
         } else {
-            "typed_json"
+            ("typed_json", json!([]))
         };
         return Ok(
-            json!({"applicable":true,"validated":true,"scope":scope,"path":source_path.display().to_string(),"diagnostics":[]}),
+            json!({"applicable":true,"validated":true,"scope":scope,"path":source_path.display().to_string(),"diagnostics":diagnostics}),
         );
     }
     let managed = matches!(components.as_slice(), [
