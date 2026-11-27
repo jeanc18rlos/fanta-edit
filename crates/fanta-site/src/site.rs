@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
+pub mod code;
 pub mod web;
 
 pub const SITE_FORMAT: &str = "fanta-site";

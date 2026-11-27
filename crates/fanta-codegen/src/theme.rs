@@ -13,7 +13,7 @@ use fanta_doc::{
 use fanta_format::{css_color, number, slugify};
 use serde::Serialize;
 
-use crate::{Finding, TOKEN_SKIPPED, first_free, json_bytes};
+use crate::{Finding, FontFace, TOKEN_SKIPPED, first_free, json_bytes};
 
 /// The custom properties a typography variable splits into, as name suffixes.
 pub(crate) const TYPOGRAPHY_PARTS: [&str; 5] =
@@ -257,7 +257,7 @@ impl Theme {
         })
     }
 
-    pub fn tokens_css(&self, doc: &Doc, findings: &mut Vec<Finding>) -> String {
+    pub fn tokens_css(&self, doc: &Doc, fonts: &[FontFace], findings: &mut Vec<Finding>) -> String {
         let mut root = String::new();
         let mut modes = String::new();
         for (collection_id, collection) in &doc.variables.collections {
@@ -305,6 +305,15 @@ impl Theme {
             }
         }
         let mut css = format!("/* {GENERATED} */\n");
+        for face in fonts {
+            css.push_str(&format!(
+                "@font-face {{\n  font-family: {};\n  src: url({});\n  font-weight: {};\n  font-style: {};\n}}\n",
+                css_font_family(&face.family),
+                css_string(&format!("fonts/{}", face.file)),
+                face.weight,
+                if face.italic { "italic" } else { "normal" },
+            ));
+        }
         if !root.is_empty() {
             css.push_str(&format!(":root {{\n{root}}}\n"));
         }

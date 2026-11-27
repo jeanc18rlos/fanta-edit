@@ -23,6 +23,8 @@ use sha2::{Digest, Sha256};
 
 /// The manifest's path in the generated workspace.
 pub const MANIFEST_FILE: &str = "fanta-codegen.json";
+/// The manifest's `format`, which marks a directory as a generation.
+pub const MANIFEST_FORMAT: &str = "fanta-codegen";
 /// Story ids, golden file names and story boxes, for the package's tests.
 pub const STORIES_FILE: &str = "web/tests/stories.json";
 /// Where the caller writes each golden, as `<story id>.png`.
@@ -62,6 +64,21 @@ pub struct Options {
     pub targets: BTreeSet<Target>,
     /// Recorded in the manifest.
     pub project_name: String,
+    /// The faces the text uses, copied to `theme/fonts/` and declared in
+    /// `tokens.css`.
+    pub fonts: Vec<FontFace>,
+}
+
+/// One font face the workspace ships: `file` under `theme/fonts/` holds it,
+/// and an `@font-face` rule names it `family` at `weight`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontFace {
+    pub family: String,
+    pub weight: u16,
+    pub italic: bool,
+    /// A file name, without directories.
+    pub file: String,
+    pub bytes: Vec<u8>,
 }
 
 /// Everything one generation produces, before any disk I/O.
@@ -184,8 +201,13 @@ pub fn generate(
     let mut files = BTreeMap::new();
     files.insert(
         "theme/tokens.css".to_owned(),
-        theme.tokens_css(doc, &mut findings).into_bytes(),
+        theme
+            .tokens_css(doc, &options.fonts, &mut findings)
+            .into_bytes(),
     );
+    for face in &options.fonts {
+        files.insert(format!("theme/fonts/{}", face.file), face.bytes.clone());
+    }
     files.insert(
         "theme/tailwind.theme.cjs".to_owned(),
         theme.tailwind_theme().into_bytes(),
@@ -267,7 +289,7 @@ pub fn generate(
         })
         .collect();
     let manifest = Manifest {
-        format: "fanta-codegen".to_owned(),
+        format: MANIFEST_FORMAT.to_owned(),
         version: 1,
         project: options.project_name.clone(),
         components,
@@ -317,7 +339,8 @@ pub(crate) fn json_bytes(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+/// The hash the manifest records for a file's bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 

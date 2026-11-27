@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fanta_codegen::{
-    APPROXIMATED, CONTRAST, Generation, INSTANCE_INLINED, Options, RASTERIZED, TARGET_SIZE, Target,
-    VARIANT_SWITCH, generate,
+    APPROXIMATED, CONTRAST, FontFace, Generation, INSTANCE_INLINED, Options, RASTERIZED,
+    TARGET_SIZE, Target, VARIANT_SWITCH, generate,
 };
 use fanta_doc::{
     Action, AssetId, AutoLayout, AxisSizing, BitmapNode, BlendMode, BoundProp, Bounds, CanvasNode,
@@ -1148,6 +1148,7 @@ fn options() -> Options {
     Options {
         targets: BTreeSet::from([Target::Web]),
         project_name: "Design System".into(),
+        fonts: Vec::new(),
     }
 }
 
@@ -1452,6 +1453,40 @@ fn text_on_a_path_is_rasterized() {
                 && finding.node.as_deref() == Some(curve.as_str())),
         "{:#?}",
         generation.findings
+    );
+}
+
+/// R8: each face the caller supplies is copied under `theme/fonts/`, hashed
+/// in the manifest and declared with `@font-face` in `tokens.css`.
+#[test]
+fn supplied_fonts_are_copied_and_declared() {
+    let options = Options {
+        fonts: vec![FontFace {
+            family: "Brand Sans".into(),
+            weight: 700,
+            italic: true,
+            file: "brand-sans.ttf".into(),
+            bytes: b"font bytes".to_vec(),
+        }],
+        ..options()
+    };
+    let generation = generate(&design_system(), &assets(), &options, None).expect("generate");
+    assert_eq!(
+        generation.files.get("theme/fonts/brand-sans.ttf"),
+        Some(&b"font bytes".to_vec())
+    );
+    assert!(
+        generation
+            .manifest
+            .files
+            .contains_key("theme/fonts/brand-sans.ttf")
+    );
+    let css = String::from_utf8_lossy(&generation.files["theme/tokens.css"]).into_owned();
+    assert!(
+        css.contains(
+            "@font-face {\n  font-family: 'Brand Sans';\n  src: url(\"fonts/brand-sans.ttf\");\n  font-weight: 700;\n  font-style: italic;\n}\n"
+        ),
+        "{css}"
     );
 }
 

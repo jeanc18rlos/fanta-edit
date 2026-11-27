@@ -146,19 +146,29 @@ as a browser rendering.
 ### CLI
 
 `fanta-codegen <project> <out> [--target web|native|all] [--offline]
-[--font-dir <dir>]` in `crates/fanta-site`: open with `HeadlessProject`,
-build `ProjectRenderSource`, call `generate`, then:
+[--font-dir <dir>] [--substitute FAMILY=REPLACEMENT]` in `crates/fanta-site`
+(`--target` defaults to `web` until T4; the font flags are `fanta-site`'s):
+open with `HeadlessProject`, build `ProjectRenderSource`, call `generate`,
+then:
 
 1. Refuse an output inside the project tree other than `exports/`, and a
    non-empty output without `fanta-codegen.json`.
 2. Write each file unless its bytes on disk differ from the hash the
    previous manifest recorded (an edit by the team), in which case keep it
-   and report it. Goldens and stories always refresh.
+   and report it. Goldens, stories and the manifest always refresh. Remove
+   what the previous generation wrote and this one does not, unless edited.
 3. Render each `GoldenRequest` with `fanta_headless::export::export_node`
    (`ExportSizing::Scale(1.0)`, a clone of the document with the story's
-   modes active), offline.
-4. Copy the font faces the text uses with `FontLibrary` and
-   `requested_faces`.
+   modes active), offline: text draws with exactly the faces step 4 copies.
+   `stories.json` takes each golden's size and the node's offset in it, and
+   the manifest hashes every file, goldens and fonts included.
+4. Resolve the faces the text uses with `FontLibrary` and `requested_faces`
+   (bundled faces, `--font-dir` files and, without `--offline`,
+   open-licensed downloads, as a shared website embeds them) and pass them
+   to `generate` as `Options::fonts`.
+
+`fanta_site::code::export_code(&HeadlessDocument, project, out, targets,
+&SiteOptions)` runs the same steps on a document already in memory.
 
 ### App
 
@@ -187,7 +197,9 @@ The `web` job in Check runs it on Ubuntu.
 ## Interfaces and data
 
 - `fanta_codegen::generate(&Doc, &BTreeMap<AssetId, Vec<u8>>, &Options, Option<&dyn WebRenderSource>) -> anyhow::Result<Generation>`
-- `Options { targets, project_name }`; `Target::Native` is refused until T4.
+- `Options { targets, project_name, fonts }`; `Target::Native` is refused
+  until T4. Each `FontFace { family, weight, italic, file, bytes }` is
+  written to `theme/fonts/<file>` and declared in `tokens.css`.
 - Manifest `fanta-codegen.json`: `{ "format": "fanta-codegen", "version": 1,
   "project": …, "components": [{ "name", "level", "design": "n_…", "files",
   "hash" }], "screens": [{ "name", "design", "route", "files", "hash",
