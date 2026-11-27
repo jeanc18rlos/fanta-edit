@@ -42,6 +42,8 @@ tool is left without files to show.
   one directory, and the two places that open a project (the editor's
   document load and `fanta-headless`) call it with `<project>/fonts`. The
   text engine builds its resolver in `crates/fanta-text/src/layout/engine.rs`.
+  The registration lasts while the project is open: the editor's item and
+  `HeadlessProject` hold it, and closing the project removes its faces.
 - The export copies `fonts/` and writes one `@font-face` rule per file into
   `tokens.css`.
 

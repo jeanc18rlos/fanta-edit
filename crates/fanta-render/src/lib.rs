@@ -40,7 +40,7 @@ pub use asset::{
 };
 pub use bounds::visual_world_bounds;
 pub use color::{to_sk_color, to_sk_color4f};
-pub use fanta_text::{FontGenerationObserver, register_project_fonts};
+pub use fanta_text::{FontGenerationObserver, ProjectFonts, register_project_fonts};
 pub use image::{
     FitRects, ImageCache, ImageDecode, ImageDraw, ImageSource, crop_to_pixels, draw_decoded_image,
     draw_image_cached, fit_src_dst,

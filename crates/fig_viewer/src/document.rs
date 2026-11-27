@@ -286,6 +286,9 @@ pub struct FigItem {
     /// window closes — and the next save would clobber newer disk state.
     /// Deduped by project entity id; dead entries are pruned opportunistically.
     project_subscriptions: Vec<(WeakEntity<Project>, Subscription)>,
+    /// The project's `fonts/` folder, registered while the item is open. A
+    /// full load registers it again and replaces this one.
+    project_fonts: Option<fanta_render::ProjectFonts>,
 }
 
 /// One live [`FigItem`] per materialized project directory, so every open —
@@ -510,6 +513,9 @@ pub struct FigDocument {
     variables_generation: u64,
     /// The images each activated page draws, found by walking the page once.
     page_image_assets: HashMap<NodeId, Arc<[AssetId]>>,
+    /// The project's fonts this document was measured with, registered when
+    /// it was read from disk, until the [`FigItem`] that adopts it takes them.
+    project_fonts: Option<fanta_render::ProjectFonts>,
 }
 
 struct CachedAssetPresentation {
@@ -819,6 +825,7 @@ impl FigDocument {
             render_generation: 0,
             variables_generation: next_variables_generation(),
             page_image_assets: HashMap::new(),
+            project_fonts: None,
         }
     }
 
@@ -1745,6 +1752,7 @@ impl project::ProjectItem for FigItem {
                     external_findings: Vec::new(),
                     external_check: None,
                     project_subscriptions: vec![(project.downgrade(), project_subscription)],
+                    project_fonts: None,
                 }
             });
             if let Some(key) = registry_key {
@@ -2347,10 +2355,11 @@ impl FigItem {
     fn adopt_merged_document(
         &mut self,
         merged: Doc,
-        disk: FigDocument,
+        mut disk: FigDocument,
         session: fanta_format::WorkspaceSession,
         cx: &mut Context<Self>,
     ) {
+        self.adopt_project_fonts(&mut disk);
         let mut raw_assets: BTreeMap<AssetId, Vec<u8>> = (*disk.raw_assets).clone();
         if let Some(current) = self.document.ready() {
             for (id, bytes) in current.raw_assets.iter() {
@@ -2560,6 +2569,15 @@ impl FigItem {
         }));
     }
 
+    /// Keep the project fonts `document` was read with registered while this
+    /// item is open. A document from an incremental reload has none, and the
+    /// item keeps the ones it holds.
+    fn adopt_project_fonts(&mut self, document: &mut FigDocument) {
+        if let Some(fonts) = document.project_fonts.take() {
+            self.project_fonts = Some(fonts);
+        }
+    }
+
     /// Swap in a document reloaded from disk, preserving the active page (by
     /// its root node id) when it still exists. The viewport lives on the
     /// view and survives untouched; the selection resets with the new
@@ -2591,6 +2609,7 @@ impl FigItem {
             document.doc.scene.instance_id(),
             document.doc.scene.revision(),
         ));
+        self.adopt_project_fonts(&mut document);
         self.document = FigDocumentState::Ready(document);
         self.source_reload_error = None;
         self.workspace_session = session;
@@ -3158,6 +3177,10 @@ impl FigItem {
             let key = root.canonicalize().unwrap_or(root);
             register_shared_project_item(key, &cx.entity(), cx);
         }
+        let mut document = document;
+        if let Ok(document) = &mut document {
+            self.adopt_project_fonts(document);
+        }
         self.document = FigDocumentState::from_result(document);
         if let Some(scope) = self.pending_scope.take()
             && let FigDocumentState::Ready(document) = &mut self.document
@@ -3693,6 +3716,7 @@ pub(crate) fn ready_item_with_root_for_test(
         external_findings: Vec::new(),
         external_check: None,
         project_subscriptions: Vec::new(),
+        project_fonts: None,
     });
     item.update(cx, |item, cx| item.subscribe_to_project(project, cx));
     item
@@ -4566,10 +4590,12 @@ fn load_project_document_with_session(
     // Before the document's text is measured, so its layout uses them. The
     // editor has no notice for font findings yet: they are logged here, and
     // the engine's open reports them (`HeadlessProject::warnings`).
-    for finding in fanta_headless::register_project_fonts(root) {
+    let (fonts, findings) = fanta_headless::register_project_fonts(root);
+    for finding in findings {
         log::warn!("{}: {finding}", root.display());
     }
     let mut document = FigDocument::from_doc(doc, assets);
+    document.project_fonts = Some(fonts);
     document.prewarm_default_page_assets();
     Ok((document, session))
 }
@@ -9857,6 +9883,7 @@ mod tests {
             external_findings: Vec::new(),
             external_check: None,
             project_subscriptions: Vec::new(),
+            project_fonts: None,
         });
         item.update(cx, |item, cx| item.subscribe_to_project(project, cx));
         item

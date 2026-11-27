@@ -145,6 +145,8 @@ pub struct HeadlessProject {
     loaded_hashes: BTreeMap<String, [u8; 32]>,
     warnings: Vec<fanta_format::SourceDiagnostic>,
     snapshots: bool,
+    /// The project's `fonts/` folder, registered until the project drops.
+    _fonts: fanta_render::ProjectFonts,
 }
 
 /// Read the project at `root` as the editor and [`HeadlessProject::open`]
@@ -180,7 +182,8 @@ impl HeadlessProject {
         let default_page_root = pages::default_page_root(&doc, &visible_page_roots);
         let mut warnings = session.open_warnings.clone();
         // Before the layout solve below measures text, so it uses them.
-        warnings.extend(register_project_fonts(&root));
+        let (fonts, font_findings) = register_project_fonts(&root);
+        warnings.extend(font_findings);
         let pending_layout_output_nodes = layout::solve_pending(&mut doc).unwrap_or_else(|error| {
             warnings.push(fanta_format::SourceDiagnostic::warning(
                 fanta_format::LOAD_OMITTED_GEOMETRY,
@@ -219,6 +222,7 @@ impl HeadlessProject {
             loaded_hashes,
             warnings,
             snapshots: true,
+            _fonts: fonts,
         };
         let substituted = project.missing_fonts().into_iter().map(|(family, used)| {
             fanta_format::SourceDiagnostic::warning(
@@ -681,21 +685,30 @@ impl HeadlessProject {
 
 /// Register the fonts in the `fonts/` folder of the project at `root` for
 /// text laid out anywhere in this process (spec 0015 R7), as the editor and
-/// [`HeadlessProject::open`] do when a project opens. Returns a
+/// [`HeadlessProject::open`] do when a project opens. They stay registered
+/// until the returned [`fanta_render::ProjectFonts`] drops, and come with a
 /// `font.substituted` warning for each file that is not used.
 #[cfg(feature = "render")]
-pub fn register_project_fonts(root: &Path) -> Vec<fanta_format::SourceDiagnostic> {
-    fanta_render::register_project_fonts(root)
+pub fn register_project_fonts(
+    root: &Path,
+) -> (
+    fanta_render::ProjectFonts,
+    Vec<fanta_format::SourceDiagnostic>,
+) {
+    let fonts = fanta_render::register_project_fonts(root);
+    let findings = fonts
+        .report
         .unused
-        .into_iter()
+        .iter()
         .map(|(file, reason)| {
             fanta_format::SourceDiagnostic::warning(
                 fanta_format::FONT_SUBSTITUTED,
                 format!("{file} is not used: {reason}."),
             )
-            .in_file(file)
+            .in_file(file.clone())
         })
-        .collect()
+        .collect();
+    (fonts, findings)
 }
 
 /// Whether [`HeadlessProject::open`] failed because a newer Fanta saved the
@@ -1641,6 +1654,7 @@ mod tests {
         );
         assert_eq!(
             fanta_render::register_project_fonts(opened.root())
+                .report
                 .families
                 .get(FAMILY)
                 .map(String::as_str),
@@ -1654,6 +1668,13 @@ mod tests {
         assert_eq!(
             finding.message,
             "fonts/Broken.ttf is not used: it is not a font file Fanta can read."
+        );
+
+        drop(opened);
+        assert_eq!(
+            fanta_render::missing_font_families([FAMILY]).len(),
+            1,
+            "closing the project unregisters its fonts"
         );
     }
 

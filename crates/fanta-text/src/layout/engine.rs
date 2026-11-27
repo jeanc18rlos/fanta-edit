@@ -19,7 +19,7 @@ use skia_safe::{
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
 
 /// Paragraph-level layout controls beyond wrap width + alignment — the Figma
@@ -59,9 +59,8 @@ pub struct LayoutOptions {
 pub struct LayoutEngine {
     fonts: FontCollection,
     resolver: FontResolver,
-    /// How many project faces the resolver held when `fonts` last cleared
-    /// its caches.
-    collection_project_faces: Arc<AtomicUsize>,
+    /// The generation of the project faces `fonts` was last given.
+    collection_project_fonts: Arc<AtomicU64>,
 }
 
 impl LayoutEngine {
@@ -79,6 +78,9 @@ impl LayoutEngine {
     ///   set. It resolves every other family in a run's list (so a real installed
     ///   "Adobe Clean" still wins), and as the fallback manager it shapes glyphs
     ///   no listed family covers (emoji, CJK).
+    ///
+    /// The fonts open projects registered join between the two when the
+    /// engine next lays text out (see [`crate::register_project_fonts`]).
     ///
     /// Net behavior: the resolution chain in [`FontResolver::resolve_families`]
     /// — installed font if present, else a bundled/downloaded face for the
@@ -98,7 +100,7 @@ impl LayoutEngine {
         Self {
             fonts,
             resolver,
-            collection_project_faces: Arc::new(AtomicUsize::new(0)),
+            collection_project_fonts: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -125,7 +127,7 @@ impl LayoutEngine {
         Ok(Self {
             fonts,
             resolver,
-            collection_project_faces: Arc::new(AtomicUsize::new(0)),
+            collection_project_fonts: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -191,16 +193,22 @@ impl LayoutEngine {
         align: Align,
         options: &LayoutOptions,
     ) -> TextLayout {
-        let project_faces = self.resolver.sync_project_fonts();
+        let project_fonts = self.resolver.sync_project_fonts();
         if self
-            .collection_project_faces
-            .swap(project_faces, Ordering::AcqRel)
-            != project_faces
+            .collection_project_fonts
+            .swap(project_fonts, Ordering::AcqRel)
+            != project_fonts
         {
+            let mut fonts = self.fonts.clone();
+            // Skia probes this slot after the asset manager and before the
+            // default one: project faces win over installed fonts of the same
+            // family, and when no family resolves, the last resort stays a
+            // bundled face, as when project faces shared the asset provider.
+            fonts.set_test_font_manager(self.resolver.project_font_manager());
             // The collection memoizes typeface lookups and shaped paragraphs
-            // by family name, so a family a new face now provides would keep
-            // resolving to the fallback it got before.
-            self.fonts.clone().clear_caches();
+            // by family name, so a family the project faces now provide, or
+            // stopped providing, would keep resolving to what it got before.
+            fonts.clear_caches();
         }
         let mut para_style = ParagraphStyle::new();
         para_style.set_text_align(align.to_sk());
