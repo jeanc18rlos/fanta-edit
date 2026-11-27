@@ -160,7 +160,8 @@ body.play .stage canvas {
   display: none;
 }
 
-/* Playback messages must not cover the canvas the prototype is played on. */
+/* A playback message takes a strip at the bottom and lets pointer input
+   through, so the prototype stays playable under it. */
 body.play .status {
   inset: auto 0 0;
   padding: 8px 12px;

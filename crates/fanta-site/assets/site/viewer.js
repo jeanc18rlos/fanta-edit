@@ -14,8 +14,15 @@ async function loadProgram() {
   return {runtime, program};
 }
 
-// The player reports runtime diagnostics as error events that carry a diagnostic.
-const messageOf = error => error?.diagnostic?.message ?? error?.message ?? String(error);
+const messageOf = error => error?.message ?? String(error);
+
+// The player also reports diagnostics as error events: notes the runtime plays
+// on past, such as a reaction's clip whose target left the screen. Only real
+// failures belong in the status line.
+const onFailure = (player, show) => player.on("error", event => {
+  if (event?.kind === "diagnostic") console.warn(event.diagnostic.message);
+  else show(event);
+});
 
 // A design can hold any URL; a javascript: one would run in this site.
 const openableUrl = url => {
@@ -45,9 +52,9 @@ export async function mountPage({page}) {
     return;
   }
   status.hidden = true;
-  player.on("error", error => {
+  onFailure(player, error => {
     status.hidden = false;
-    status.textContent = `This page could not be displayed. ${error.message ?? error}`;
+    status.textContent = `This page could not be displayed. ${messageOf(error)}`;
   });
 
   const showZoom = () => {
@@ -160,7 +167,9 @@ export async function mountPrototype() {
     return;
   }
   status.hidden = true;
-  player.on("error", report);
+  onFailure(player, report);
+  // A message is about the screen it appeared on.
+  player.on("navigate", () => { status.hidden = true; });
   player.on("link", ({url}) => {
     const target = openableUrl(url);
     if (target) window.open(target, "_blank", "noopener");
