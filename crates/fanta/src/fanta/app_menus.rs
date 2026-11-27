@@ -144,6 +144,9 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Export MP4 Video…", fig_viewer::ExportMotionVideo),
                 MenuItem::action("Export GIF…", fig_viewer::ExportMotionGif),
                 MenuItem::action("Export PNG Frames…", fig_viewer::ExportMotionFrames),
+                MenuItem::separator(),
+                MenuItem::action("Export Website…", fanta_actions::fanta::ExportWebsite),
+                MenuItem::action("Export Code…", fanta_actions::fanta::ExportCode),
             ],
         },
         Menu {

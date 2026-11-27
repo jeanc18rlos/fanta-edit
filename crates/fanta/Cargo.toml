@@ -50,6 +50,10 @@ editor.workspace = true
 feature_flags.workspace = true
 fig_viewer.workspace = true
 fanta-gpui.workspace = true
+fanta-codegen.workspace = true
+fanta-doc.workspace = true
+fanta-headless.workspace = true
+fanta-site.workspace = true
 fs.workspace = true
 futures.workspace = true
 git.workspace = true
@@ -142,6 +146,7 @@ gpui = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+fanta-format.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui-component.workspace = true
 project = { workspace = true, features = ["test-support"] }

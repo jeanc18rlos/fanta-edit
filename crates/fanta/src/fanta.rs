@@ -1,6 +1,7 @@
 mod app_menus;
 #[cfg(feature = "mac_app_store")]
 mod app_store_billing;
+mod design_exports;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 pub mod mcp_stdio;
@@ -1483,6 +1484,7 @@ fn register_actions(
         });
     }
 
+    design_exports::register(workspace);
     workspace.register_action(sidebar::dump_workspace_info);
 
     #[cfg(debug_assertions)]
