@@ -144,6 +144,8 @@ gpui = { workspace = true, features = [
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 gpui-component.workspace = true
+project = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }
 
 [build-dependencies]
 windows_resources = { path = "../windows_resources" }

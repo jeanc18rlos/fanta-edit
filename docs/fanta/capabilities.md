@@ -245,6 +245,10 @@ conflicts, but cannot make a concurrent external write and rename atomic; see
 - Review Changes and the Git commit/sync surfaces operate on the design
   project. Bundled Git and distribution-specific restrictions are covered by
   the separate release workflow.
+- **View › Terminal**, **terminal panel: toggle** in the command palette or
+  `` ctrl-` `` opens a shell in the bottom dock, started in the project folder,
+  so project commands run beside the design. The Mac App Store build has no
+  terminal.
 
 Representative native checks cover large-project image edits, scoped layout,
 source Find and Undo/Redo, invalid-draft recovery, prototype interaction removal,

@@ -17,6 +17,8 @@ pub fn app_menus() -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("File Tree", fanta_actions::project_panel::ToggleFocus),
         MenuItem::action("Git Changes", git_ui::git_panel::ToggleFocus),
+        #[cfg(not(feature = "mac_app_store"))]
+        MenuItem::action("Terminal", terminal_view::terminal_panel::Toggle),
         MenuItem::separator(),
         MenuItem::action("Toggle Agent Panel", fanta_actions::assistant::Toggle),
         MenuItem::action("Toggle Threads Rail", workspace::ToggleWorkspaceSidebar),
