@@ -271,42 +271,38 @@ fn write_workspace(
     files: &BTreeMap<String, Vec<u8>>,
     previous: Option<&Manifest>,
 ) -> Result<Vec<String>> {
-    let recorded = |path: &str| previous.and_then(|manifest| manifest.files.get(path));
-    let mut kept = Vec::new();
+    let manifest = files
+        .get(MANIFEST_FILE)
+        .context("the generation has no manifest")?;
+    // Every path is checked before anything changes, so a refusal leaves the
+    // workspace as it was.
+    let mut writes = Vec::new();
     for (path, bytes) in files {
-        if path == MANIFEST_FILE {
-            continue;
-        }
-        let target = workspace_path(output, path)
+        let target = workspace_path(output, path)?
             .with_context(|| format!("the generated path {path:?} leaves the workspace"))?;
-        match read_existing(&target)? {
-            Some(current) if current == *bytes => {}
-            Some(current)
-                if !follows_design(path) && recorded(path) != Some(&sha256_hex(&current)) =>
-            {
-                kept.push(path.clone());
-            }
-            _ => {
-                if let Some(parent) = target.parent() {
-                    create_directory(parent)?;
-                }
-                write(&target, bytes)?;
-            }
+        if path != MANIFEST_FILE {
+            writes.push((path, bytes, target));
         }
     }
+    let mut removals = Vec::new();
     for (path, hash) in previous
         .map(|manifest| &manifest.files)
         .into_iter()
         .flatten()
     {
-        if files.contains_key(path) {
-            continue;
-        }
         // The manifest is a file anyone can edit: only a path this generator
         // could have written may name a file to remove.
-        let Some(target) = workspace_path(output, path) else {
-            continue;
-        };
+        if !files.contains_key(path)
+            && let Some(target) = workspace_path(output, path)?
+        {
+            removals.push((path, hash, target));
+        }
+    }
+
+    let mut kept = Vec::new();
+    // Stale files go first: where the file system ignores case, a component
+    // renamed by case alone has the same files under both spellings.
+    for (path, hash, target) in removals {
         match read_existing(&target)? {
             None => {}
             Some(current) if follows_design(path) || sha256_hex(&current) == *hash => {
@@ -323,23 +319,58 @@ fn write_workspace(
             Some(_) => kept.push(path.clone()),
         }
     }
-    let manifest = files
-        .get(MANIFEST_FILE)
-        .context("the generation has no manifest")?;
+    let recorded = |path: &str| previous.and_then(|manifest| manifest.files.get(path));
+    for (path, bytes, target) in writes {
+        match read_existing(&target)? {
+            Some(current) if current == *bytes => {}
+            Some(current)
+                if !follows_design(path) && recorded(path) != Some(&sha256_hex(&current)) =>
+            {
+                kept.push(path.clone());
+            }
+            _ => {
+                if let Some(parent) = target.parent() {
+                    create_directory(parent)?;
+                }
+                write(&target, bytes)?;
+            }
+        }
+    }
     create_directory(output)?;
     write(&output.join(MANIFEST_FILE), manifest)?;
     kept.sort();
     Ok(kept)
 }
 
-/// `path` under `output`, when it is a relative path of plain names.
-fn workspace_path(output: &Path, path: &str) -> Option<PathBuf> {
+/// `path` under `output`, when it is a relative path of plain names. Refused
+/// when a part of it that exists is a symbolic link or a special file:
+/// writing or removing through a link reaches files outside the workspace.
+fn workspace_path(output: &Path, path: &str) -> Result<Option<PathBuf>> {
     let relative = Path::new(path);
-    (!path.is_empty()
-        && relative
+    if path.is_empty()
+        || !relative
             .components()
-            .all(|component| matches!(component, Component::Normal(_))))
-    .then(|| output.join(relative))
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Ok(None);
+    }
+    let mut existing = output.to_path_buf();
+    for component in relative.components() {
+        existing.push(component);
+        match std::fs::symlink_metadata(&existing) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(metadata) if metadata.is_file() => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Ok(_) => bail!(
+                "{} is a symbolic link or a special file; refusing to write or remove generated files through it",
+                existing.display()
+            ),
+            Err(error) => {
+                return Err(error).with_context(|| format!("reading {}", existing.display()));
+            }
+        }
+    }
+    Ok(Some(output.join(relative)))
 }
 
 fn read_existing(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -976,6 +1007,108 @@ mod tests {
             std::fs::read(output.join(MANIFEST_FILE))?,
             second[MANIFEST_FILE]
         );
+        Ok(())
+    }
+
+    /// Where the file system ignores case (macOS, Windows), both spellings of
+    /// a component renamed by case alone name the same files.
+    #[test]
+    fn a_rename_by_case_only_moves_unedited_files_and_keeps_edited_ones() -> Result<()> {
+        let output = tempfile::tempdir()?;
+        let output = output.path();
+        let first = generation(&[
+            ("web/Field/Field.tsx", "Field"),
+            ("web/Field/Field.stories.tsx", "Field story"),
+            ("web/Field/index.ts", "export * from \"./Field\";"),
+            ("web/Tag/Tag.tsx", "Tag"),
+        ])?;
+        write_workspace(output, &first, None)?;
+        std::fs::write(output.join("web/Tag/Tag.tsx"), "Tag, edited")?;
+
+        let previous: Manifest = serde_json::from_slice(&first[MANIFEST_FILE])?;
+        let renamed = [
+            ("web/FIELD/FIELD.tsx", "FIELD"),
+            ("web/FIELD/FIELD.stories.tsx", "FIELD story"),
+            ("web/FIELD/index.ts", "export * from \"./FIELD\";"),
+        ];
+        let second = generation(&[renamed.as_slice(), &[("web/TAG/TAG.tsx", "TAG")]].concat())?;
+        let kept = write_workspace(output, &second, Some(&previous))?;
+        for (path, contents) in renamed {
+            assert_eq!(
+                std::fs::read_to_string(output.join(path))?,
+                contents,
+                "{path}"
+            );
+        }
+        let folders = std::fs::read_dir(output.join("web"))?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<BTreeSet<_>>>()?;
+        assert!(
+            folders.contains("FIELD") && !folders.contains("Field"),
+            "{folders:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(output.join("web/Tag/Tag.tsx"))?,
+            "Tag, edited"
+        );
+        assert!(
+            kept.iter().any(|path| path == "web/Tag/Tag.tsx"),
+            "{kept:?}"
+        );
+        assert!(
+            kept.iter()
+                .all(|path| path.eq_ignore_ascii_case("web/Tag/Tag.tsx")),
+            "only the edit is the team's: {kept:?}"
+        );
+        Ok(())
+    }
+
+    /// A link the team's repository carries at a generated path, or a folder
+    /// link with a manifest entry under it, must not let a rerun write or
+    /// remove a file outside the workspace.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_in_the_workspace_is_refused_before_anything_changes() -> Result<()> {
+        for (link, destination) in [
+            ("web/tests/stories.json", "../../../victim/notes.txt"),
+            ("goldens", "../victim"),
+        ] {
+            let root = tempfile::tempdir()?;
+            let output = root.path().join("code");
+            let victim = root.path().join("victim");
+            std::fs::create_dir(&victim)?;
+            std::fs::write(victim.join("notes.txt"), "mine")?;
+            std::fs::write(victim.join("keep.txt"), "mine")?;
+            let first = generation(&[
+                ("web/a.ts", "a"),
+                ("web/tests/stories.json", "[]"),
+                ("goldens/a.png", "png"),
+            ])?;
+            write_workspace(&output, &first, None)?;
+            let planted = output.join(link);
+            if planted.is_dir() {
+                std::fs::remove_dir_all(&planted)?;
+            } else {
+                std::fs::remove_file(&planted)?;
+            }
+            std::os::unix::fs::symlink(destination, &planted)?;
+            let mut previous: Manifest = serde_json::from_slice(&first[MANIFEST_FILE])?;
+            previous
+                .files
+                .insert("goldens/keep.txt".into(), sha256_hex(b"mine"));
+
+            let second = generation(&[("web/a.ts", "a2"), ("web/tests/stories.json", "[1]")])?;
+            let error =
+                write_workspace(&output, &second, Some(&previous)).expect_err("must refuse");
+            assert!(error.to_string().contains("symbolic link"), "{error:#}");
+            assert_eq!(std::fs::read_to_string(victim.join("notes.txt"))?, "mine");
+            assert_eq!(std::fs::read_to_string(victim.join("keep.txt"))?, "mine");
+            assert_eq!(
+                std::fs::read_to_string(output.join("web/a.ts"))?,
+                "a",
+                "{link}: nothing changes before the refusal"
+            );
+        }
         Ok(())
     }
 

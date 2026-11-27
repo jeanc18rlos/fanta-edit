@@ -151,8 +151,9 @@ as a browser rendering.
 open with `HeadlessProject`, build `ProjectRenderSource`, call `generate`,
 then:
 
-1. Refuse an output inside the project tree other than `exports/`, and a
-   non-empty output without `fanta-codegen.json`.
+1. Refuse an output inside the project tree other than `exports/`, a
+   non-empty output without `fanta-codegen.json`, and, before anything
+   changes, a path to write or remove that passes through a symbolic link.
 2. Write each file unless its bytes on disk differ from the hash the
    previous manifest recorded (an edit by the team), in which case keep it
    and report it. Goldens, stories and the manifest always refresh. Remove
