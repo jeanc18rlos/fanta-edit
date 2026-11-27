@@ -201,3 +201,58 @@ fn a_re_export_keeps_host_link_state_and_unrelated_folders_are_refused()
     }
     Ok(())
 }
+
+/// A shared project can carry an earlier export with links in it: the site
+/// folder linked to another empty folder, or a hosting file linked to
+/// another file. Neither may be written through.
+#[cfg(unix)]
+#[test]
+fn links_where_a_protected_export_writes_are_refused_before_anything_changes()
+-> Result<(), Box<dyn Error>> {
+    let project = project()?;
+    let runtime = runtime()?;
+    for (link, destination) in [
+        ("public", "../victim/empty"),
+        ("README.md", "../victim/notes.txt"),
+    ] {
+        let root = tempfile::tempdir()?;
+        let output = root.path().join("website");
+        let victim = root.path().join("victim");
+        std::fs::create_dir_all(victim.join("empty"))?;
+        std::fs::write(victim.join("notes.txt"), "mine")?;
+        assert!(
+            export(project.path(), runtime.path(), &output)?
+                .status
+                .success()
+        );
+        std::fs::write(output.join("serve.mjs"), "edited")?;
+        let planted = output.join(link);
+        if planted.is_dir() {
+            std::fs::remove_dir_all(&planted)?;
+        } else {
+            std::fs::remove_file(&planted)?;
+        }
+        std::os::unix::fs::symlink(destination, &planted)?;
+
+        let refused = export(project.path(), runtime.path(), &output)?;
+        assert!(!refused.status.success(), "{link}");
+        let message = String::from_utf8_lossy(&refused.stderr);
+        assert!(message.contains("symbolic link"), "{link}: {message}");
+        assert_eq!(
+            std::fs::read_to_string(victim.join("notes.txt"))?,
+            "mine",
+            "{link}"
+        );
+        assert_eq!(
+            std::fs::read_dir(victim.join("empty"))?.count(),
+            0,
+            "{link}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(output.join("serve.mjs"))?,
+            "edited",
+            "{link}: nothing changes before the refusal"
+        );
+    }
+    Ok(())
+}

@@ -44,10 +44,13 @@ fn export_website(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
             return;
         }
     };
-    let output = project.join(EXPORTS_DIRECTORY).join("website");
+    let folder = Path::new(EXPORTS_DIRECTORY).join("website");
+    let output = project.join(&folder);
     let export = cx.background_spawn({
         let output = output.clone();
         async move {
+            // A project from someone else can link exports/ out of the project.
+            fanta_site::refuse_links(&project, &folder)?;
             let runtime_assets = fanta_site::RuntimeAssets::read(&runtime).with_context(|| {
                 format!(
                     "{RUNTIME_DIRECTORY_VARIABLE} must point at a built fanta-runtime package (looked in {})",
@@ -102,10 +105,13 @@ fn export_code(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
             return;
         }
     };
-    let output = project.join(EXPORTS_DIRECTORY).join("code");
+    let folder = Path::new(EXPORTS_DIRECTORY).join("code");
+    let output = project.join(&folder);
     let export = cx.background_spawn({
         let output = output.clone();
         async move {
+            // A project from someone else can link exports/ out of the project.
+            fanta_site::refuse_links(&project, &folder)?;
             let document =
                 fanta_headless::HeadlessDocument::new(doc, Arc::unwrap_or_clone(assets));
             fanta_site::code::export_code(
@@ -345,6 +351,81 @@ mod tests {
         })
     }
 
+    /// A project from someone else can carry links in its exports/ folder;
+    /// neither export may follow one out of the project.
+    #[cfg(unix)]
+    async fn refuses_links_out_of_the_project(
+        workspace: &Entity<Workspace>,
+        scratch: &Path,
+        root: &Path,
+        cx: &mut VisualTestContext,
+    ) {
+        let website_notice = NotificationId::unique::<ExportWebsite>();
+        let code_notice = NotificationId::unique::<ExportCode>();
+        let exports = root.join("exports");
+        let elsewhere = scratch.join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("a folder outside the project");
+        // A saved project has an empty exports/; a shared one can ship a link instead.
+        std::fs::remove_dir(&exports).expect("the saved project's exports/");
+        std::os::unix::fs::symlink(&elsewhere, &exports).expect("link exports/ out of the project");
+        cx.dispatch_action(ExportWebsite);
+        wait_for("the website export to refuse exports/", cx, |cx| {
+            shows(workspace, &website_notice, cx)
+        })
+        .await;
+        cx.dispatch_action(ExportCode);
+        wait_for("the code export to refuse exports/", cx, |cx| {
+            shows(workspace, &code_notice, cx)
+        })
+        .await;
+        assert_eq!(
+            std::fs::read_dir(&elsewhere)
+                .expect("the folder outside the project")
+                .count(),
+            0,
+            "nothing is written through a linked exports/"
+        );
+        std::fs::remove_file(&exports).expect("remove the link");
+
+        // A folder that passes for an earlier website export, with a link
+        // where the export writes its index.
+        let website = exports.join("website");
+        let victim = scratch.join("victim.txt");
+        std::fs::write(&victim, "mine").expect("a file outside the project");
+        std::fs::create_dir_all(website.join("public/fanta")).expect("the planted site");
+        std::fs::write(website.join("site-auth.mjs"), "").expect("the planted check");
+        std::fs::write(
+            website.join("public/fanta/manifest.json"),
+            r#"{"format":"fanta-site","pages":[]}"#,
+        )
+        .expect("the planted manifest");
+        std::os::unix::fs::symlink(&victim, website.join("public/index.html"))
+            .expect("the planted link");
+        workspace.update(cx, |workspace, cx| {
+            workspace.dismiss_toast(&website_notice, cx)
+        });
+        cx.dispatch_action(ExportWebsite);
+        wait_for("the website export to refuse the planted link", cx, |cx| {
+            shows(workspace, &website_notice, cx)
+        })
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(&victim).expect("the file outside the project"),
+            "mine"
+        );
+        for written in ["public/fanta/program.fanta", "serve.mjs"] {
+            assert!(
+                !website.join(written).exists(),
+                "{written}: nothing is written before the refusal"
+            );
+        }
+
+        for notice in [&website_notice, &code_notice] {
+            workspace.update(cx, |workspace, cx| workspace.dismiss_toast(notice, cx));
+        }
+        std::fs::remove_dir_all(&exports).expect("remove the planted export");
+    }
+
     #[gpui::test]
     async fn exports_write_the_website_and_code_into_the_project_and_open_a_terminal_there(
         cx: &mut TestAppContext,
@@ -420,6 +501,10 @@ mod tests {
         workspace.update(cx, |workspace, cx| {
             workspace.dismiss_toast(&website_notice, cx)
         });
+        // SAFETY: as above.
+        unsafe { std::env::set_var(RUNTIME_DIRECTORY_VARIABLE, &runtime) };
+        #[cfg(unix)]
+        refuses_links_out_of_the_project(&workspace, &scratch, &root, cx).await;
 
         let item = workspace.read_with(cx, |workspace, cx| {
             workspace
@@ -442,8 +527,6 @@ mod tests {
         .expect("rename the page");
         // The handler copies the design before anything else runs, autosave included.
         assert!(item.read_with(cx, |item, _| item.is_dirty()));
-        // SAFETY: as above.
-        unsafe { std::env::set_var(RUNTIME_DIRECTORY_VARIABLE, &runtime) };
         cx.dispatch_action(ExportWebsite);
         wait_for("the website export", cx, |cx| {
             shows(&workspace, &website_notice, cx)

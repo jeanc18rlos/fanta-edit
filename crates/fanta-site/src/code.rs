@@ -23,7 +23,8 @@ use fanta_render::{AssetResolver, TextRenderContext};
 use fanta_text::{FontRegistration, LayoutEngine};
 
 use crate::{
-    EmbeddedFace, FontLibrary, SiteOptions, create_directory, removed, requested_faces, slug, write,
+    EmbeddedFace, FontLibrary, SiteOptions, create_directory, refuse_links, removed,
+    requested_faces, slug, write,
 };
 
 /// The one folder inside a project a generation may be written to; the
@@ -224,6 +225,7 @@ fn previous_generation(output: &Path) -> Result<Option<Manifest>> {
     if entries.next().is_none() {
         return Ok(None);
     }
+    refuse_links(output, Path::new(MANIFEST_FILE))?;
     let path = output.join(MANIFEST_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -343,8 +345,7 @@ fn write_workspace(
 }
 
 /// `path` under `output`, when it is a relative path of plain names. Refused
-/// when a part of it that exists is a symbolic link or a special file:
-/// writing or removing through a link reaches files outside the workspace.
+/// when a part of it that exists is a symbolic link or a special file.
 fn workspace_path(output: &Path, path: &str) -> Result<Option<PathBuf>> {
     let relative = Path::new(path);
     if path.is_empty()
@@ -354,22 +355,7 @@ fn workspace_path(output: &Path, path: &str) -> Result<Option<PathBuf>> {
     {
         return Ok(None);
     }
-    let mut existing = output.to_path_buf();
-    for component in relative.components() {
-        existing.push(component);
-        match std::fs::symlink_metadata(&existing) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(metadata) if metadata.is_file() => break,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Ok(_) => bail!(
-                "{} is a symbolic link or a special file; refusing to write or remove generated files through it",
-                existing.display()
-            ),
-            Err(error) => {
-                return Err(error).with_context(|| format!("reading {}", existing.display()));
-            }
-        }
-    }
+    refuse_links(output, relative)?;
     Ok(Some(output.join(relative)))
 }
 
@@ -1109,6 +1095,25 @@ mod tests {
                 "{link}: nothing changes before the refusal"
             );
         }
+        Ok(())
+    }
+
+    /// The previous manifest is read before anything is written; a link
+    /// there would read a file outside the workspace, or hang on a pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_manifest_is_refused_before_it_is_read() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let output = root.path().join("code");
+        std::fs::create_dir(&output)?;
+        let elsewhere = root.path().join("manifest.json");
+        std::fs::write(
+            &elsewhere,
+            &generation(&[("web/a.ts", "a")])?[MANIFEST_FILE],
+        )?;
+        std::os::unix::fs::symlink(&elsewhere, output.join(MANIFEST_FILE))?;
+        let error = previous_generation(&output).expect_err("must refuse");
+        assert!(error.to_string().contains("symbolic link"), "{error:#}");
         Ok(())
     }
 

@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{SiteError, create_directory, write};
+use crate::{SiteError, create_directory, refuse_links, write};
 
 /// The folder, inside the output, that holds the site itself.
 pub const SITE_DIRECTORY: &str = "public";
@@ -46,8 +46,10 @@ const HOSTING_FILES: [(&str, &str); 9] = [
 
 /// The `public/` folder to export the site into. `output` must be missing,
 /// empty or an earlier protected export (`public/` beside `site-auth.mjs`),
-/// checked before anything is written.
+/// with no link where the export writes, checked before anything is written.
 pub fn site_directory(output: &Path) -> Result<PathBuf, SiteError> {
+    refuse_links(output, Path::new(SITE_DIRECTORY))?;
+    refuse_hosting_links(output)?;
     let site = output.join(SITE_DIRECTORY);
     let occupied = match std::fs::read_dir(output) {
         Ok(mut entries) => entries.next().is_some(),
@@ -68,12 +70,20 @@ pub fn site_directory(output: &Path) -> Result<PathBuf, SiteError> {
 /// Write the host adapters, the local preview server and the README that
 /// explains them beside `public/`.
 pub fn write_hosting_files(output: &Path) -> Result<(), SiteError> {
+    refuse_hosting_links(output)?;
     for (name, contents) in HOSTING_FILES {
         let path = output.join(name);
         if let Some(parent) = path.parent() {
             create_directory(parent)?;
         }
         write(&path, contents.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn refuse_hosting_links(output: &Path) -> Result<(), SiteError> {
+    for (name, _) in HOSTING_FILES {
+        refuse_links(output, Path::new(name))?;
     }
     Ok(())
 }

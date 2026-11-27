@@ -3,6 +3,7 @@
 //! the `fanta-runtime` WASM engine from one deterministic runtime bundle, so
 //! any static host can serve it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -83,6 +84,11 @@ pub enum SiteError {
         .0.display()
     )]
     OccupiedProtectedOutput(PathBuf),
+    #[error(
+        "{} is a symbolic link or a special file; refusing to write or remove files through it",
+        .0.display()
+    )]
+    Link(PathBuf),
 }
 
 /// How fonts are chosen for an export and what the site is called.
@@ -756,38 +762,59 @@ fn write_site(
     bundle: &[u8],
     manifest: &Manifest,
 ) -> Result<(), SiteError> {
-    let previous = previous_export(output)?;
-    let directory = output.join(ASSET_DIRECTORY);
-    create_directory(&directory)?;
-    write(&directory.join("index.js"), &assets.api)?;
-    write(&directory.join("viewer.js"), VIEWER_SCRIPT.as_bytes())?;
-    write(&directory.join("viewer.css"), VIEWER_STYLE.as_bytes())?;
-    write(&directory.join(RUNTIME_MODULE), &assets.module)?;
-    write(&directory.join(RUNTIME_WASM), &assets.wasm)?;
-    write(&directory.join("program.fanta"), bundle)?;
-    write(
-        &directory.join("manifest.json"),
-        &serde_json::to_vec_pretty(manifest)?,
-    )?;
-    write(&output.join("index.html"), index_html(manifest).as_bytes())?;
-    let play_directory = output.join(PLAY_DIRECTORY);
-    create_directory(&play_directory)?;
-    write(
-        &play_directory.join("index.html"),
-        play_html(manifest).as_bytes(),
-    )?;
+    let runtime = Path::new(ASSET_DIRECTORY);
+    let mut files: Vec<(PathBuf, Cow<'_, [u8]>)> = vec![
+        (runtime.join("index.js"), Cow::Borrowed(&assets.api)),
+        (
+            runtime.join("viewer.js"),
+            Cow::Borrowed(VIEWER_SCRIPT.as_bytes()),
+        ),
+        (
+            runtime.join("viewer.css"),
+            Cow::Borrowed(VIEWER_STYLE.as_bytes()),
+        ),
+        (runtime.join(RUNTIME_MODULE), Cow::Borrowed(&assets.module)),
+        (runtime.join(RUNTIME_WASM), Cow::Borrowed(&assets.wasm)),
+        (runtime.join("program.fanta"), Cow::Borrowed(bundle)),
+        (
+            runtime.join("manifest.json"),
+            Cow::Owned(serde_json::to_vec_pretty(manifest)?),
+        ),
+        (
+            PathBuf::from("index.html"),
+            Cow::Owned(index_html(manifest).into_bytes()),
+        ),
+        (
+            Path::new(PLAY_DIRECTORY).join("index.html"),
+            Cow::Owned(play_html(manifest).into_bytes()),
+        ),
+    ];
     for page in &manifest.pages {
-        let page_directory = output.join(&page.slug);
-        create_directory(&page_directory)?;
-        write(
-            &page_directory.join("index.html"),
-            page_html(manifest, page)?.as_bytes(),
-        )?;
+        files.push((
+            Path::new(&page.slug).join("index.html"),
+            Cow::Owned(page_html(manifest, page)?.into_bytes()),
+        ));
     }
-    for slug in previous {
-        if manifest.pages.iter().any(|page| page.slug == slug) {
-            continue;
+    // Every path is checked before the earlier manifest is read or anything
+    // changes, so a link planted in the output is refused with nothing written.
+    for (path, _) in &files {
+        refuse_links(output, path)?;
+    }
+    let stale: Vec<String> = previous_export(output)?
+        .into_iter()
+        .filter(|slug| !manifest.pages.iter().any(|page| page.slug == *slug))
+        .collect();
+    for slug in &stale {
+        refuse_links(output, &Path::new(slug).join("index.html"))?;
+    }
+    for (path, bytes) in &files {
+        let path = output.join(path);
+        if let Some(parent) = path.parent() {
+            create_directory(parent)?;
         }
+        write(&path, bytes)?;
+    }
+    for slug in stale {
         let page_directory = output.join(&slug);
         let page_file = page_directory.join("index.html");
         removed(std::fs::remove_file(&page_file), &page_file)?;
@@ -836,6 +863,30 @@ fn previous_export(output: &Path) -> Result<Vec<String>, SiteError> {
         .map(|page| page.slug)
         .filter(|slug| is_slug(slug))
         .collect())
+}
+
+/// Refuse `relative` under `root` when a part of it that exists is a symbolic
+/// link or a special file. Writing, removing or reading through a link
+/// reaches files outside `root`, and a project from someone else can carry
+/// one in its `exports/` folder.
+pub fn refuse_links(root: &Path, relative: &Path) -> Result<(), SiteError> {
+    let mut existing = root.to_path_buf();
+    for component in relative.components() {
+        existing.push(component);
+        match std::fs::symlink_metadata(&existing) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(metadata) if metadata.is_file() => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Ok(_) => return Err(SiteError::Link(existing)),
+            Err(source) => {
+                return Err(SiteError::Io {
+                    path: existing,
+                    source,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn removed(result: std::io::Result<()>, path: &Path) -> Result<(), SiteError> {
@@ -1371,6 +1422,63 @@ mod tests {
             std::fs::read_to_string(unrelated.path().join("index.html"))?,
             "mine"
         );
+        Ok(())
+    }
+
+    /// A shared project can plant links in the folder the app exports into:
+    /// a page, the runtime folder, or a stale page the manifest names.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_in_the_output_is_refused_before_anything_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut document = Doc::new();
+        let home = page(&mut document, "Home")?;
+        text(&mut document, home, "Welcome", "Inter", 400)?;
+        let source = project(&document)?;
+        for (link, destination) in [
+            ("index.html", "../victim/index.html"),
+            (ASSET_DIRECTORY, "../victim"),
+            ("gone", "../victim"),
+        ] {
+            let root = tempfile::tempdir()?;
+            let output = root.path().join("site");
+            let victim = root.path().join("victim");
+            std::fs::create_dir(&victim)?;
+            std::fs::write(victim.join("index.html"), "mine")?;
+            export_project(source.path(), &output, &assets(), &options())?;
+            let manifest_path = output.join("fanta/manifest.json");
+            let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+            manifest["pages"]
+                .as_array_mut()
+                .ok_or("manifest pages")?
+                .push(serde_json::json!({"slug": "gone"}));
+            std::fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
+            std::fs::write(output.join("home/index.html"), "before")?;
+            let planted = output.join(link);
+            if planted.is_dir() {
+                std::fs::remove_dir_all(&planted)?;
+            } else if planted.exists() {
+                std::fs::remove_file(&planted)?;
+            }
+            std::os::unix::fs::symlink(destination, &planted)?;
+
+            let error = export_project(source.path(), &output, &assets(), &options())
+                .expect_err("a link in the output must be refused");
+            assert!(
+                matches!(&error, SiteError::Link(path) if *path == planted),
+                "{link}: {error}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(victim.join("index.html"))?,
+                "mine",
+                "{link}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(output.join("home/index.html"))?,
+                "before",
+                "{link}: nothing changes before the refusal"
+            );
+        }
         Ok(())
     }
 

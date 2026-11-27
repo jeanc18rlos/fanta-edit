@@ -149,7 +149,9 @@ such as the hosts' `.vercel/`, `.netlify/` and `.wrangler/` folders. Any other
 non-empty output folder is refused: an earlier `--basic-auth` export is
 recognized by `public/` beside `site-auth.mjs`, so neither an export made
 without `--basic-auth` nor another project that has a `public/` folder is
-overwritten.
+overwritten. A symbolic link or a special file where the export writes or
+removes a file is refused before anything is written, so a folder that came
+with someone else's project cannot send the export outside it.
 
 The adapters follow each host's documentation as read in November 2026; the
 tests do not deploy them. Deploy once and check that the site asks for the
