@@ -1,12 +1,13 @@
 //! Static website export of a Fanta document. Every design page gets its own
-//! read-only URL, rendered in the browser by the `@fanta/runtime` WASM engine
-//! from one deterministic runtime bundle, so any static host can serve it.
+//! read-only URL and `play/` plays the prototype, rendered in the browser by
+//! the `fanta-runtime` WASM engine from one deterministic runtime bundle, so
+//! any static host can serve it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use fanta_doc::{AnimationClipId, AssetId, Doc, NodeId};
+use fanta_doc::{AnimationClipId, AssetId, Doc, Flow, NodeId};
 use fanta_format::runtime::{RuntimeFont, RuntimeProgram, SourceBundle};
 use fanta_runtime::Runtime;
 use fanta_text::{FontRegistration, FontResolver, GenericFamily};
@@ -14,12 +15,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
+pub mod hosting;
 pub mod web;
 
 pub const SITE_FORMAT: &str = "fanta-site";
 pub const SITE_VERSION: u32 = 1;
 
 const ASSET_DIRECTORY: &str = "fanta";
+const PLAY_DIRECTORY: &str = "play";
+const VIEWER_SCRIPT: &str = include_str!("../assets/site/viewer.js");
+const VIEWER_STYLE: &str = include_str!("../assets/site/viewer.css");
 const RUNTIME_MODULE: &str = "fanta-runtime.mjs";
 const RUNTIME_WASM: &str = "fanta_runtime_wasm.wasm";
 const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
@@ -57,6 +62,8 @@ pub enum SiteError {
     NoPages,
     #[error("page {page:?} cannot be displayed: {message}")]
     Page { page: String, message: String },
+    #[error("flow {flow:?} cannot be played: {message}")]
+    Flow { flow: String, message: String },
     #[error(
         "no embeddable face renders {family:?} at weight {weight} (italic: {italic}); add a font directory that contains it"
     )]
@@ -70,6 +77,11 @@ pub enum SiteError {
         .0.display()
     )]
     OccupiedOutput(PathBuf),
+    #[error(
+        "{} is not empty and is not a previous password-protected Fanta site export, which holds public/ beside site-auth.mjs",
+        .0.display()
+    )]
+    OccupiedProtectedOutput(PathBuf),
 }
 
 /// How fonts are chosen for an export and what the site is called.
@@ -86,24 +98,21 @@ pub struct SiteOptions {
     pub download_fonts: bool,
 }
 
-/// The compiled `@fanta/runtime` module and WebAssembly binary the site loads.
+/// The compiled `fanta-runtime` module, its WebAssembly binary and the API
+/// the site's viewer imports.
 pub struct RuntimeAssets {
     pub module: Vec<u8>,
     pub wasm: Vec<u8>,
     pub api: Vec<u8>,
-    pub viewer_script: Vec<u8>,
-    pub viewer_style: Vec<u8>,
 }
 
 impl RuntimeAssets {
-    /// Read a built `@fanta/runtime` package from Fanta-JS.
+    /// Read a built `fanta-runtime` package from Fanta-JS.
     pub fn read(directory: &Path) -> Result<Self, SiteError> {
         Ok(Self {
             module: read(&directory.join("dist").join(RUNTIME_MODULE))?,
             wasm: read(&directory.join("dist").join(RUNTIME_WASM))?,
             api: read(&directory.join("src/index.js"))?,
-            viewer_script: read(&directory.join("site/viewer.js"))?,
-            viewer_style: read(&directory.join("site/viewer.css"))?,
         })
     }
 }
@@ -389,7 +398,7 @@ fn compile_site(
     let program =
         RuntimeProgram::from_document(document, resources, registrations, BTreeMap::new())?;
     let bundle = program.to_bundle()?;
-    validate_pages(&bundle, &pages)?;
+    validate_pages(&bundle, &pages, &program.document().flows)?;
     Ok(CompiledSite {
         title,
         pages,
@@ -400,7 +409,7 @@ fn compile_site(
 }
 
 fn site_pages(document: &Doc) -> Result<Vec<SitePage>, SiteError> {
-    let mut taken = BTreeSet::from([ASSET_DIRECTORY.to_owned()]);
+    let mut taken = BTreeSet::from([ASSET_DIRECTORY.to_owned(), PLAY_DIRECTORY.to_owned()]);
     let mut pages = Vec::new();
     for (index, id) in document.pages().iter().enumerate() {
         let name = document
@@ -450,6 +459,7 @@ pub(crate) fn slug(name: &str) -> String {
 fn is_slug(candidate: &str) -> bool {
     !candidate.is_empty()
         && candidate != ASSET_DIRECTORY
+        && candidate != PLAY_DIRECTORY
         && candidate.chars().all(|character| {
             character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
         })
@@ -715,7 +725,7 @@ fn scan_fonts(
     Ok(())
 }
 
-fn validate_pages(bundle: &[u8], pages: &[SitePage]) -> Result<(), SiteError> {
+fn validate_pages(bundle: &[u8], pages: &[SitePage], flows: &[Flow]) -> Result<(), SiteError> {
     let mut runtime = Runtime::default();
     let program = runtime.load_bundle(bundle)?;
     for page in pages {
@@ -723,6 +733,15 @@ fn validate_pages(bundle: &[u8], pages: &[SitePage]) -> Result<(), SiteError> {
             .create_player(program, VALIDATION_SIZE, VALIDATION_SIZE, Some(page.id))
             .map_err(|error| SiteError::Page {
                 page: page.name.clone(),
+                message: error.0,
+            })?;
+        runtime.dispose_player(player);
+    }
+    for flow in flows {
+        let player = runtime
+            .create_player(program, VALIDATION_SIZE, VALIDATION_SIZE, Some(flow.start))
+            .map_err(|error| SiteError::Flow {
+                flow: flow.name.clone(),
                 message: error.0,
             })?;
         runtime.dispose_player(player);
@@ -740,8 +759,8 @@ fn write_site(
     let directory = output.join(ASSET_DIRECTORY);
     create_directory(&directory)?;
     write(&directory.join("index.js"), &assets.api)?;
-    write(&directory.join("viewer.js"), &assets.viewer_script)?;
-    write(&directory.join("viewer.css"), &assets.viewer_style)?;
+    write(&directory.join("viewer.js"), VIEWER_SCRIPT.as_bytes())?;
+    write(&directory.join("viewer.css"), VIEWER_STYLE.as_bytes())?;
     write(&directory.join(RUNTIME_MODULE), &assets.module)?;
     write(&directory.join(RUNTIME_WASM), &assets.wasm)?;
     write(&directory.join("program.fanta"), bundle)?;
@@ -750,6 +769,12 @@ fn write_site(
         &serde_json::to_vec_pretty(manifest)?,
     )?;
     write(&output.join("index.html"), index_html(manifest).as_bytes())?;
+    let play_directory = output.join(PLAY_DIRECTORY);
+    create_directory(&play_directory)?;
+    write(
+        &play_directory.join("index.html"),
+        play_html(manifest).as_bytes(),
+    )?;
     for page in &manifest.pages {
         let page_directory = output.join(&page.slug);
         create_directory(&page_directory)?;
@@ -891,6 +916,7 @@ fn index_html(manifest: &Manifest) -> String {
 <body class="index">
 <main class="contents">
 <h1>{title}</h1>
+<p><a class="action" href="{PLAY_DIRECTORY}/">Play the prototype</a></p>
 <ol class="page-list">
 {items}</ol>
 </main>
@@ -939,6 +965,7 @@ fn page_html(manifest: &Manifest, page: &SitePage) -> Result<String, SiteError> 
 <button type="button" data-fanta-zoom="in" aria-label="Zoom in">+</button>
 <button type="button" data-fanta-fit>Fit</button>
 </div>
+<a class="action" href="../{PLAY_DIRECTORY}/">Play prototype</a>
 </header>
 <main class="stage">
 <canvas data-fanta-canvas role="img" aria-label="{name}"></canvas>
@@ -954,6 +981,42 @@ mountPage({{page:{identity}}});
     ))
 }
 
+fn play_html(manifest: &Manifest) -> String {
+    let title = escape_html(&manifest.title);
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prototype · {title}</title>
+<link rel="stylesheet" href="../fanta/viewer.css">
+</head>
+<body class="play">
+<header class="bar">
+<a class="title" href="../">{title}</a>
+<div class="controls" role="group" aria-label="Prototype">
+<select data-fanta-flows aria-label="Flow" hidden></select>
+<button type="button" data-fanta-restart>Restart</button>
+<button type="button" data-fanta-back>Back</button>
+<select data-fanta-clips aria-label="Motion clip" hidden></select>
+<button type="button" data-fanta-play-clip hidden>Play clip</button>
+</div>
+</header>
+<main class="stage">
+<canvas data-fanta-canvas role="application" aria-label="{title} prototype"></canvas>
+<p class="status" data-fanta-status role="status">Loading…</p>
+</main>
+<script type="module">
+import {{mountPrototype}} from "../fanta/viewer.js";
+mountPrototype();
+</script>
+</body>
+</html>
+"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -964,8 +1027,6 @@ mod tests {
             module: b"export default async () => ({});".to_vec(),
             wasm: b"\0asm".to_vec(),
             api: b"export const createRuntime = () => {};".to_vec(),
-            viewer_script: b"export const mountPage = () => {};".to_vec(),
-            viewer_style: b"canvas { display: block; }".to_vec(),
         }
     }
 
@@ -978,8 +1039,6 @@ mod tests {
             (format!("dist/{RUNTIME_MODULE}"), &assets.module),
             (format!("dist/{RUNTIME_WASM}"), &assets.wasm),
             ("src/index.js".into(), &assets.api),
-            ("site/viewer.js".into(), &assets.viewer_script),
-            ("site/viewer.css".into(), &assets.viewer_style),
         ] {
             let path = package.path().join(name);
             std::fs::create_dir_all(path.parent().ok_or("missing parent")?)?;
@@ -989,9 +1048,7 @@ mod tests {
         assert_eq!(read.module, assets.module);
         assert_eq!(read.wasm, assets.wasm);
         assert_eq!(read.api, assets.api);
-        assert_eq!(read.viewer_script, assets.viewer_script);
-        assert_eq!(read.viewer_style, assets.viewer_style);
-        let missing = package.path().join("site/viewer.js");
+        let missing = package.path().join("src/index.js");
         std::fs::remove_file(&missing)?;
         assert!(matches!(
             RuntimeAssets::read(package.path()),
@@ -1014,7 +1071,7 @@ mod tests {
         content: &str,
         family: &str,
         weight: u16,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<NodeId, Box<dyn std::error::Error>> {
         let mut frame = CanvasNode::new(NodeData::Group(GroupNode {
             clip_size: Some([320.0, 200.0]),
             ..GroupNode::default()
@@ -1028,7 +1085,7 @@ mod tests {
         node.name = content.to_owned();
         node.parent = Some(frame);
         document.scene.insert(node)?;
-        Ok(())
+        Ok(frame)
     }
 
     fn project(document: &Doc) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
@@ -1170,6 +1227,114 @@ mod tests {
             serde_json::from_slice(&std::fs::read(site.join("fanta/manifest.json"))?)?;
         assert_eq!(manifest["format"], SITE_FORMAT);
         assert_eq!(manifest["pages"][0]["slug"], "home");
+        Ok(())
+    }
+
+    fn files(directory: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>, Box<dyn std::error::Error>> {
+        let mut files = BTreeMap::new();
+        let mut pending = vec![directory.to_owned()];
+        while let Some(current) = pending.pop() {
+            for entry in std::fs::read_dir(&current)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.insert(
+                        path.strip_prefix(directory)?.to_owned(),
+                        std::fs::read(&path)?,
+                    );
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    #[test]
+    fn play_page_reserves_its_slug_and_is_linked() -> Result<(), Box<dyn std::error::Error>> {
+        let mut document = Doc::new();
+        document.metadata.title = "Wizard".into();
+        let home = page(&mut document, "Home")?;
+        page(&mut document, "Play")?;
+        let start = text(&mut document, home, "Welcome", "Inter", 400)?;
+        document.flows.push(Flow {
+            name: "Sign up".into(),
+            start,
+        });
+        let source = project(&document)?;
+        let output = tempfile::tempdir()?;
+        let report = export_project(source.path(), output.path(), &assets(), &options())?;
+        let slugs: Vec<_> = report.pages.iter().map(|page| page.slug.as_str()).collect();
+        assert_eq!(slugs, ["home", "play-2"]);
+
+        let site = output.path();
+        let play = std::fs::read_to_string(site.join("play/index.html"))?;
+        assert!(play.contains("<title>Prototype · Wizard</title>"));
+        assert!(play.contains("import {mountPrototype} from \"../fanta/viewer.js\";"));
+        assert!(play.contains("aria-label=\"Wizard prototype\""));
+        let index = std::fs::read_to_string(site.join("index.html"))?;
+        assert!(index.contains("<a class=\"action\" href=\"play/\">"));
+        assert!(index.contains("<a href=\"play-2/\">Play</a>"));
+        for slug in slugs {
+            let page = std::fs::read_to_string(site.join(slug).join("index.html"))?;
+            assert!(
+                page.contains("<a class=\"action\" href=\"../play/\">"),
+                "{slug}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(site.join("fanta/viewer.js"))?,
+            VIEWER_SCRIPT
+        );
+        assert!(VIEWER_SCRIPT.contains("export async function mountPrototype()"));
+
+        // An export from before the slug was reserved may list a page at play/;
+        // cleaning it up must not remove the play page written over it.
+        let manifest_path = site.join("fanta/manifest.json");
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+        manifest["pages"][1]["slug"] = PLAY_DIRECTORY.into();
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
+        export_project(source.path(), output.path(), &assets(), &options())?;
+        assert_eq!(std::fs::read_to_string(site.join("play/index.html"))?, play);
+        Ok(())
+    }
+
+    #[test]
+    fn a_flow_whose_start_is_missing_fails_the_export() -> Result<(), Box<dyn std::error::Error>> {
+        let mut document = Doc::new();
+        let home = page(&mut document, "Home")?;
+        text(&mut document, home, "Welcome", "Inter", 400)?;
+        document.flows.push(Flow {
+            name: "Checkout".into(),
+            start: NodeId::new(),
+        });
+        let source = project(&document)?;
+        let output = tempfile::tempdir()?;
+        let error = export_project(source.path(), output.path(), &assets(), &options())
+            .expect_err("the flow has no starting frame");
+        assert!(error.to_string().contains("\"Checkout\""), "{error}");
+        assert!(!output.path().join("index.html").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn exports_of_the_same_project_are_byte_identical() -> Result<(), Box<dyn std::error::Error>> {
+        let mut document = Doc::new();
+        let home = page(&mut document, "Home")?;
+        page(&mut document, "Pricing")?;
+        let start = text(&mut document, home, "Welcome", "Inter", 400)?;
+        text(&mut document, home, "Bold welcome", "Inter", 700)?;
+        document.flows.push(Flow {
+            name: "Tour".into(),
+            start,
+        });
+        let source = project(&document)?;
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        export_project(source.path(), first.path(), &assets(), &options())?;
+        export_project(source.path(), second.path(), &assets(), &options())?;
+        let first = files(first.path())?;
+        assert!(first.contains_key(Path::new("play/index.html")));
+        assert_eq!(first, files(second.path())?);
         Ok(())
     }
 
