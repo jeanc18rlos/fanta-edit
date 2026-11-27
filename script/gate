@@ -35,12 +35,13 @@ FAST_CHECKS = [
     # loopback port. Files are named: Node 20 has no globs, and Node 22 reads a
     # folder as a module.
     (
-        "hosting-adapters",
+        "site-scripts",
         [
             "node",
             "--test",
             "crates/fanta-site/assets/hosting/site-auth.test.mjs",
             "crates/fanta-site/assets/hosting/serve.test.mjs",
+            "crates/fanta-site/assets/site/viewer.test.mjs",
         ],
     ),
     ("typos", ["typos", "--config", "typos.toml"]),
@@ -55,7 +56,7 @@ FAST_CHECKS = [
     ),
 ]
 # Seconds a check may take. Only a check that could wait forever needs one.
-TIMEOUTS = {"serve-project": 60, "hosting-adapters": 60}
+TIMEOUTS = {"serve-project": 60, "site-scripts": 60}
 
 
 def run(name, command, list_only):

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use anyhow::Context as _;
 use fanta_actions::fanta::{ExportCode, ExportWebsite};
@@ -19,6 +19,34 @@ use workspace::{Toast, Workspace, notifications::NotificationId};
 /// reads a built fanta-runtime package from this folder.
 const RUNTIME_DIRECTORY_VARIABLE: &str = "FANTA_RUNTIME_DIR";
 const EXPORTS_DIRECTORY: &str = "exports";
+
+/// Output folders an export is writing. A second export into one would read
+/// and remove files the first is still writing.
+static EXPORTS_IN_FLIGHT: LazyLock<Mutex<BTreeSet<PathBuf>>> = LazyLock::new(Default::default);
+
+/// One export's claim on its output folder, released when the export ends,
+/// however it ends.
+struct ExportInFlight(PathBuf);
+
+impl ExportInFlight {
+    fn claim(output: &Path) -> Option<Self> {
+        let mut running = EXPORTS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        running
+            .insert(output.to_path_buf())
+            .then(|| Self(output.to_path_buf()))
+    }
+}
+
+impl Drop for ExportInFlight {
+    fn drop(&mut self) {
+        EXPORTS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
 
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace
@@ -46,9 +74,30 @@ fn export_website(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     };
     let folder = Path::new(EXPORTS_DIRECTORY).join("website");
     let output = project.join(&folder);
+    let Some(in_flight) = ExportInFlight::claim(&output) else {
+        workspace.show_toast(
+            Toast::new(
+                notice,
+                format!(
+                    "Could not export the website: an export into {} is still running",
+                    output.display()
+                ),
+            ),
+            cx,
+        );
+        return;
+    };
+    workspace.show_toast(
+        Toast::new(
+            notice.clone(),
+            format!("Exporting the website to {}…", output.display()),
+        ),
+        cx,
+    );
     let export = cx.background_spawn({
         let output = output.clone();
         async move {
+            let _in_flight = in_flight;
             // A project from someone else can link exports/ out of the project.
             fanta_site::refuse_links(&project, &folder)?;
             let runtime_assets = fanta_site::RuntimeAssets::read(&runtime).with_context(|| {
@@ -107,9 +156,30 @@ fn export_code(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     };
     let folder = Path::new(EXPORTS_DIRECTORY).join("code");
     let output = project.join(&folder);
+    let Some(in_flight) = ExportInFlight::claim(&output) else {
+        workspace.show_toast(
+            Toast::new(
+                notice,
+                format!(
+                    "Could not export code: an export into {} is still running",
+                    output.display()
+                ),
+            ),
+            cx,
+        );
+        return;
+    };
+    workspace.show_toast(
+        Toast::new(
+            notice.clone(),
+            format!("Exporting code to {}…", output.display()),
+        ),
+        cx,
+    );
     let export = cx.background_spawn({
         let output = output.clone();
         async move {
+            let _in_flight = in_flight;
             // A project from someone else can link exports/ out of the project.
             fanta_site::refuse_links(&project, &folder)?;
             let document =
@@ -260,8 +330,25 @@ mod tests {
         AppState, MultiWorkspace, Panel as _, Workspace, notifications::NotificationId,
     };
 
-    use super::{RUNTIME_DIRECTORY_VARIABLE, open_in_terminal, register};
+    use super::{ExportInFlight, RUNTIME_DIRECTORY_VARIABLE, open_in_terminal, register};
     use crate::fanta::{app_menus, initialize_panels};
+
+    #[test]
+    fn a_folder_takes_one_export_at_a_time() {
+        let folder = Path::new("/nonexistent/exports/a_folder_takes_one_export_at_a_time");
+        let first = ExportInFlight::claim(folder).expect("the first export claims the folder");
+        assert!(
+            ExportInFlight::claim(folder).is_none(),
+            "a second export into the same folder is refused while the first runs"
+        );
+        let other = Path::new("/nonexistent/exports/another_folder");
+        assert!(ExportInFlight::claim(other).is_some(), "another folder is free");
+        drop(first);
+        assert!(
+            ExportInFlight::claim(folder).is_some(),
+            "the folder is free again once the first export ends"
+        );
+    }
 
     const HOSTING_FILES: [&str; 9] = [
         "README.md",

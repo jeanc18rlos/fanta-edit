@@ -339,6 +339,10 @@ jobs:
       - name: Test the agent panel toggle
         run: cargo test --locked -p agent_ui --lib test_toggle_closes_visible_agent_panel_when_center_pane_has_focus
 
+      # Specs 0016 and 0017: the terminal panel, Export Website and Export Code.
+      - name: Test the terminal panel and the design exports
+        run: cargo test --locked -p fanta --bin fanta -- terminal_panel_ design_exports::
+
       - name: Test design prompt preparation
         run: |
           cargo test --locked -p agent --lib test_fanta_specs
