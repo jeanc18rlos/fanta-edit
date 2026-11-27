@@ -101,6 +101,7 @@ added, and an existing code never changes meaning.
 | `id.not_a_node` | An `id` in the SVG or CSS is not a node id |
 | `design.unavailable` | A page or component is left out of the opened project because a file in its folder does not parse, its FNX source does not decode, or, for a component master, the page or component it is placed in is left out. The finding names the folder; a save leaves every file in it as it is, and the design comes back once the file is repaired |
 | `snapshot.unavailable` | A save was written without the snapshots that would let it be undone, because git is not installed or failed. The message says why |
+| `font.substituted` | Text renders in another font than the family it names, because no font in the project's `fonts/` folder, the bundled fonts or the installed fonts provides it; the message names the family and the font used instead. Also a file in `fonts/` that is not used: a link to a file outside the project, a file over 32 MiB, a file that is not a readable font, or a different file for a family another open project registered first. The finding names the file |
 | `load.failed` | The project does not load, for a reason no other finding explains |
 | `load.omitted_geometry` | Auto-layout geometry left out of the source could not be solved on load |
 | `manifest.file_missing` | A design's `page.fnx`, `master.fnx` or, in web storage, `nodes.json` is gone (error), or an SVG or stylesheet the web writer would emit is gone (warning) |

@@ -54,6 +54,9 @@ pub(crate) const PARSE_JSON: &str = "parse.json";
 pub(crate) const PARSE_FNX: &str = "parse.fnx";
 /// Auto-layout geometry omitted from the source could not be solved on load.
 pub const LOAD_OMITTED_GEOMETRY: &str = "load.omitted_geometry";
+/// Text renders in another font than the family it names, or a file in the
+/// project's `fonts/` folder is not used (spec 0015 R8).
+pub const FONT_SUBSTITUTED: &str = "font.substituted";
 
 /// Every diagnostic code this crate and the engine hosts emit. Codes are
 /// permanent: add to this list, never repurpose an entry (spec 0009 R4).
@@ -63,6 +66,7 @@ pub const DIAGNOSTIC_CODES: &[&str] = &[
     DESIGN_UNAVAILABLE,
     EDIT_NOT_KEPT,
     EDIT_SELECTOR_OUTSIDE_DIALECT,
+    FONT_SUBSTITUTED,
     ID_DUPLICATE,
     ID_NOT_A_NODE,
     LOAD_FAILED,

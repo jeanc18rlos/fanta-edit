@@ -17,6 +17,10 @@ use skia_safe::{
         TextStyle as SkTextStyle,
     },
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 /// Paragraph-level layout controls beyond wrap width + alignment — the Figma
 /// text-node properties that must be baked into the Skia `ParagraphStyle` /
@@ -55,6 +59,9 @@ pub struct LayoutOptions {
 pub struct LayoutEngine {
     fonts: FontCollection,
     resolver: FontResolver,
+    /// How many project faces the resolver held when `fonts` last cleared
+    /// its caches.
+    collection_project_faces: Arc<AtomicUsize>,
 }
 
 impl LayoutEngine {
@@ -88,7 +95,11 @@ impl LayoutEngine {
         // The default manager resolves all other families and is also the
         // fallback manager for glyphs no listed family covers.
         fonts.set_default_font_manager(font_mgr, None);
-        Self { fonts, resolver }
+        Self {
+            fonts,
+            resolver,
+            collection_project_faces: Arc::new(AtomicUsize::new(0)),
+        }
     }
 
     /// Epoch of the mutable font provider used by this engine and its clones.
@@ -111,7 +122,11 @@ impl LayoutEngine {
         fonts.set_asset_font_manager(Some(provider.clone()));
         fonts.set_default_font_manager(provider, None);
         fonts.disable_font_fallback();
-        Ok(Self { fonts, resolver })
+        Ok(Self {
+            fonts,
+            resolver,
+            collection_project_faces: Arc::new(AtomicUsize::new(0)),
+        })
     }
 
     pub fn supports_family(&self, family: &str) -> bool {
@@ -176,6 +191,17 @@ impl LayoutEngine {
         align: Align,
         options: &LayoutOptions,
     ) -> TextLayout {
+        let project_faces = self.resolver.sync_project_fonts();
+        if self
+            .collection_project_faces
+            .swap(project_faces, Ordering::AcqRel)
+            != project_faces
+        {
+            // The collection memoizes typeface lookups and shaped paragraphs
+            // by family name, so a family a new face now provides would keep
+            // resolving to the fallback it got before.
+            self.fonts.clone().clear_caches();
+        }
         let mut para_style = ParagraphStyle::new();
         para_style.set_text_align(align.to_sk());
         if let Some(limit) = options.max_lines {

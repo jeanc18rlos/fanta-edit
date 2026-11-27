@@ -179,6 +179,8 @@ impl HeadlessProject {
         let visible_page_roots = pages::visible_page_roots(&doc);
         let default_page_root = pages::default_page_root(&doc, &visible_page_roots);
         let mut warnings = session.open_warnings.clone();
+        // Before the layout solve below measures text, so it uses them.
+        warnings.extend(register_project_fonts(&root));
         let pending_layout_output_nodes = layout::solve_pending(&mut doc).unwrap_or_else(|error| {
             warnings.push(fanta_format::SourceDiagnostic::warning(
                 fanta_format::LOAD_OMITTED_GEOMETRY,
@@ -205,7 +207,7 @@ impl HeadlessProject {
         }
         let baseline = doc.clone_for_persist();
         let saved_scene = (doc.scene.instance_id(), doc.scene.revision());
-        Ok(Self {
+        let mut project = Self {
             root,
             document: HeadlessDocument::new(doc, raw_assets),
             baseline,
@@ -217,7 +219,18 @@ impl HeadlessProject {
             loaded_hashes,
             warnings,
             snapshots: true,
-        })
+        };
+        let substituted = project.missing_fonts().into_iter().map(|(family, used)| {
+            fanta_format::SourceDiagnostic::warning(
+                fanta_format::FONT_SUBSTITUTED,
+                format!(
+                    "No project, bundled or installed font provides {family}; text in it renders in {}.",
+                    used.as_deref().unwrap_or("a fallback font")
+                ),
+            )
+        });
+        project.warnings.extend(substituted);
+        Ok(project)
     }
 
     /// Whether [`save`](Self::save) records snapshots in the project's
@@ -579,13 +592,22 @@ impl HeadlessProject {
             &self.document.doc,
             self.document.asset_resolver.clone(),
         );
+        // Font findings depend on the machine and on the other projects open
+        // in this process, so the saved report leaves them out: the same
+        // document saves to the same bytes everywhere.
+        let warnings: Vec<_> = self
+            .warnings
+            .iter()
+            .filter(|warning| warning.code != fanta_format::FONT_SUBSTITUTED)
+            .cloned()
+            .collect();
         save::save_project(
             &self.root,
             &mut self.session,
             &self.document.doc,
             &self.document.raw_assets,
             Some(&render),
-            &self.warnings,
+            &warnings,
             self.snapshots,
         )?;
         self.baseline = self.document.doc.clone_for_persist();
@@ -655,6 +677,25 @@ impl HeadlessProject {
             .has_indexed_source(&artifact)
             .then(|| directory.join(legacy))
     }
+}
+
+/// Register the fonts in the `fonts/` folder of the project at `root` for
+/// text laid out anywhere in this process (spec 0015 R7), as the editor and
+/// [`HeadlessProject::open`] do when a project opens. Returns a
+/// `font.substituted` warning for each file that is not used.
+#[cfg(feature = "render")]
+pub fn register_project_fonts(root: &Path) -> Vec<fanta_format::SourceDiagnostic> {
+    fanta_render::register_project_fonts(root)
+        .unused
+        .into_iter()
+        .map(|(file, reason)| {
+            fanta_format::SourceDiagnostic::warning(
+                fanta_format::FONT_SUBSTITUTED,
+                format!("{file} is not used: {reason}."),
+            )
+            .in_file(file)
+        })
+        .collect()
 }
 
 /// Whether [`HeadlessProject::open`] failed because a newer Fanta saved the
@@ -1550,5 +1591,93 @@ mod tests {
         .expect("a minimal render target parses");
         assert_eq!(target.max_dimension, MAX_RENDER_DIMENSION);
         assert_eq!(target.node, None);
+    }
+
+    /// A page holding one text layer set in `family`, written as a project.
+    fn text_project(family: &str) -> tempfile::TempDir {
+        let mut doc = Doc::new();
+        let mut page = CanvasNode::new(NodeData::Group(GroupNode::default()));
+        page.name = "Home".into();
+        let page_id = page.id;
+        doc.apply(Operation::create_node(page)).expect("page");
+        doc.add_page(page_id);
+        let mut text = fanta_doc::TextNode::new("Hello", 120.0, 24.0);
+        text.style.font_family = family.into();
+        let mut label = CanvasNode::new(NodeData::Text(text));
+        label.parent = Some(page_id);
+        doc.apply(Operation::create_node(label)).expect("text");
+        let directory = tempfile::tempdir().expect("project directory");
+        fanta_format::write_project_tree(directory.path(), &doc, &BTreeMap::new())
+            .expect("write the project");
+        directory
+    }
+
+    /// Spec 0015 A4, resolution half: a family that only the project's
+    /// `fonts/` folder provides resolves to that folder's file, and a file
+    /// there that is not a font is a finding instead of a failed open.
+    #[test]
+    fn a_family_from_the_project_fonts_folder_resolves_to_its_file() {
+        const FAMILY: &str = "Fanta Project Fixture";
+        let project = text_project(FAMILY);
+        assert_eq!(
+            fanta_render::missing_font_families([FAMILY]).len(),
+            1,
+            "the machine has no {FAMILY}"
+        );
+        let fonts = project.path().join("fonts");
+        std::fs::create_dir(&fonts).expect("fonts folder");
+        std::fs::write(
+            fonts.join("Fixture.ttf"),
+            include_bytes!("../../fanta-text/tests/fixtures/FantaProjectFixture.ttf"),
+        )
+        .expect("the font file");
+        std::fs::write(fonts.join("Broken.ttf"), b"not a font").expect("a broken file");
+
+        let opened = HeadlessProject::open(project.path()).expect("open");
+        assert!(
+            opened.missing_fonts().is_empty(),
+            "{:?}",
+            opened.missing_fonts()
+        );
+        assert_eq!(
+            fanta_render::register_project_fonts(opened.root())
+                .families
+                .get(FAMILY)
+                .map(String::as_str),
+            Some("fonts/Fixture.ttf")
+        );
+        let [finding] = opened.warnings() else {
+            panic!("one finding: {:?}", opened.warnings());
+        };
+        assert_eq!(finding.code, fanta_format::FONT_SUBSTITUTED);
+        assert_eq!(finding.file.as_deref(), Some("fonts/Broken.ttf"));
+        assert_eq!(
+            finding.message,
+            "fonts/Broken.ttf is not used: it is not a font file Fanta can read."
+        );
+    }
+
+    /// Spec 0015 A5: a family nothing provides is a warning that names it and
+    /// the font renders use, and the saved report leaves it out.
+    #[test]
+    fn a_family_nothing_provides_is_a_warning_naming_its_substitute() {
+        const FAMILY: &str = "Fanta Missing Family";
+        let project = text_project(FAMILY);
+        let mut opened = HeadlessProject::open(project.path()).expect("open");
+        let [finding] = opened.warnings() else {
+            panic!("one finding: {:?}", opened.warnings());
+        };
+        assert_eq!(finding.code, fanta_format::FONT_SUBSTITUTED);
+        assert_eq!(
+            finding.message,
+            format!(
+                "No project, bundled or installed font provides {FAMILY}; text in it renders in Inter."
+            )
+        );
+        opened.set_snapshots(false);
+        opened.save().expect("save");
+        let report =
+            std::fs::read_to_string(project.path().join("report.json")).expect("the saved report");
+        assert!(!report.contains(fanta_format::FONT_SUBSTITUTED), "{report}");
     }
 }

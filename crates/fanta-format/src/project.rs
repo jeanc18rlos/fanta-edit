@@ -92,7 +92,8 @@ pub use read::{
 #[cfg(feature = "native")]
 pub use check::{check_project, findings_json};
 pub use diagnostic::{
-    ASSET_DAMAGED, DESIGN_UNAVAILABLE, DIAGNOSTIC_CODES, LOAD_OMITTED_GEOMETRY, SourceDiagnostic, SourceSeverity};
+    ASSET_DAMAGED, DESIGN_UNAVAILABLE, DIAGNOSTIC_CODES, FONT_SUBSTITUTED, LOAD_OMITTED_GEOMETRY,
+    SourceDiagnostic, SourceSeverity};
 #[cfg(feature = "native")]
 pub use session::{
     ApplyReport, ArtifactDirty, ArtifactId, ArtifactMeta, ArtifactOpImpact, ArtifactRenderRevision,

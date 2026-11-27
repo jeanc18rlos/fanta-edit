@@ -4563,6 +4563,12 @@ fn load_project_document_with_session(
 ) -> Result<(FigDocument, fanta_format::WorkspaceSession)> {
     let _perf_span = crate::perf_span("document load: document and workspace session");
     let (doc, assets, session) = fanta_headless::open_project_document(root)?;
+    // Before the document's text is measured, so its layout uses them. The
+    // editor has no notice for font findings yet: they are logged here, and
+    // the engine's open reports them (`HeadlessProject::warnings`).
+    for finding in fanta_headless::register_project_fonts(root) {
+        log::warn!("{}: {finding}", root.display());
+    }
     let mut document = FigDocument::from_doc(doc, assets);
     document.prewarm_default_page_assets();
     Ok((document, session))

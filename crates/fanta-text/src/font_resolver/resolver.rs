@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 use skia_safe::{
@@ -18,8 +18,7 @@ use super::bundled::INSTANCE_WEIGHTS;
 use super::bundled::{BUNDLED, instance_at_weight, register_bundled};
 #[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
 use super::download::{download_cache, fetch_google_font};
-#[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
-use super::external::register_external_font_dirs;
+use super::external::{apply_project_faces, project_face_count, register_external_font_dirs};
 use super::generic::GenericFamily;
 use super::substitute::{proprietary_substitute, substitute_metric_ratio};
 
@@ -27,13 +26,14 @@ use super::substitute::{proprietary_substitute, substitute_metric_ratio};
 #[derive(Clone, Debug)]
 pub struct FontGenerationObserver {
     generation: Arc<AtomicU64>,
+    /// Whether the provider takes in the faces projects register.
+    project_fonts: bool,
 }
 
 impl FontGenerationObserver {
     /// Saturation cannot certify unchanged font inputs.
     pub fn current(&self) -> Option<u64> {
-        let generation = self.generation.load(Ordering::Acquire);
-        (generation != u64::MAX).then_some(generation)
+        font_epoch(&self.generation, self.project_fonts)
     }
 
     /// Independent providers may have equal epochs but different registered faces.
@@ -105,6 +105,8 @@ pub struct FontResolver {
     /// Memoized [`is_installed_exact`](Self::is_installed_exact) probes.
     installed: Arc<Mutex<HashMap<String, bool>>>,
     supplied_families: Option<Arc<BTreeMap<String, String>>>,
+    /// How many of the faces projects registered `provider` holds.
+    project_faces: Arc<AtomicUsize>,
 }
 
 impl FontResolver {
@@ -115,7 +117,6 @@ impl FontResolver {
         for fam in BUNDLED {
             register_bundled(&mut provider, &mgr, fam);
         }
-        #[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
         register_external_font_dirs(&mut provider, &mgr);
         Self {
             provider,
@@ -126,21 +127,37 @@ impl FontResolver {
             families: Arc::new(Mutex::new(HashMap::new())),
             installed: Arc::new(Mutex::new(HashMap::new())),
             supplied_families: None,
+            project_faces: Arc::new(AtomicUsize::new(0)),
         }
     }
 
     /// Registration epoch shared by clones of this provider. Saturation fails
     /// closed because an unchanged sentinel cannot prove stable font inputs.
     pub fn generation(&self) -> Option<u64> {
-        let generation = self.generation.load(Ordering::Acquire);
-        (generation != u64::MAX).then_some(generation)
+        font_epoch(&self.generation, !self.supplied_only())
     }
 
     /// Observe registration changes without retaining or exposing the Skia provider.
     pub fn font_generation_observer(&self) -> FontGenerationObserver {
         FontGenerationObserver {
             generation: self.generation.clone(),
+            project_fonts: !self.supplied_only(),
         }
+    }
+
+    /// Register into the provider the faces projects registered since it last
+    /// looked, and return how many project faces it holds. A resolver built
+    /// from supplied fonts never takes them.
+    pub(crate) fn sync_project_fonts(&self) -> usize {
+        if self.supplied_only() {
+            return 0;
+        }
+        if self.project_faces.load(Ordering::Acquire) != project_face_count() {
+            // A clone of the provider handle registers into the same Skia
+            // object the engine's collection holds.
+            apply_project_faces(&mut self.provider.clone(), &self.project_faces);
+        }
+        self.project_faces.load(Ordering::Acquire)
     }
 
     pub fn from_fonts<'a>(
@@ -222,10 +239,12 @@ impl FontResolver {
             families: Arc::new(Mutex::new(HashMap::new())),
             installed: Arc::new(Mutex::new(HashMap::new())),
             supplied_families: Some(Arc::new(families)),
+            project_faces: Arc::new(AtomicUsize::new(0)),
         })
     }
 
     pub fn supports_family(&self, family: &str) -> bool {
+        self.sync_project_fonts();
         self.supplied_families.as_ref().map_or_else(
             || self.is_resolved_exact(family),
             |families| families.contains_key(&family.to_ascii_lowercase()),
@@ -243,6 +262,7 @@ impl FontResolver {
         italic: bool,
         text: &str,
     ) -> Result<(), FontCoverageError> {
+        self.sync_project_fonts();
         let manager: FontMgr = self.provider.clone().into();
         let requested = font_style(weight, italic);
         let face = self
@@ -351,6 +371,7 @@ impl FontResolver {
     /// Names are de-duplicated case-insensitively. Skia walks the list and
     /// paints with the first face that resolves.
     pub fn resolve_families(&self, requested: &str) -> Vec<String> {
+        self.sync_project_fonts();
         if let Some(cached) = self
             .families
             .lock()
@@ -455,6 +476,7 @@ impl FontResolver {
         if self.supplied_only() {
             return 1.0;
         }
+        self.sync_project_fonts();
         match substitute_metric_ratio(requested) {
             // A known substitution candidate — but skip the adjust if the real
             // face is installed under its exact name (then the requested-name-
@@ -651,9 +673,24 @@ fn legacy_source_pro_family(requested: &str) -> bool {
     lower.contains("source sans pro") || lower.contains("source serif pro")
 }
 
+/// A provider's registration epoch. Project faces reach each provider only
+/// when it next resolves a family, so the epoch counts them as soon as they
+/// are registered: a provider that has not applied them yet must already
+/// read as changed.
+fn font_epoch(generation: &AtomicU64, project_fonts: bool) -> Option<u64> {
+    let generation = generation.load(Ordering::Acquire);
+    if generation == u64::MAX {
+        return None;
+    }
+    if !project_fonts {
+        return Some(generation);
+    }
+    generation.checked_add(u64::try_from(project_face_count()).ok()?)
+}
+
 /// The number of faces in a font file: its collection header count, or one for
 /// a single font. `None` when a collection header is truncated.
-fn collection_face_count(bytes: &[u8]) -> Option<u32> {
+pub(super) fn collection_face_count(bytes: &[u8]) -> Option<u32> {
     if bytes.get(..4) == Some(b"ttcf") {
         bytes
             .get(8..12)
