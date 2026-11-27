@@ -1,12 +1,12 @@
 // Edit mode for the emitted viewer (spec 0008 T3). This module activates only
-// under a host that can write — `script/serve-project` answers
-// /__fanta/capabilities — and otherwise exits, leaving viewer.js as the
-// read-only canvas. When active it replaces the viewer's stage and page
-// buttons with the fanta-canvas-web component (canvas.js, emitted beside this
-// file), loads the wasm engine the host serves from outside the project tree,
-// edits through `batch_design` ops, saves every re-emitted file back with
-// HTTP PUT, and polls the host's change stamp so edits arriving from outside
-// — an agent over fanta-mcp, a git checkout — appear live.
+// under a host that answers /__fanta/capabilities — `script/serve-project` —
+// and otherwise exits, leaving viewer.js as the read-only canvas. When active
+// it replaces the viewer's stage and page buttons with the fanta-canvas-web
+// component (canvas.js, emitted beside this file) and polls the host's change
+// stamp so edits arriving from outside — the app, an agent over fanta-mcp, a
+// git checkout — appear live. It edits through `batch_design` ops sent to the
+// running app, or, under a host that can write, through the wasm engine the
+// host serves, saving every re-emitted file back with HTTP PUT.
 (async function () {
   "use strict";
   let capabilities;
@@ -17,7 +17,7 @@
   } catch {
     return;
   }
-  if (!capabilities || capabilities.write !== true) return;
+  if (!capabilities || typeof capabilities.write !== "boolean") return;
   // Whether the running Fanta app has this project open: then edits route
   // through its live MCP server (`POST __fanta/ops`) instead of local
   // writes, and this canvas refreshes when the app's autosave lands.
@@ -26,7 +26,7 @@
   const { createFantaCanvas } = await import("./canvas.js");
 
   let engine = null;
-  if (capabilities.engine === true) {
+  if (capabilities.engine === true && capabilities.write === true) {
     try {
       const wasm = await import("./__fanta/engine/fanta_wasm_engine.js");
       await wasm.default();
@@ -72,7 +72,7 @@
   const mode = document.createElement("span");
   function baseMode() {
     if (live) return "Editing (live app)";
-    return engine ? "Editing" : "Viewing (no engine)";
+    return engine ? "Editing" : "Viewing";
   }
   mode.textContent = baseMode();
   const fitButton = document.createElement("button");

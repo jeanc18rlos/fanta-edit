@@ -1,11 +1,12 @@
 # fanta-canvas-web
 
-The host-neutral canvas component (spec 0008 T2). It renders a web-format
-Fanta project with the browser's own SVG+CSS pipeline — `page.svg` plus the
-stylesheets that SVG names in its `<?xml-stylesheet?>` instructions — and
-draws selection above it. With a T1 wasm engine (`fanta-wasm-engine`) it also
-applies `batch_design` ops, writes the re-emitted files back through the
-host, and swaps the updated SVG in place without a reload.
+The host-neutral canvas component (spec 0008 T2). It renders a project's web
+export, the files `fanta-site --plain` generates outside the project, with
+the browser's own SVG+CSS pipeline — `page.svg` plus the stylesheets that SVG
+names in its `<?xml-stylesheet?>` instructions — and draws selection above
+it. With a T1 wasm engine (`fanta-wasm-engine`) it also applies
+`batch_design` ops, writes the re-emitted files back through the host, and
+swaps the updated SVG in place without a reload.
 
 One dependency-free ES module: [`src/fanta-canvas.js`](src/fanta-canvas.js).
 Hosts supply file access; nothing here touches the network or the desktop
@@ -46,6 +47,9 @@ await canvas.applyOps([{ op: "set_props", id, fill: "#FF5522" }], "Tint");
 [`demo/index.html`](demo/index.html) hosts the component over plain HTTP
 with in-memory writes; its header comment has the three build-and-serve
 steps. `node --test web/fanta-canvas-web/test/helpers.test.mjs` covers the
-pure parsing helpers; the DOM half is exercised against a project served by
-`script/serve-project`, the T3 browser host whose PUT channel persists edits
-(spec 0008 A3).
+pure parsing helpers; the DOM half is exercised against
+`script/serve-project`, the T3 browser host. It serves a web export it
+generates outside the project and refreshes the canvas when the project
+changes. Saving from the browser is off there until it writes the project's
+FNX source (spec 0015 Q5), so canvas edits go through the running app, which
+saves them (spec 0008 R6).

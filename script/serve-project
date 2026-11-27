@@ -1,53 +1,60 @@
 #!/usr/bin/env python3
-"""Serve a Fanta project folder with the write channel the emitted editor
-needs (spec 0008 T3).
+"""Serve a web export of a Fanta project to a browser.
 
-    script/serve-project <project-dir> [--port 8080] [--engine <pkg-dir>]
+    script/serve-project <project-dir> [--port 8080] [--exporter <command>]
 
-GET serves the project's own files, exactly as any static server would, so
-`index.html` works unchanged, except that `.git/`, `.fanta/`, links that
-leave the project and folder listings answer 404.
-On top of that:
+The web files are an export generated outside the project (spec 0015 R14):
+the server runs `<exporter> --plain <project-dir> <temporary-dir>` when it
+starts, again when the page is loaded or polled after the project changed,
+and serves that temporary folder. Nothing is written into the project.
+`--exporter` takes a command line; the default is `$FANTA_SITE_BIN`, else
+`fanta-site` on PATH (build it with `cargo build -p fanta-site`). In a
+checkout, `--exporter "cargo run --locked -q -p fanta-site --"` works too.
+GET answers 404 for `.git/`, `.fanta/`, links that leave the export and
+folder listings.
+On top of the export (spec 0008 T3):
 
-- `/__fanta/capabilities` answers `{"write": true, "engine": <bool>,
-  "live": <bool>, "stamp": <latest change>}`; the emitted `editor.js`
-  enables edit mode only when this endpoint exists, so a plain static host
-  stays view-only.
-- `PUT /<project-relative-path>` writes a file atomically inside the project
-  (and only inside it). The editor saves every file the engine re-emits.
+- `/__fanta/capabilities` answers `{"write": false, "live": <bool>,
+  "stamp": <latest change>}`. The emitted `editor.js` turns the viewer into
+  the canvas component only where this endpoint answers, and refreshes it
+  when `stamp` moves, so a plain static host keeps the plain viewer.
+- Saving from the browser is off until it writes the project's FNX source
+  (spec 0015 Q5): PUT answers 405.
 - `POST /__fanta/ops` forwards a `{"ops": [...], "label": ...}` batch to the
   running Fanta app's live MCP server when the app has this project open
-  (spec 0008 R6/T6), so edits appear in the app instead of racing its
-  reconciliation; it answers 409 when no live app matches, and the editor
-  falls back to its own engine and PUT writes.
-- `/__fanta/files` lists the project's files, so the engine can load them.
-- `--engine` serves a `wasm-pack --target web` build of `fanta-wasm-engine`
-  at `/__fanta/engine/`, keeping WebAssembly out of the project tree. Build:
-      RUSTFLAGS='--cfg getrandom_backend="wasm_js"' wasm-pack build \
-          crates/fanta-wasm-engine --target web --no-typescript --release
+  (spec 0008 R6/T6), so a canvas edit lands in the app, which saves it; it
+  answers 409 when no live app matches.
 
 Local development only: binds 127.0.0.1 and holds no authentication. A web
 page in the same browser can still send requests here, so every request must
 name this server in `Host` (a page that re-points its own domain at 127.0.0.1
-does not), and a write must come from a page this server served.
+does not), and an edit must come from a page this server served.
 """
 
 import argparse
 import json
 import os
+import shlex
+import signal
 import socket
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# Not design sources: changes here do not call for a new export.
 SKIPPED_DIRECTORIES = {".git", ".fanta", "exports", "previews", "node_modules"}
 # Never served: git's own data and the snapshot store hold every past version
 # of the project, and no page needs them.
 PRIVATE_DIRECTORIES = {".git", ".fanta"}
-MAX_PUT_BYTES = 64 * 1024 * 1024
+MAX_BODY_BYTES = 64 * 1024 * 1024
+# Loading the page exports a changed project again, as the canvas's
+# capabilities poll does.
+INDEX_PATHS = {"/", "/index.html"}
 LIVE_CACHE_SECONDS = 5.0
 INITIALIZE_PARAMS = {
     "protocolVersion": "2025-06-18",
@@ -133,40 +140,85 @@ def call_live_tool(path, name, arguments):
     return tool_json(results[1])
 
 
-def project_files(root: Path):
-    files = []
+def project_stamp(root: Path):
+    """The project's latest change: the newest modification time among its
+    files and folders, so that adding or removing a file moves it too."""
     stamp = 0
     for directory, directory_names, file_names in os.walk(root):
-        directory_names[:] = sorted(
+        directory_names[:] = [
             name for name in directory_names if name not in SKIPPED_DIRECTORIES
-        )
-        for name in sorted(file_names):
-            path = Path(directory) / name
+        ]
+        for path in [directory, *(os.path.join(directory, name) for name in file_names)]:
             try:
-                stamp = max(stamp, path.stat().st_mtime_ns)
+                stamp = max(stamp, os.stat(path).st_mtime_ns)
             except OSError:
                 continue
-            files.append(path.relative_to(root).as_posix())
-    return files, stamp
+    return stamp
 
 
-def contained(root: Path, relative: str, refused=SKIPPED_DIRECTORIES):
-    """The absolute path for a request path, or None when it escapes the
-    project, through a link too, or enters a `refused` directory."""
+class ExportError(Exception):
+    """The exporter could not run, or did not export the project."""
+
+
+class Export:
+    """The project's web export, in a temporary folder outside the project."""
+
+    def __init__(self, project: Path, exporter: list[str]):
+        self.project = project
+        self.exporter = exporter
+        self.folder = tempfile.TemporaryDirectory(prefix="fanta-export-")
+        self.directory = Path(self.folder.name)
+        self.lock = threading.Lock()
+        # The project stamp the export was last made from.
+        self.stamp = None
+
+    def refresh(self):
+        """Export again when the project changed since the last export.
+        Raises ExportError on failure, leaving the previous export served."""
+        with self.lock:
+            stamp = project_stamp(self.project)
+            if stamp == self.stamp:
+                return
+            # A failed export is retried on the next change, not on every request.
+            self.stamp = stamp
+            command = [*self.exporter, "--plain", str(self.project), str(self.directory)]
+            try:
+                finished = subprocess.run(
+                    command, capture_output=True, encoding="utf-8", errors="replace"
+                )
+            except OSError as error:
+                raise ExportError(
+                    f"could not run the exporter {shlex.join(self.exporter)}: {error}. "
+                    "Build it with `cargo build -p fanta-site` and put fanta-site on PATH, "
+                    "set FANTA_SITE_BIN to it, or pass --exporter"
+                ) from error
+            if finished.returncode != 0:
+                reason = finished.stderr.strip() or f"exit status {finished.returncode}"
+                raise ExportError(f"could not export {self.project}: {reason}")
+            # The exporter's warnings: pages it left out, tokens without CSS.
+            sys.stderr.write(finished.stderr)
+
+    def close(self):
+        self.folder.cleanup()
+
+
+def contained(root: Path, relative: str):
+    """The absolute path for a request path, or None when it escapes `root`,
+    through a link too, or enters a private directory."""
     candidate = (root / relative.lstrip("/")).resolve()
     root = root.resolve()
     if candidate == root or root not in candidate.parents:
         return None
     # Lower case: macOS and Windows open `.GIT` as `.git`.
-    if any(part.lower() in refused for part in candidate.relative_to(root).parts):
+    if any(part.lower() in PRIVATE_DIRECTORIES for part in candidate.relative_to(root).parts):
         return None
     return candidate
 
 
 class Handler(SimpleHTTPRequestHandler):
-    # Set by serve(): project root and optional engine package directory.
+    # Set by make_server(): the project root and its export.
     project: Path
-    engine: Path | None
+    export: Export
     # (expiry, socket path or None): whether the running app has THIS
     # project open, probed at most every LIVE_CACHE_SECONDS.
     live_cache: tuple[float, str | None] = (0.0, None)
@@ -216,12 +268,20 @@ class Handler(SimpleHTTPRequestHandler):
             return False
         return origin.lower() not in {f"http://{name}" for name in self.local_names()}
 
+    def refresh_export(self):
+        try:
+            self.export.refresh()
+        except ExportError as error:
+            self.log_error("%s; serving the previous export", error)
+
     def send_head(self):
-        """The static file for GET and HEAD, unless it is private."""
+        """The export's file for GET and HEAD, unless it is private."""
+        if self.path.split("?", 1)[0] in INDEX_PATHS:
+            self.refresh_export()
         relative = os.path.relpath(self.translate_path(self.path), self.directory)
         # A folder address is answered with its index file, which may be a link.
         for opened in (relative, f"{relative}/index.html", f"{relative}/index.htm"):
-            if opened != "." and contained(self.project, opened, PRIVATE_DIRECTORIES) is None:
+            if opened != "." and contained(self.export.directory, opened) is None:
                 self.send_error(HTTPStatus.NOT_FOUND, "File not found")
                 return None
         return super().send_head()
@@ -241,40 +301,15 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
-        if path == "/__fanta/capabilities":
-            _, stamp = project_files(self.project)
+        if self.path.split("?", 1)[0] == "/__fanta/capabilities":
+            self.refresh_export()
             self.send_json(
                 {
-                    "write": True,
-                    "engine": self.engine is not None,
+                    "write": False,
                     "live": self.live_app() is not None,
-                    "stamp": stamp,
+                    "stamp": self.export.stamp,
                 }
             )
-            return
-        if path == "/__fanta/files":
-            files, stamp = project_files(self.project)
-            self.send_json({"files": files, "stamp": stamp})
-            return
-        if path.startswith("/__fanta/engine/"):
-            if self.engine is None:
-                self.send_error(HTTPStatus.NOT_FOUND)
-                return
-            name = path.removeprefix("/__fanta/engine/")
-            file = (self.engine / name).resolve()
-            if self.engine.resolve() not in file.parents or not file.is_file():
-                self.send_error(HTTPStatus.NOT_FOUND)
-                return
-            body = file.read_bytes()
-            self.send_response(HTTPStatus.OK)
-            content_type = (
-                "application/wasm" if name.endswith(".wasm") else "text/javascript"
-            )
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
             return
         super().do_GET()
 
@@ -291,7 +326,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "expected application/json")
             return
         length = int(self.headers.get("Content-Length", -1))
-        if length < 0 or length > MAX_PUT_BYTES:
+        if length < 0 or length > MAX_BODY_BYTES:
             self.send_error(HTTPStatus.BAD_REQUEST, "missing or oversized body")
             return
         try:
@@ -317,33 +352,11 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(result)
 
     def do_PUT(self):
-        if self.cross_site():
-            self.send_error(HTTPStatus.FORBIDDEN, "cross-site request")
-            return
-        target = contained(self.project, self.path.split("?", 1)[0])
-        if target is None:
-            self.send_error(HTTPStatus.FORBIDDEN, "outside the project")
-            return
-        length = int(self.headers.get("Content-Length", -1))
-        if length < 0 or length > MAX_PUT_BYTES:
-            self.send_error(HTTPStatus.BAD_REQUEST, "missing or oversized body")
-            return
-        body = self.rfile.read(length)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, staged = tempfile.mkstemp(
-            dir=target.parent, prefix=f".{target.name}."
-        )
-        try:
-            with os.fdopen(descriptor, "wb") as file:
-                file.write(body)
-            os.replace(staged, target)
-        except OSError:
-            try:
-                os.unlink(staged)
-            except OSError:
-                pass
-            raise
-        self.send_response(HTTPStatus.NO_CONTENT)
+        # The engine would save the web files, which are no longer the
+        # project's source (spec 0015 Q5).
+        self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
+        self.send_header("Allow", "GET, HEAD, POST")
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def log_message(self, format, *args):  # noqa: A002 - stdlib signature
@@ -351,42 +364,69 @@ class Handler(SimpleHTTPRequestHandler):
             super().log_message(format, *args)
 
 
-def make_server(project: Path, port: int, engine: Path | None):
-    handler = type(
-        "ProjectHandler",
-        (Handler,),
-        {"project": project, "engine": engine},
-    )
-    handler.directory = str(project)
+class ExportServer(ThreadingHTTPServer):
+    def __init__(self, address, handler_factory, export: Export):
+        # Set first: a failed bind closes the server inside this constructor.
+        self.export = export
+        super().__init__(address, handler_factory)
+
+    def server_close(self):
+        super().server_close()
+        self.export.close()
+
+
+def make_server(project: Path, port: int, exporter: list[str]):
+    """A server for `project`'s export. Raises ExportError when the first
+    export fails."""
+    export = Export(project, exporter)
+    handler = type("ProjectHandler", (Handler,), {"project": project, "export": export})
 
     def factory(*arguments, **keywords):
-        return handler(*arguments, directory=str(project), **keywords)
+        return handler(*arguments, directory=str(export.directory), **keywords)
 
-    return ThreadingHTTPServer(("127.0.0.1", port), factory)
+    try:
+        export.refresh()
+    except BaseException:
+        export.close()
+        raise
+    return ExportServer(("127.0.0.1", port), factory, export)
 
 
-def serve(project: Path, port: int, engine: Path | None):
-    server = make_server(project, port, engine)
+def serve(project: Path, port: int, exporter: list[str]):
+    server = make_server(project, port, exporter)
     print(f"serving {project} at http://127.0.0.1:{server.server_address[1]}/")
-    if engine is not None:
-        print(f"engine: {engine} at /__fanta/engine/")
-    server.serve_forever()
+    print(f"export: {server.export.directory}")
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("project", type=Path)
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--engine", type=Path, default=None)
+    parser.add_argument(
+        "--exporter",
+        type=shlex.split,
+        default=None,
+        help="command line run as `<exporter> --plain <project> <folder>` "
+        "(default: $FANTA_SITE_BIN, else fanta-site)",
+    )
     arguments = parser.parse_args()
     project = arguments.project.resolve()
     if not (project / "fanta.json").is_file():
         parser.error(f"{project} holds no fanta.json; is it a Fanta project?")
-    engine = arguments.engine.resolve() if arguments.engine else None
-    if engine is not None and not (engine / "fanta_wasm_engine.js").is_file():
-        parser.error(f"{engine} holds no fanta_wasm_engine.js wasm-pack build")
+    exporter = arguments.exporter or [
+        os.environ.get("FANTA_SITE_BIN", "").strip() or "fanta-site"
+    ]
+    # A background server is stopped with SIGTERM; exit normally so the
+    # temporary export is removed.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        serve(project, arguments.port, engine)
+        serve(project, arguments.port, exporter)
+    except ExportError as error:
+        sys.exit(f"serve-project: {error}")
     except KeyboardInterrupt:
         return 0
     return 0
