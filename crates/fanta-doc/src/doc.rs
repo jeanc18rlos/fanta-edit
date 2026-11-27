@@ -1202,6 +1202,10 @@ impl Default for Doc {
 pub struct ProjectAsset {
     pub name: String,
     pub kind: ProjectAssetKind,
+    /// The project-relative path of a file the design links where it is
+    /// (ADR 0033). `None` for an asset kept in the project's `assets/` store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

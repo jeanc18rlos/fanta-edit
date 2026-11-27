@@ -73,13 +73,13 @@ pub use migrate::migrate;
 #[cfg(feature = "native")]
 pub use project::session;
 pub use project::{
-    DESIGN_UNAVAILABLE, DIAGNOSTIC_CODES, LOAD_OMITTED_GEOMETRY, SourceDiagnostic, SourceSeverity,
+    ASSET_DAMAGED, DESIGN_UNAVAILABLE, DIAGNOSTIC_CODES, LOAD_OMITTED_GEOMETRY, SourceDiagnostic, SourceSeverity,
     ArtifactAddress, ArtifactMerge, DocMerge, FormatCapabilities, JsonPathSegment, NodeMapEdition,
     PresenceValue,
     ProjectManifest, ProjectWriteCache, PropertyConflict, ScopedDesign, WebDesignReport,
     WebProjection, WebRaster, WebReport, WebRenderSource, WriteReport,
     asset_id_for_bytes, canonicalize_legacy_source, emit_web_project_tree,
-    is_project_managed_path, merge_artifact,
+    is_project_managed_path, linked_asset_files, merge_artifact,
     merge_docs, read_project_files, web_project_files,
 };
 #[cfg(feature = "native")]

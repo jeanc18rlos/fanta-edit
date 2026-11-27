@@ -689,6 +689,18 @@ fn read_project_tree_with_source_override_locked(
             ("sets".to_owned(), sets),
         ])),
     );
+    let skip_assets = collecting
+        .as_deref()
+        .is_some_and(|collecting| collecting.skip_assets);
+    let linked = resolve_linked_media(
+        source,
+        dir,
+        &mut nodes,
+        root.get_mut("asset_library"),
+        !skip_assets,
+        warnings.as_deref_mut(),
+    )?;
+    name_unnamed_nodes(&mut nodes);
     // Web storage: hand edits in the SVG and CSS win over the records (R7).
     // Diagnostics about edits that could not be kept flow to the caller; the
     // next save writes them into report.json. A caller with no sink gets the
@@ -700,6 +712,7 @@ fn read_project_tree_with_source_override_locked(
             dir,
             &mut nodes,
             &variables,
+            &linked.paths,
             &mut pending_layout,
             &mut overlay_warnings,
             collecting
@@ -720,20 +733,34 @@ fn read_project_tree_with_source_override_locked(
     if manifest.schema_version < SCHEMA_VERSION {
         value = migrate(value, manifest.schema_version, SCHEMA_VERSION)?;
     }
-    let assets = if collecting
-        .as_deref()
-        .is_some_and(|collecting| collecting.skip_assets)
-    {
+    let mut assets = if skip_assets {
         BTreeMap::new()
     } else {
-        read_assets(
+        // The collecting load reports an asset file it cannot use, where any
+        // other load fails on it (spec 0015 R6).
+        let mut problems = Vec::new();
+        let tolerant = collecting.is_some() && warnings.is_some();
+        let assets = read_assets(
             source,
             dir,
             json_override,
             loaded_files,
-            if collecting.is_some() { warnings } else { None },
-        )?
+            &linked.files,
+            tolerant.then_some(&mut problems),
+        )?;
+        if let Some(warnings) = warnings
+            && !problems.is_empty()
+            && let Some(Value::Object(nodes)) = value
+                .get_mut("scene")
+                .and_then(|scene| scene.get_mut("nodes"))
+        {
+            warnings.extend(asset_findings(dir, nodes, problems));
+        }
+        assets
     };
+    for (id, bytes) in linked.bytes {
+        assets.entry(id).or_insert(bytes);
+    }
     fanta_doc::prepare_doc_json(&mut value)
         .map_err(|error| FormatError::InvalidProjectTree(format!("{}: {error}", dir.display())))?;
     // Consume the assembled values so geometry JSON is released as typed
@@ -1722,22 +1749,38 @@ pub(crate) fn backfill_required_geometry(node: &mut Value) {
                 | "instance"
         )
     );
-    if !needs_local_size || obj.get("local_size").is_some_and(|v| !v.is_null()) {
-        return;
+    if needs_local_size && !obj.get("local_size").is_some_and(|v| !v.is_null()) {
+        let natural = obj
+            .get("natural_size")
+            .and_then(Value::as_array)
+            .and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?]))
+            .filter(|[w, h]| *w >= 1.0 && *h >= 1.0);
+        let size = natural.unwrap_or_else(|| {
+            if obj.get("type").and_then(Value::as_str) == Some("text") {
+                estimate_text_box(obj)
+            } else {
+                [200.0, 100.0]
+            }
+        });
+        obj.insert("local_size".to_owned(), json!(size));
     }
-    let natural = obj
-        .get("natural_size")
-        .and_then(Value::as_array)
-        .and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?]))
-        .filter(|[w, h]| *w >= 1.0 && *h >= 1.0);
-    let size = natural.unwrap_or_else(|| {
-        if obj.get("type").and_then(Value::as_str) == Some("text") {
-            estimate_text_box(obj)
-        } else {
-            [200.0, 100.0]
-        }
-    });
-    obj.insert("local_size".to_owned(), json!(size));
+    // A source may leave an image's pixel size out (spec 0015 R4): the node's
+    // own size stands in until a host reads the file's.
+    if matches!(
+        obj.get("type").and_then(Value::as_str),
+        Some("bitmap" | "video")
+    ) && obj.get("natural_size").is_none_or(Value::is_null)
+        && let Some([width, height]) = obj
+            .get("local_size")
+            .and_then(Value::as_array)
+            .and_then(|size| Some([size.first()?.as_f64()?, size.get(1)?.as_f64()?]))
+    {
+        let pixels = |length: f64| length.round().max(1.0) as u32;
+        obj.insert(
+            "natural_size".to_owned(),
+            json!([pixels(width), pixels(height)]),
+        );
+    }
 }
 
 /// A crude but stable text-box estimate from the node's own style + content:
@@ -1988,6 +2031,273 @@ fn read_nodes_into(
     Ok(())
 }
 
+/// Media the designs link by project path (ADR 0033), as one load resolved
+/// them.
+#[derive(Default)]
+pub(super) struct LinkedMedia {
+    /// The bytes of each linked file the load read.
+    bytes: BTreeMap<AssetId, Vec<u8>>,
+    /// The project-relative paths of those files.
+    files: BTreeSet<PathBuf>,
+    /// The path each linked asset was read from, or stands for when it was
+    /// not read.
+    pub(super) paths: BTreeMap<AssetId, String>,
+}
+
+/// Resolve every `asset` that names a file by its project-relative path:
+/// read the file, give it the id its content mints, and record the path in
+/// the asset library, from which a save writes the link back (ADR 0033). A
+/// path that leaves the project is never read, and a file that cannot be
+/// read keeps a placeholder id made from its path, so the link survives a
+/// save. Both are findings; neither fails the load. Without `read_files`
+/// every link gets its placeholder.
+fn resolve_linked_media(
+    source: &TreeSource<'_>,
+    dir: &Path,
+    nodes: &mut Map<String, Value>,
+    library: Option<&mut Value>,
+    read_files: bool,
+    mut findings: Option<&mut Vec<SourceDiagnostic>>,
+) -> Result<LinkedMedia> {
+    use super::diagnostic::{REF_ASSET_OUTSIDE_PROJECT, REF_MISSING_ASSET};
+    use super::media::{
+        compute_asset_id, for_each_asset_reference, is_asset_id, library_kind, linked_path,
+        placeholder_asset_id,
+    };
+
+    let Some(Value::Object(library)) = library else {
+        return Err(FormatError::InvalidProjectTree(
+            "doc/asset_library.json must contain an object".into(),
+        ));
+    };
+    // The library holds the links this load finds, so a file no design
+    // links any more drops out of it.
+    let mut described = BTreeMap::new();
+    library.retain(|_, entry| {
+        let Some(path) = entry.get("path").and_then(Value::as_str) else {
+            return true;
+        };
+        if let Ok(asset) = serde_json::from_value::<fanta_doc::ProjectAsset>(entry.clone()) {
+            described.insert(path.to_owned(), asset);
+        }
+        false
+    });
+
+    let mut users: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (key, node) in nodes.iter_mut() {
+        for_each_asset_reference(node, &mut |asset| {
+            if let Some(value) = asset.as_str()
+                && !is_asset_id(value)
+            {
+                users
+                    .entry(value.to_owned())
+                    .or_default()
+                    .insert(key.clone());
+            }
+        });
+    }
+    let mut linked = LinkedMedia::default();
+    let mut ids = BTreeMap::new();
+    // In path order, so the first of two paths to the same bytes names them.
+    for (value, keys) in &users {
+        let relative = linked_path(value);
+        let read = match &relative {
+            Some(relative) if read_files => source.read_contained(dir, relative).map_err(Some),
+            _ => Err(None),
+        };
+        let id = match read {
+            Ok(Some(bytes)) => {
+                let id = compute_asset_id(&bytes).0;
+                linked.bytes.entry(id).or_insert(bytes);
+                linked.files.extend(relative);
+                id
+            }
+            unread => {
+                if let Some(findings) = findings.as_deref_mut()
+                    && read_files
+                {
+                    for key in keys {
+                        let (display, label) = node_label(nodes, key);
+                        let finding = match (&relative, &unread) {
+                            (Some(relative), Err(Some(error))) => {
+                                let file = relative.to_string_lossy().replace('\\', "/");
+                                let problem = if error.kind() == std::io::ErrorKind::NotFound {
+                                    "which is not in the project".to_owned()
+                                } else {
+                                    format!("which cannot be read ({error})")
+                                };
+                                SourceDiagnostic::error(
+                                    REF_MISSING_ASSET,
+                                    format!(
+                                        "{label} links {file}, {problem}; it shows a placeholder until the file is back"
+                                    ),
+                                )
+                                .in_file(file)
+                            }
+                            _ => SourceDiagnostic::error(
+                                REF_ASSET_OUTSIDE_PROJECT,
+                                format!(
+                                    "{label} links {value:?}, which is not a file inside the project; it is not read, and the node shows a placeholder"
+                                ),
+                            ),
+                        };
+                        findings.push(finding.for_node(display));
+                    }
+                }
+                placeholder_asset_id(value)
+            }
+        };
+        ids.insert(value.clone(), serde_json::to_value(id)?);
+        linked.paths.entry(id).or_insert_with(|| value.clone());
+    }
+    if ids.is_empty() {
+        return Ok(linked);
+    }
+    for node in nodes.values_mut() {
+        for_each_asset_reference(node, &mut |asset| {
+            if let Some(id) = asset.as_str().and_then(|value| ids.get(value)) {
+                *asset = id.clone();
+            }
+        });
+    }
+    for (id, path) in &linked.paths {
+        let asset = described
+            .remove(path)
+            .unwrap_or_else(|| fanta_doc::ProjectAsset {
+                name: Path::new(path)
+                    .file_name()
+                    .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
+                kind: library_kind(linked.bytes.get(id).map(Vec::as_slice)),
+                path: Some(path.clone()),
+            });
+        library.insert(json_key(id)?, serde_json::to_value(asset)?);
+    }
+    Ok(linked)
+}
+
+/// Give an element written without a `name`, which the source allows, the
+/// name a new node of its kind gets. It runs after linked media resolve,
+/// because the kind is read from the decoded payload; a payload that does
+/// not decode is left for the document decode to report.
+fn name_unnamed_nodes(nodes: &mut Map<String, Value>) {
+    for node in nodes.values_mut() {
+        if let Some(object) = node.as_object_mut()
+            && !object.contains_key("name")
+            && let Ok(data) =
+                serde_json::from_value::<fanta_doc::NodeData>(Value::Object(object.clone()))
+        {
+            object.insert("name".to_owned(), Value::from(data.default_name()));
+        }
+    }
+}
+
+/// A node as a finding names it: its `n_…` id, and that id with its name.
+fn node_label(nodes: &Map<String, Value>, key: &str) -> (String, String) {
+    let display = id_from_key::<NodeId>(key).map_or_else(|_| key.to_owned(), |id| id.to_string());
+    let name = nodes
+        .get(key)
+        .and_then(|node| node.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let label = format!("{display} \"{name}\"");
+    (display, label)
+}
+
+/// A file in the `assets/` store that the collecting load could not use as
+/// it is (spec 0015 R5, R6).
+enum AssetProblem {
+    /// Not in the index: loaded, and the next save lists it.
+    Unindexed(PathBuf),
+    /// Its bytes differ from its index record: not loaded.
+    Damaged(AssetId, PathBuf),
+    /// Listed in the index, with no file.
+    Missing(AssetId),
+}
+
+/// Findings for the asset files the collecting load could not use, each
+/// naming the nodes that paint the asset.
+fn asset_findings(
+    dir: &Path,
+    nodes: &mut Map<String, Value>,
+    problems: Vec<AssetProblem>,
+) -> Vec<SourceDiagnostic> {
+    use super::diagnostic::{ASSET_DAMAGED, ASSET_UNINDEXED, REF_MISSING_ASSET};
+    let file_name = |path: &Path| {
+        path.strip_prefix(dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let keys: BTreeSet<String> = problems
+        .iter()
+        .filter_map(|problem| match problem {
+            AssetProblem::Damaged(id, _) | AssetProblem::Missing(id) => json_key(id).ok(),
+            AssetProblem::Unindexed(_) => None,
+        })
+        .collect();
+    let mut users: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    if !keys.is_empty() {
+        for (key, node) in nodes.iter_mut() {
+            super::media::for_each_asset_reference(node, &mut |asset| {
+                if let Some(asset) = asset.as_str().filter(|asset| keys.contains(*asset)) {
+                    users
+                        .entry(asset.to_owned())
+                        .or_default()
+                        .insert(key.clone());
+                }
+            });
+        }
+    }
+    let mut findings = Vec::new();
+    for problem in problems {
+        let (id, code, file, message) = match problem {
+            AssetProblem::Unindexed(path) => {
+                let file = file_name(&path);
+                findings.push(
+                    SourceDiagnostic::warning(
+                        ASSET_UNINDEXED,
+                        format!(
+                            "{file} is not listed in assets/index.json; it is loaded, and the next save lists it"
+                        ),
+                    )
+                    .in_file(file),
+                );
+                continue;
+            }
+            AssetProblem::Damaged(id, path) => {
+                let file = file_name(&path);
+                let message = format!(
+                    "{file} does not match its record in assets/index.json, so it is not loaded, and a save leaves it as it is"
+                );
+                (id, ASSET_DAMAGED, file, message)
+            }
+            AssetProblem::Missing(id) => (
+                id,
+                REF_MISSING_ASSET,
+                "assets/index.json".to_owned(),
+                format!("asset {id} is listed in assets/index.json but its file is missing"),
+            ),
+        };
+        match json_key(&id).ok().and_then(|key| users.get(&key)) {
+            Some(keys) => {
+                for key in keys {
+                    let (display, label) = node_label(nodes, key);
+                    findings.push(
+                        SourceDiagnostic::error(
+                            code,
+                            format!("{message}; {label} shows a placeholder"),
+                        )
+                        .in_file(file.clone())
+                        .for_node(display),
+                    );
+                }
+            }
+            None => findings.push(SourceDiagnostic::error(code, message).in_file(file)),
+        }
+    }
+    findings
+}
+
 /// Scan `assets/**` and parse each filename stem back into an [`AssetId`].
 /// Family folder and extension are projections only; files whose stem isn't an
 /// id (OS noise like `.DS_Store`) are skipped with a warning.
@@ -1996,11 +2306,15 @@ fn read_assets(
     dir: &Path,
     json_override: Option<&JsonSourceOverride<'_>>,
     mut loaded_files: Option<&mut LoadedFileHashes>,
-    // Where a listed asset with no file is reported; `None` fails the read.
-    missing: Option<&mut Vec<SourceDiagnostic>>,
+    // Files a design links by path: they are the link's, and the store's
+    // index does not speak for them.
+    linked: &BTreeSet<PathBuf>,
+    // Where a file the load cannot use goes; `None` fails the read on it.
+    mut problems: Option<&mut Vec<AssetProblem>>,
 ) -> Result<BTreeMap<AssetId, Vec<u8>>> {
     let mut assets = BTreeMap::new();
     let assets_dir = dir.join(ASSETS_DIR);
+    let linked: BTreeSet<PathBuf> = linked.iter().map(|relative| dir.join(relative)).collect();
     if source.is_dir(&assets_dir) {
         let index_path = assets_dir.join(super::media::ASSET_INDEX_FILE);
         let index = match json_override.filter(|override_| override_.path == index_path) {
@@ -2023,30 +2337,57 @@ fn read_assets(
                     .transpose()?
             }
         };
-        collect_assets(source, &assets_dir, &mut assets, index.as_ref(), loaded_files)?;
+        let mut present = BTreeSet::new();
+        collect_assets(
+            source,
+            &assets_dir,
+            &mut assets,
+            &mut present,
+            index.as_ref(),
+            loaded_files,
+            &linked,
+            problems.as_deref_mut(),
+        )?;
         if let Some(index) = index {
-            match (index.verify_complete(&assets), missing) {
-                (Err(error), Some(missing)) => missing.push(
-                    SourceDiagnostic::error(super::diagnostic::REF_MISSING_ASSET, error.to_string())
-                        .in_file("assets/index.json"),
-                ),
-                (result, _) => result?,
+            match problems {
+                Some(problems) => {
+                    problems.extend(index.missing(&present).map(AssetProblem::Missing))
+                }
+                None => index.verify_complete(&assets)?,
             }
         }
     }
     Ok(assets)
 }
 
+/// Read the asset files under `dir` into `assets`, noting every id found in
+/// `present`, the files left out because they do not verify included.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal recursion over one reader context"
+)]
 fn collect_assets(
     source: &TreeSource<'_>,
     dir: &Path,
     assets: &mut BTreeMap<AssetId, Vec<u8>>,
+    present: &mut BTreeSet<AssetId>,
     index: Option<&super::media::AssetIndex>,
     mut loaded_files: Option<&mut LoadedFileHashes>,
+    linked: &BTreeSet<PathBuf>,
+    mut problems: Option<&mut Vec<AssetProblem>>,
 ) -> Result<()> {
     for path in source.sorted_entries(dir)? {
         if source.is_dir(&path) {
-            collect_assets(source, &path, assets, index, loaded_files.as_deref_mut())?;
+            collect_assets(
+                source,
+                &path,
+                assets,
+                present,
+                index,
+                loaded_files.as_deref_mut(),
+                linked,
+                problems.as_deref_mut(),
+            )?;
             continue;
         }
         if path.parent() == Some(dir)
@@ -2064,14 +2405,26 @@ fn collect_assets(
             continue;
         };
         let bytes = source.read(&path)?;
-        if assets.contains_key(&id) {
+        if !present.insert(id) {
             return Err(FormatError::InvalidProjectTree(format!(
                 "duplicate asset id {id} at {}",
                 path.display()
             )));
         }
         if let Some(index) = index {
-            index.verify_entry(id, &bytes)?;
+            let linked = linked.contains(&path);
+            match (index.matches(id, &bytes), problems.as_deref_mut()) {
+                (Some(true), _) => {}
+                // A linked file is the link's: no save lists it.
+                (None, _) if linked => {}
+                (Some(false), _) if linked => continue,
+                (None, Some(problems)) => problems.push(AssetProblem::Unindexed(path.clone())),
+                (Some(false), Some(problems)) => {
+                    problems.push(AssetProblem::Damaged(id, path));
+                    continue;
+                }
+                (_, None) => index.verify_entry(id, &bytes)?,
+            }
         }
         if let Some(files) = &mut loaded_files {
             files.insert(path, Some(Sha256::digest(&bytes).into()));

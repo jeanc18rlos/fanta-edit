@@ -371,14 +371,15 @@ pub fn stage_new_project_tree(
         ));
     }
     let syncs_before = SUCCESSFUL_PROJECT_SYNCS.get();
-    let asset_hrefs = crate::project::web::asset_hrefs(assets);
+    let asset_hrefs = crate::project::web::asset_hrefs(doc, assets);
     let mut files =
         crate::project::web::web_project_files(doc, &asset_hrefs, render, warnings)?.files;
+    let managed = managed_assets(doc, assets);
     files.insert(
         PathBuf::from(ASSETS_DIR).join(ASSET_INDEX_FILE),
-        Arc::new(asset_index_bytes(assets)?),
+        Arc::new(asset_index_bytes(&managed)?),
     );
-    let asset_files = project_asset_files(assets, None)?;
+    let asset_files = project_asset_files(&managed, None)?;
     super::layout::scaffold_project_directories(dir)?;
     let mut report = WriteReport::default();
     for (relative, bytes) in files
@@ -435,13 +436,15 @@ fn write_legacy_project_tree_impl(
         validate_expected_disk_paths(expected_disk)?;
     }
     let mut files = project_files_cached_with_sources(doc, cache, sources)?;
+    let managed = managed_assets(doc, assets);
     files.insert(
         PathBuf::from(ASSETS_DIR).join(ASSET_INDEX_FILE),
-        Arc::new(asset_index_bytes(assets)?),
+        Arc::new(asset_index_bytes(&managed)?),
     );
-    let asset_files = project_asset_files(assets, media_registry)?;
-    let unavailable = unavailable_designs(&files, warnings)?;
-    sync_project_files(dir, &files, &asset_files, expected_disk, &unavailable)
+    let asset_files = project_asset_files(&managed, media_registry)?;
+    let mut kept = unavailable_designs(&files, warnings)?;
+    kept.extend(linked_asset_files(doc, assets).into_keys());
+    sync_project_files(dir, &files, &asset_files, expected_disk, &kept)
 }
 
 /// The design directories the load left out (spec 0009 R11), from its
@@ -481,7 +484,8 @@ pub(crate) fn sync_project_files(
     files: &ProjectedFiles,
     asset_files: &BTreeMap<PathBuf, &[u8]>,
     expected_disk: Option<&BTreeMap<PathBuf, Option<[u8; 32]>>>,
-    // Design directories whose files are never removed (spec 0009 R11).
+    // Design directories (spec 0009 R11) and linked files (ADR 0033) whose
+    // files are never removed.
     unavailable: &[PathBuf],
 ) -> Result<WriteReport> {
     // The writer is synchronous; a per-thread delta includes shared recovery and
@@ -511,19 +515,25 @@ pub(crate) fn sync_project_files(
         .map(PathBuf::as_path)
         .collect();
 
-    let mut writes = Vec::new();
-    for (relative, bytes) in files.iter() {
-        plan_write(dir, relative, bytes, &mut writes)?;
-    }
-    for (relative, bytes) in asset_files.iter() {
-        plan_write(dir, relative, bytes, &mut writes)?;
-    }
     let mut removals = stale_managed_files(dir, &keep)?;
     removals.retain(|removal| {
         !unavailable
             .iter()
             .any(|design| removal.relative.starts_with(design))
     });
+    let index_path = Path::new(ASSETS_DIR).join(ASSET_INDEX_FILE);
+    let kept_index = keep_unverified_assets(dir, &mut removals, files.get(&index_path))?;
+    let mut writes = Vec::new();
+    for (relative, bytes) in files.iter() {
+        let bytes = match &kept_index {
+            Some(kept_index) if *relative == index_path => kept_index,
+            _ => bytes,
+        };
+        plan_write(dir, relative, bytes, &mut writes)?;
+    }
+    for (relative, bytes) in asset_files.iter() {
+        plan_write(dir, relative, bytes, &mut writes)?;
+    }
     // Orphans under `pages/_loose` belong to no design.
     let loose = Path::new(PAGES_DIR).join(LOOSE_DIR);
     let in_a_design = |removal: &PlannedRemoval| {
@@ -1072,6 +1082,7 @@ fn project_designs(
     // v2: one readable `.fnx` source + an `.ids` sidecar per page / component
     // (was one JSON file per node); `_loose` orphans stay per-node JSON.
     let refs_digest = ref_table_digest(doc);
+    let linked = linked_asset_paths(doc)?;
     let page_by_slug: BTreeMap<&String, NodeId> = grouping
         .page_slugs
         .iter()
@@ -1100,6 +1111,7 @@ fn project_designs(
             &design_name(name, "Page"),
             refs,
             &refs_digest,
+            &linked,
             sources,
         )
         .map_err(|e| FormatError::InvalidProjectTree(format!("page {pdir}: {e}")))?;
@@ -1122,6 +1134,7 @@ fn project_designs(
             &design_name(name, "Component"),
             refs,
             &refs_digest,
+            &linked,
             sources,
         )
         .map_err(|e| FormatError::InvalidProjectTree(format!("component {cdir}: {e}")))?;
@@ -1173,8 +1186,9 @@ fn scene_node_ids(doc: &Doc) -> Result<Vec<NodeId>> {
 
 /// A digest of everything besides the nodes that shapes a design's `.fnx`
 /// text: the name↔id vocabulary the [`fanta_fnx::RefTable`] is built from,
-/// and the layout version that decides whether names are emitted at all.
-/// Mirrors [`crate::project::refs_ctx::build_ref_table`] input for input.
+/// the layout version that decides whether names are emitted at all, and
+/// the paths written for linked assets. Mirrors
+/// [`crate::project::refs_ctx::build_ref_table`] input for input.
 fn ref_table_digest(doc: &Doc) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(PROJECT_VERSION.to_le_bytes());
@@ -1194,6 +1208,14 @@ fn ref_table_digest(doc: &Doc) -> [u8; 32] {
         hasher.update([b'/']);
         hasher.update(variable.name.as_bytes());
         hasher.update([0]);
+    }
+    for (id, asset) in &doc.asset_library {
+        if let Some(path) = &asset.path {
+            hasher.update(id.0.to_string().as_bytes());
+            hasher.update([0]);
+            hasher.update(path.as_bytes());
+            hasher.update([0]);
+        }
     }
     hasher.finalize().into()
 }
@@ -1241,6 +1263,7 @@ fn project_design_cached(
     fn_name: &str,
     refs: &fanta_fnx::RefTable,
     refs_digest: &[u8; 32],
+    linked: &BTreeMap<String, String>,
     sources: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
 ) -> Result<()> {
     if let Some((source, sidecar)) = sources.get(design_dir) {
@@ -1270,6 +1293,7 @@ fn project_design_cached(
         let mut value = serde_json::to_value(node)?;
         // A non-finite number would be written as `null` and fail the read.
         crate::project::read::repair_non_finite_geometry(&mut value);
+        write_linked_paths(&mut value, linked);
         values.push(value);
     }
     let produced = project_fnx_design(design_dir, fnx_name, ids_name, &values, fn_name, refs)?;
@@ -1411,14 +1435,72 @@ fn classify(
     bucket
 }
 
+/// The assets a save keeps in the `assets/` store: all but the files the
+/// document links by project path, which stay where they are (ADR 0033).
+pub(crate) fn managed_assets<'a>(
+    doc: &Doc,
+    assets: &'a BTreeMap<AssetId, Vec<u8>>,
+) -> BTreeMap<AssetId, &'a [u8]> {
+    assets
+        .iter()
+        .filter(|(id, _)| {
+            doc.asset_library
+                .get(id)
+                .is_none_or(|asset| asset.path.is_none())
+        })
+        .map(|(id, bytes)| (*id, bytes.as_slice()))
+        .collect()
+}
+
+/// The path a source writes for each asset the document links, keyed by the
+/// id as the records spell it.
+pub(crate) fn linked_asset_paths(doc: &Doc) -> Result<BTreeMap<String, String>> {
+    doc.asset_library
+        .iter()
+        .filter_map(|(id, asset)| Some((id, asset.path.as_ref()?)))
+        .map(|(id, path)| Ok((json_key(id)?, path.clone())))
+        .collect()
+}
+
+/// A node record as a source stores it: an asset linked by project path is
+/// written as that path.
+pub(crate) fn write_linked_paths(node: &mut Value, linked: &BTreeMap<String, String>) {
+    if linked.is_empty() {
+        return;
+    }
+    super::media::for_each_asset_reference(node, &mut |asset| {
+        if let Some(path) = asset.as_str().and_then(|id| linked.get(id)) {
+            *asset = Value::String(path.clone());
+        }
+    });
+}
+
+/// The files `doc` links by project path that `assets` holds, at their
+/// project-relative paths. A save never writes, moves or removes them, even
+/// under `assets/`; a copy of the design made outside the project needs
+/// them beside it for the links to resolve (ADR 0033).
+pub fn linked_asset_files<'a>(
+    doc: &Doc,
+    assets: &'a BTreeMap<AssetId, Vec<u8>>,
+) -> BTreeMap<PathBuf, &'a [u8]> {
+    doc.asset_library
+        .iter()
+        .filter_map(|(id, asset)| {
+            let path = super::media::linked_path(asset.path.as_deref()?)?;
+            Some((path, assets.get(id)?.as_slice()))
+        })
+        .collect()
+}
+
 /// `assets/<family>/<asset-id>.<ext>` — family and extension sniffed from the
 /// bytes (see [`super::media`]); the id in the filename is the truth.
-pub(crate) fn project_asset_files<'a>(
-    assets: &'a BTreeMap<AssetId, Vec<u8>>,
+pub(crate) fn project_asset_files<'a, B: AsRef<[u8]>>(
+    assets: &'a BTreeMap<AssetId, B>,
     media_registry: Option<&MediaRegistry>,
 ) -> Result<BTreeMap<PathBuf, &'a [u8]>> {
     let mut files = BTreeMap::new();
     for (id, bytes) in assets {
+        let bytes = bytes.as_ref();
         let (family, ext) = media_registry
             .and_then(|registry| {
                 registry
@@ -1440,7 +1522,7 @@ pub(crate) fn project_asset_files<'a>(
             PathBuf::from(ASSETS_DIR)
                 .join(family)
                 .join(format!("{id}.{ext}")),
-            bytes.as_slice(),
+            bytes,
         );
     }
     Ok(files)
@@ -1850,6 +1932,66 @@ fn stale_managed_files(dir: &Path, keep: &BTreeSet<&Path>) -> Result<Vec<Planned
     }
     removals.sort_by(|left, right| left.relative.cmp(&right.relative));
     Ok(removals)
+}
+
+/// Take out of `removals` the managed asset files that the index on disk
+/// lists with other bytes. The load could not verify them, so the document
+/// does not hold them, yet they are not stale: a save leaves them as they
+/// are (spec 0015 R6). Returns the projected index with their records kept,
+/// so the next load still finds them damaged instead of taking them for new
+/// files, when it has to change.
+fn keep_unverified_assets(
+    dir: &Path,
+    removals: &mut Vec<PlannedRemoval>,
+    projected_index: Option<&Arc<Vec<u8>>>,
+) -> Result<Option<Arc<Vec<u8>>>> {
+    let asset_id = |relative: &Path| -> Option<AssetId> {
+        if relative.components().next()?.as_os_str() != ASSETS_DIR {
+            return None;
+        }
+        relative.file_stem()?.to_str()?.parse().ok()
+    };
+    if !removals
+        .iter()
+        .any(|removal| asset_id(&removal.relative).is_some())
+    {
+        return Ok(None);
+    }
+    let index = match fs::read(dir.join(ASSETS_DIR).join(ASSET_INDEX_FILE)) {
+        Ok(bytes) => super::media::read_asset_index(&bytes),
+        // Without an index every asset file was loaded as it is.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let index = match index {
+        Ok(index) => index,
+        Err(error) => {
+            // Which files verify cannot be told, so none is removed.
+            tracing::warn!(
+                target: "fanta::format",
+                "keeping every stale asset file: assets/index.json does not read ({error})"
+            );
+            removals.retain(|removal| asset_id(&removal.relative).is_none());
+            return Ok(None);
+        }
+    };
+    let mut kept = BTreeSet::new();
+    removals.retain(|removal| {
+        let unverified = match (asset_id(&removal.relative), &removal.old) {
+            (Some(id), FileState::Regular(sha256)) if index.lists_other_digest(id, sha256) => {
+                kept.insert(id);
+                true
+            }
+            _ => false,
+        };
+        !unverified
+    });
+    match projected_index {
+        Some(projected) if !kept.is_empty() => Ok(Some(Arc::new(
+            super::media::index_bytes_keeping(projected, &index, &kept)?,
+        ))),
+        _ => Ok(None),
+    }
 }
 
 fn validate_unchanged(dir: &Path, relative: &Path, expected: &FileState) -> Result<()> {
@@ -3568,6 +3710,51 @@ mod tests {
         assert!(after.contains_key(Path::new("components/primarybutton/master.fnx")));
         assert!(!after.contains_key(Path::new("components/button/master.fnx")));
         assert_eq!(cache.cached_designs(), 3, "the stale slug entry is dropped");
+    }
+
+    #[test]
+    fn moving_a_linked_file_reprojects_the_design_that_shows_it() {
+        // The source spells a linked image by the path the asset library
+        // holds, not by anything in the node, so the cache must see it.
+        use fanta_doc::{BitmapNode, CanvasNode, ImageFitMode, NodeData, ProjectAsset};
+        let (mut doc, page, _, _) = cache_fixture();
+        let asset = AssetId::from_u128(7);
+        let mut image = CanvasNode::new(NodeData::Bitmap(BitmapNode {
+            asset,
+            natural_size: [2, 2],
+            local_size: [2.0, 2.0],
+            crop: None,
+            fit: ImageFitMode::Fill,
+            tint: None,
+        }));
+        image.parent = Some(page);
+        doc.scene.insert(image).unwrap();
+        doc.asset_library.insert(
+            asset,
+            ProjectAsset {
+                name: "photo.png".into(),
+                kind: fanta_doc::ProjectAssetKind::Image,
+                path: Some("images/photo.png".into()),
+            },
+        );
+        let source = |files: &ProjectedFiles| {
+            String::from_utf8_lossy(&files[Path::new("pages/home/page.fnx")]).into_owned()
+        };
+        let mut cache = ProjectWriteCache::default();
+        let before = project_files_cached(&doc, &mut cache).unwrap();
+        assert!(
+            source(&before).contains("\"images/photo.png\""),
+            "{}",
+            source(&before)
+        );
+        doc.asset_library.get_mut(&asset).unwrap().path = Some("images/moved.png".into());
+        let after = project_files_cached(&doc, &mut cache).unwrap();
+        assert_eq!(after, project_files(&doc).unwrap());
+        assert!(
+            source(&after).contains("\"images/moved.png\""),
+            "{}",
+            source(&after)
+        );
     }
 
     #[test]

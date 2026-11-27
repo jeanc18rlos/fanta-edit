@@ -33,6 +33,14 @@ pub fn export_web(project: &Path, output: Option<&Path>) -> Result<WebReport> {
         Some(&render),
         opened.warnings(),
     )?;
+    // The pages draw a linked file at its project path (ADR 0033).
+    for (relative, bytes) in fanta_format::linked_asset_files(doc, opened.document().raw_assets()) {
+        let path = output.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    }
     Ok(report)
 }
 
@@ -286,6 +294,48 @@ mod tests {
             "missing dark value in:\n{css}"
         );
         assert!(css.contains(":root {"), "missing :root in:\n{css}");
+    }
+
+    /// Spec 0015 R9, the linked-media half: a file the design links by its
+    /// project path is copied into the export at that path, where its page
+    /// draws it.
+    #[test]
+    fn copies_the_files_the_design_links_by_path() {
+        let (project, _) = write_fixture_project();
+        let (mut doc, assets) = fanta_format::read_project_tree(project.path()).expect("read");
+        let photo = b"\x89PNG\r\n\x1a\nlinked photo".to_vec();
+        let asset = fanta_format::asset_id_for_bytes(&photo);
+        let mut image = CanvasNode::new(NodeData::Bitmap(fanta_doc::BitmapNode {
+            asset,
+            natural_size: [64, 48],
+            local_size: [64.0, 48.0],
+            crop: None,
+            fit: fanta_doc::ImageFitMode::Fill,
+            tint: None,
+        }));
+        image.parent = doc.pages().first().copied();
+        doc.apply(Operation::create_node(image)).expect("image");
+        doc.asset_library.insert(
+            asset,
+            fanta_doc::ProjectAsset {
+                name: "photo.png".into(),
+                kind: fanta_doc::ProjectAssetKind::Image,
+                path: Some("images/photo.png".into()),
+            },
+        );
+        fs::create_dir_all(project.path().join("images")).expect("images folder");
+        fs::write(project.path().join("images/photo.png"), &photo).expect("photo");
+        fanta_format::write_project_tree(project.path(), &doc, &assets).expect("save");
+
+        let scratch = tempfile::tempdir().expect("output");
+        let output = scratch.path().join("site");
+        export_web(project.path(), Some(&output)).expect("export");
+        assert_eq!(
+            fs::read(output.join("images/photo.png")).expect("copied photo"),
+            photo
+        );
+        let home = fs::read_to_string(output.join("pages/home/page.svg")).expect("home svg");
+        assert!(home.contains("href=\"images/photo.png\""), "{home}");
     }
 
     #[test]

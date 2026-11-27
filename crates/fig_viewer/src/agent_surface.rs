@@ -1020,6 +1020,7 @@ fn import_prepared_image(
                 name
             },
             kind: ProjectAssetKind::Image,
+            path: None,
         });
     let bytes = document
         .raw_assets

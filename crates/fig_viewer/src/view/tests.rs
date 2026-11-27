@@ -1712,6 +1712,7 @@ async fn assert_property_draft_persistence(
         fanta_doc::ProjectAsset {
             name: "Unchanged asset".into(),
             kind: fanta_doc::ProjectAssetKind::Image,
+            path: None,
         },
     );
     let raw_assets = BTreeMap::from([(asset_id, b"unchanged fixture asset".to_vec())]);
@@ -2459,6 +2460,7 @@ async fn canvas_audio_fixture(
         fanta_doc::ProjectAsset {
             name: "One second tone.mp3".into(),
             kind: ProjectAssetKind::Audio,
+            path: None,
         },
     );
     let mut audio = CanvasNode::new(NodeData::Audio(fanta_doc::AudioNode {
@@ -7816,6 +7818,7 @@ async fn rejected_cross_document_canvas_paste_shows_notice_and_preserves_documen
         fanta_doc::ProjectAsset {
             name: "Kept.svg".into(),
             kind: ProjectAssetKind::Svg,
+            path: None,
         },
     );
     let item = crate::document::ready_item_for_test(

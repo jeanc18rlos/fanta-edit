@@ -159,12 +159,14 @@ impl HeadlessProject {
         let loaded_hashes = hash_project_files(&root)?;
         let (mut doc, raw_assets, session) = WorkspaceSession::open_project_document(&root)
             .with_context(|| format!("reading Fanta project at {}", root.display()))?;
+        let image_findings = assets::refresh_linked_image_sizes(&mut doc, &raw_assets);
         // Overrides that merely restate the master pin an instance and keep
         // master edits from reaching it; the editor drops them on load too.
         fanta_doc::strip_redundant_instance_overrides(&mut doc.scene, &doc.components);
         let visible_page_roots = pages::visible_page_roots(&doc);
         let default_page_root = pages::default_page_root(&doc, &visible_page_roots);
         let mut warnings = session.open_warnings.clone();
+        warnings.extend(image_findings);
         let pending_layout_output_nodes = layout::solve_pending(&mut doc).unwrap_or_else(|error| {
             warnings.push(fanta_format::SourceDiagnostic::warning(
                 fanta_format::LOAD_OMITTED_GEOMETRY,
@@ -1027,6 +1029,94 @@ mod tests {
             playhead_ms: None,
         });
         assert!(wrong_page.is_err());
+    }
+
+    /// Spec 0015 A1 (R1, R2, R4) in the engine: an image `page.fnx` links by
+    /// its project path renders, takes the pixel size of its file, and keeps
+    /// its path through a save, which copies nothing into `assets/`.
+    #[test]
+    fn an_image_linked_by_path_renders_at_its_file_size_and_keeps_its_path() {
+        fn photo(project: &HeadlessProject) -> (NodeId, fanta_doc::BitmapNode) {
+            let doc = project.doc();
+            doc.scene
+                .roots()
+                .iter()
+                .flat_map(|root| doc.scene.descendants_of(*root))
+                .find_map(|id| match &doc.scene.get(id)?.data {
+                    NodeData::Bitmap(bitmap) => Some((id, bitmap.clone())),
+                    _ => None,
+                })
+                .expect("the linked image")
+        }
+        let fixture = write_project();
+        let (doc, assets) =
+            fanta_format::read_project_tree(fixture.directory.path()).expect("read the fixture");
+        let directory = tempfile::tempdir().expect("project directory");
+        let root = directory.path();
+        fanta_format::write_legacy_project_tree(root, &doc, &assets).expect("write FNX source");
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 3, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode the photo");
+        std::fs::create_dir_all(root.join("images")).expect("images folder");
+        std::fs::write(root.join("images/photo.png"), &png).expect("write the photo");
+        let page = root.join("pages/home/page.fnx");
+        let source = std::fs::read_to_string(&page).expect("page source");
+        let linked = source.replacen(
+            "\n    </Frame>\n",
+            "\n      <Image asset=\"images/photo.png\" x={0} y={0} width={64} height={48} />\n    </Frame>\n",
+            1,
+        );
+        assert_ne!(linked, source);
+        std::fs::write(&page, linked).expect("link the photo");
+
+        let mut project = HeadlessProject::open(root).expect("open");
+        assert!(project.warnings().is_empty(), "{:#?}", project.warnings());
+        let (image, bitmap) = photo(&project);
+        assert_eq!(
+            bitmap.natural_size,
+            [4, 3],
+            "the file's size, not the node's"
+        );
+        let rendered = project
+            .render(&RenderTarget {
+                id: "photo".into(),
+                page: PageRef::Id {
+                    id: fixture.home.to_string(),
+                },
+                node: Some(image.to_string()),
+                max_dimension: 64,
+                motion_clip: None,
+                playhead_ms: None,
+            })
+            .expect("render the photo");
+        let pixels = image::load_from_memory(&rendered.png)
+            .expect("decode the render")
+            .to_rgba8();
+        let center = pixels.get_pixel(pixels.width() / 2, pixels.height() / 2);
+        assert!(
+            center[0] > 200 && center[1] < 60 && center[2] < 60,
+            "{center:?}"
+        );
+
+        project.save().expect("save");
+        assert_eq!(
+            std::fs::read(root.join("images/photo.png")).expect("photo"),
+            png
+        );
+        let stored: Vec<_> = std::fs::read_dir(root.join("assets"))
+            .expect("assets folder")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(
+            stored,
+            ["index.json"],
+            "a linked file is never copied into assets/"
+        );
+        let reopened = HeadlessProject::open(root).expect("reopen");
+        assert!(reopened.warnings().is_empty(), "{:#?}", reopened.warnings());
+        let (_, again) = photo(&reopened);
+        assert_eq!((again.asset, again.natural_size), (bitmap.asset, [4, 3]));
     }
 
     #[test]

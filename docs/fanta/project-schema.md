@@ -93,6 +93,8 @@ added, and an existing code never changes meaning.
 
 | Code | Meaning |
 | --- | --- |
+| `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded, or an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are |
+| `asset.unindexed` | A file in `assets/` named by an asset id that `assets/index.json` does not list (warning). It is loaded, and the next save lists it |
 | `edit.not_kept` | A hand edit to a node's SVG or CSS could not be applied, or sits where the loader does not read (an inline `style`); the next save regenerates it |
 | `edit.selector_outside_dialect` | A CSS rule's selector is not a single node id; the rule is regenerated on save |
 | `id.duplicate` | The same `id` is on two elements of one design SVG or FNX source |
@@ -111,7 +113,8 @@ added, and an existing code never changes meaning.
 | `record.no_element` | A node the writer draws has no element in its design's SVG; removing an element does not delete the node |
 | `record.unreadable` | A `nodes.json` record does not decode as a node |
 | `ref.ambiguous_token` | Two variables produce the same CSS token; `var()` edits resolve to the first |
-| `ref.missing_asset` | The asset index lists a file that is gone, or a node paints an image the project does not hold |
+| `ref.asset_outside_project` | An `asset` names something that is not a file inside the project: an absolute path, a `..` segment, a URL, or a symlink that leads out of it. It is never read; the node shows a placeholder, and a save keeps the value as written |
+| `ref.missing_asset` | The asset index lists a file that is gone, a file an `asset` links by path is not in the project, or a node paints an image the project does not hold |
 | `ref.missing_component` | An instance of a component the project does not define |
 | `ref.missing_token` | A `var()` names a token no variable produces; the fallback is kept unbound |
 | `source.unknown_attribute` | An attribute on a legacy FNX node is not in the vocabulary; it is preserved and ignored by the renderer |
@@ -131,11 +134,22 @@ index stores the full 256-bit digest and byte length, keyed by ID:
 ```
 
 Identical bytes deduplicate. Fanta verifies the full digest on read, including
-when a damaged file has the original length. Older projects without an index
-remain readable; their existing IDs are preserved and indexed on the next
-save. Media type detection uses a bounded signature probe to choose a readable
-family and extension. A latent tensor can use the same store with a versioned
-format handler; its source reference remains a small asset ID.
+when a damaged file has the original length: a damaged file is not loaded
+(`asset.damaged`), and a file named by an ID the index does not list loads
+and is listed by the next save (`asset.unindexed`). Older projects without an
+index remain readable; their existing IDs are preserved and indexed on the
+next save. Media type detection uses a bounded signature probe to choose a
+readable family and extension. A latent tensor can use the same store with a
+versioned format handler; its source reference remains a small asset ID.
+
+An `asset` in FNX source can also name a file by its path relative to the
+project root, as in `<Image asset="images/photo.png" … />` or an image
+fill (ADR 0033). The loader reads the file, gives it the ID its bytes mint
+and records the path in `doc/asset_library.json` (`"path"`). A save writes
+the path back and leaves the file where it is: it is never copied into
+`assets/` or listed in the index. A path that leaves the project is refused
+and never read, and a linked file that is gone keeps a placeholder until it
+is back.
 
 ## Editing and recovery
 

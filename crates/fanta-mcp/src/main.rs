@@ -542,6 +542,7 @@ impl Server {
                     name
                 },
                 kind: fanta_doc::ProjectAssetKind::Image,
+                path: None,
             });
         let format = fanta_format::MediaRegistry::with_builtins()
             .sniff(

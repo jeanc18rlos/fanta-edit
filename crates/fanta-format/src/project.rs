@@ -92,7 +92,7 @@ pub use read::{
 #[cfg(feature = "native")]
 pub use check::{check_project, findings_json};
 pub use diagnostic::{
-    DESIGN_UNAVAILABLE, DIAGNOSTIC_CODES, LOAD_OMITTED_GEOMETRY, SourceDiagnostic, SourceSeverity};
+    ASSET_DAMAGED, DESIGN_UNAVAILABLE, DIAGNOSTIC_CODES, LOAD_OMITTED_GEOMETRY, SourceDiagnostic, SourceSeverity};
 #[cfg(feature = "native")]
 pub use session::{
     ApplyReport, ArtifactDirty, ArtifactId, ArtifactMeta, ArtifactOpImpact, ArtifactRenderRevision,
@@ -119,7 +119,7 @@ pub use source_edit::{
     apply_project_source_edit_with_diagnostics, validate_project_json_edit,
     validate_project_source_edit, validate_project_source_edit_with_diagnostics,
 };
-pub use write::{ProjectWriteCache, WriteReport, is_project_managed_path};
+pub use write::{ProjectWriteCache, WriteReport, is_project_managed_path, linked_asset_files};
 #[cfg(feature = "native")]
 pub use write::{
     ProjectUpgrade, projected_design_dirs, stage_new_project_tree, upgrade_project,
@@ -774,6 +774,7 @@ mod tests {
             fanta_doc::ProjectAsset {
                 name: "Compass mark".into(),
                 kind: fanta_doc::ProjectAssetKind::Svg,
+                path: None,
             },
         );
         let assets = BTreeMap::from([(asset, bytes.clone())]);

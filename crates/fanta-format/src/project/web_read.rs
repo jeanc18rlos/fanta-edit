@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use fanta_doc::{
-    BlendMode, BlurKind, BoundProp, CanvasNode, Color, Fill, NodeData, NodeId, PathData,
+    AssetId, BlendMode, BlurKind, BoundProp, CanvasNode, Color, Fill, NodeData, NodeId, PathData,
     ShadowKind, TextAlign, Transform2D, UnitInterval, VariableId,
 };
 use serde_json::{Map, Value};
@@ -37,6 +37,7 @@ pub(crate) fn apply_web_overlay(
     dir: &Path,
     nodes: &mut Map<String, Value>,
     variables: &Value,
+    linked: &BTreeMap<AssetId, String>,
     pending_layout: &mut BTreeSet<NodeId>,
     warnings: &mut Vec<SourceDiagnostic>,
     unavailable: &BTreeSet<PathBuf>,
@@ -129,6 +130,7 @@ pub(crate) fn apply_web_overlay(
             changed: false,
             layout_changed: false,
             tokens: &tokens,
+            linked,
             warnings,
         };
         if let Some(element) = elements.get(raw) {
@@ -604,6 +606,8 @@ struct Edit<'a> {
     changed: bool,
     layout_changed: bool,
     tokens: &'a TokenTable,
+    /// The path of each asset the designs link by path (ADR 0033).
+    linked: &'a BTreeMap<AssetId, String>,
     warnings: &'a mut Vec<SourceDiagnostic>,
 }
 
@@ -718,8 +722,17 @@ impl Edit<'_> {
                     }
                 }
                 if let Some(href) = &element.href {
-                    let expected = format!("{}", bitmap.asset);
-                    if !href.contains(&expected) {
+                    // The writer draws a linked file at its path, and any
+                    // other image by its id.
+                    let drawn = match self
+                        .linked
+                        .get(&bitmap.asset)
+                        .and_then(|path| super::media::linked_path(path))
+                    {
+                        Some(path) => *href == super::web::linked_href(&path),
+                        None => href.contains(&format!("{}", bitmap.asset)),
+                    };
+                    if !drawn {
                         self.keep(
                             "an edited image href does not rebind the asset yet; the save regenerates it",
                         );

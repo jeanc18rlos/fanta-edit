@@ -524,8 +524,12 @@ mod tests {
         super::super::read::read_project_tree(directory.path()).expect("repaired registry loads");
     }
 
+    /// An index key that is not an asset id is refused. In source, an `asset`
+    /// that is not an id names a file by its project path (spec 0015 R1), so
+    /// the same text there is a link to a file the project lacks: the edit
+    /// is written as typed and the image shows a placeholder.
     #[test]
-    fn invalid_asset_ids_in_valid_json_are_rejected_before_source_is_written() {
+    fn invalid_asset_ids_in_the_index_are_rejected_and_in_source_are_paths() {
         let (directory, source_path) = project();
         let original = fs::read_to_string(&source_path).expect("source");
         let invalid_asset = "OKUCWRFB73B2XMEHY2MVAS5W34";
@@ -554,10 +558,18 @@ mod tests {
             ),
         );
         assert_ne!(source, original);
-        let error = apply_project_source_edit(directory.path(), &source_path, &source)
-            .expect_err("invalid image reference");
-        assert!(error.to_string().contains("scene.nodes"));
-        assert_eq!(fs::read_to_string(&source_path).expect("source"), original);
+        let edit = apply_project_source_edit(directory.path(), &source_path, &source)
+            .expect("a path to a missing file");
+        assert_eq!(fs::read_to_string(&source_path).expect("source"), source);
+        let linked: Vec<_> = edit
+            .document
+            .asset_library
+            .iter()
+            .filter(|(_, asset)| asset.path.as_deref() == Some(invalid_asset))
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(linked.len(), 1, "{:?}", edit.document.asset_library);
+        assert!(!edit.assets.contains_key(&linked[0]), "nothing was read");
     }
 
     #[test]

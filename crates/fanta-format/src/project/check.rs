@@ -515,6 +515,8 @@ fn left_out_components(unavailable: &BTreeSet<PathBuf>) -> BTreeSet<String> {
 }
 
 /// Instances of components and paints of assets the project does not hold.
+/// A file linked by path that the load could not read is the load's finding,
+/// which names the path.
 fn check_references(
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
@@ -522,7 +524,12 @@ fn check_references(
     left_out: &BTreeSet<String>,
     findings: &mut Vec<SourceDiagnostic>,
 ) -> Result<()> {
-    let held: Vec<String> = assets.keys().map(json_key).collect::<Result<_>>()?;
+    let mut held: Vec<String> = assets.keys().map(json_key).collect::<Result<_>>()?;
+    for (id, asset) in &doc.asset_library {
+        if asset.path.is_some() {
+            held.push(json_key(id)?);
+        }
+    }
     let mut pending: Vec<NodeId> = doc.scene.roots().to_vec();
     while let Some(id) = pending.pop() {
         pending.extend_from_slice(doc.scene.children_of(Some(id)));
@@ -606,7 +613,7 @@ fn check_projection(
     sources: &BTreeMap<String, String>,
     findings: &mut Vec<SourceDiagnostic>,
 ) -> Result<()> {
-    let projection = web_project_files(doc, &asset_hrefs(assets), None, &[])?;
+    let projection = web_project_files(doc, &asset_hrefs(doc, assets), None, &[])?;
     for (path, bytes) in &projection.files {
         let name = path.to_string_lossy().replace('\\', "/");
         let design = name.starts_with(PAGES_DIR) || name.starts_with(COMPONENTS_DIR);

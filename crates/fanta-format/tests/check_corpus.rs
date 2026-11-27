@@ -997,3 +997,352 @@ fn the_snapshot_store_is_skipped_by_the_check_the_loader_and_the_fnx_save() {
     fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
     assert_eq!(History::new(&root).list().unwrap(), [taken]);
 }
+
+/// Add `element` as the last child of the home page in `page.fnx`.
+fn add_to_home(root: &Path, element: &str) {
+    edit(root, "pages/home/page.fnx", |fnx| {
+        fnx.replacen(
+            "\n    </Frame>\n",
+            &format!("\n      {element}\n    </Frame>\n"),
+            1,
+        )
+    });
+}
+
+fn bitmaps(doc: &Doc) -> Vec<(NodeId, fanta_doc::BitmapNode)> {
+    doc.scene
+        .roots()
+        .iter()
+        .flat_map(|root| doc.scene.descendants_of(*root))
+        .filter_map(|id| match &doc.scene.get(id)?.data {
+            NodeData::Bitmap(bitmap) => Some((id, bitmap.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Spec 0015 A1 (R1, R2, R4): an image typed into `page.fnx` with the path
+/// of a file in the project loads with that file's bytes and the node's size
+/// as its pixel size, gives the check nothing to report, and keeps its path
+/// through a save, which leaves the file as it is and copies nothing into
+/// `assets/`. The web writer, which every save uses until spec 0015 T6,
+/// keeps the path too.
+#[test]
+fn an_image_linked_by_its_path_loads_and_keeps_its_path_through_a_save() {
+    let photo = b"\x89PNG\r\n\x1a\nlinked photo".to_vec();
+    let asset = fanta_format::asset_id_for_bytes(&photo);
+    for web in [false, true] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+        let (pristine, _) = fanta_format::read_project_tree(&root).unwrap();
+        fs::create_dir_all(root.join("images")).unwrap();
+        fs::write(root.join("images/photo.png"), &photo).unwrap();
+        add_to_home(
+            &root,
+            r#"<Image asset="images/photo.png" x={0} y={0} width={64} height={48} />"#,
+        );
+        let stored = files_in(&root.join("assets"));
+
+        let (doc, assets, session) =
+            fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+        assert_eq!(session.open_warnings, Vec::new());
+        assert_eq!(fanta_format::check_project(&root).unwrap(), Vec::new());
+        assert_eq!(doc.scene.len(), pristine.scene.len() + 1);
+        let [(_, image)] = &bitmaps(&doc)[..] else {
+            panic!("one image");
+        };
+        assert_eq!(image.asset, asset);
+        assert_eq!(image.natural_size, [64, 48]);
+        assert_eq!(assets.get(&asset), Some(&photo));
+        assert_eq!(
+            doc.asset_library[&asset].path.as_deref(),
+            Some("images/photo.png")
+        );
+
+        if web {
+            fanta_format::write_web_project_tree(
+                &root,
+                &doc,
+                &assets,
+                None,
+                &session.open_warnings,
+            )
+            .unwrap();
+            let records = fs::read_to_string(root.join("pages/home/nodes.json")).unwrap();
+            assert!(
+                records.contains(r#""asset": "images/photo.png""#),
+                "{records}"
+            );
+            let svg = fs::read_to_string(root.join("pages/home/page.svg")).unwrap();
+            assert!(svg.contains(r#"href="images/photo.png""#), "{svg}");
+        } else {
+            fanta_format::write_legacy_project_tree_with_warnings(
+                &root,
+                &doc,
+                &assets,
+                &session.open_warnings,
+            )
+            .unwrap();
+            let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
+            assert!(source.contains(r#"asset="images/photo.png""#), "{source}");
+        }
+        assert_eq!(fs::read(root.join("images/photo.png")).unwrap(), photo);
+        assert_eq!(files_in(&root.join("assets")), stored, "web: {web}");
+
+        let (reopened, assets, session) =
+            fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+        assert_eq!(session.open_warnings, Vec::new(), "web: {web}");
+        assert_eq!(
+            fanta_format::check_project(&root).unwrap(),
+            Vec::new(),
+            "web: {web}"
+        );
+        let [(_, image)] = &bitmaps(&reopened)[..] else {
+            panic!("one image");
+        };
+        assert_eq!(image.asset, asset);
+        assert_eq!(assets.get(&asset), Some(&photo));
+    }
+}
+
+/// Spec 0015 R2: a linked file stays where it is even inside `assets/`, where
+/// a file named by an asset id that the save does not write is pruned. The
+/// store's index does not speak for it, before the save or after.
+#[test]
+fn a_file_linked_inside_the_asset_store_survives_a_save() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    let photo = b"\x89PNG\r\n\x1a\nlinked from the store".to_vec();
+    let file = format!(
+        "assets/images/{}.png",
+        fanta_format::asset_id_for_bytes(&photo)
+    );
+    fs::write(root.join(&file), &photo).unwrap();
+    add_to_home(
+        &root,
+        &format!(r#"<Image asset="{file}" x={{0}} y={{0}} width={{64}} height={{48}} />"#),
+    );
+    let (doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    assert_eq!(session.open_warnings, Vec::new());
+    fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
+    assert_eq!(fs::read(root.join(&file)).unwrap(), photo);
+    let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
+    assert!(source.contains(&format!("asset=\"{file}\"")), "{source}");
+    let (_, _, session) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    assert_eq!(session.open_warnings, Vec::new());
+    fanta_format::read_project_tree(&root).unwrap();
+}
+
+/// Spec 0015 A2 (R3): an `asset` that climbs out of the project, an absolute
+/// path, a URL and a symlink out of the project are each a finding on their
+/// node. None is read, the project opens, and a save keeps what was written.
+#[test]
+fn asset_paths_that_leave_the_project_are_refused_and_never_read() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let root = base.join("project");
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    let secret = b"\x89PNG\r\n\x1a\noutside the project".to_vec();
+    fs::write(base.join("outside.png"), &secret).unwrap();
+    let mut links = vec![
+        ("Up", "../outside.png"),
+        ("Absolute", "/etc/hostname"),
+        ("Url", "https://example.com/photo.png"),
+    ];
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(base.join("elsewhere")).unwrap();
+        fs::write(base.join("elsewhere/photo.png"), &secret).unwrap();
+        std::os::unix::fs::symlink(base.join("elsewhere"), root.join("escape")).unwrap();
+        links.push(("Escape", "escape/photo.png"));
+    }
+    for (name, path) in &links {
+        add_to_home(
+            &root,
+            &format!(
+                r#"<Image asset="{path}" name="{name}" x={{0}} y={{0}} width={{64}} height={{48}} />"#
+            ),
+        );
+    }
+
+    let (doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    assert!(
+        !assets.values().any(|bytes| *bytes == secret),
+        "a refused path is never read"
+    );
+    for (name, path) in &links {
+        let [id] = named(&doc, name)[..] else {
+            panic!("{name}: one image");
+        };
+        let display = id.to_string();
+        let findings: Vec<_> = session
+            .open_warnings
+            .iter()
+            .filter(|finding| finding.node_id.as_deref() == Some(display.as_str()))
+            .collect();
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| finding.code)
+                .collect::<Vec<_>>(),
+            ["ref.asset_outside_project"],
+            "{name}: {findings:#?}"
+        );
+        assert!(findings[0].message.contains(path), "{name}: {findings:#?}");
+    }
+    assert_eq!(
+        session.open_warnings.len(),
+        links.len(),
+        "{:#?}",
+        session.open_warnings
+    );
+    let checked = fanta_format::check_project(&root).unwrap();
+    assert!(
+        checked
+            .iter()
+            .all(|finding| finding.code == "ref.asset_outside_project"),
+        "{checked:#?}"
+    );
+    assert_eq!(checked.len(), links.len());
+
+    let stored = files_in(&root.join("assets"));
+    fanta_format::write_legacy_project_tree_with_warnings(
+        &root,
+        &doc,
+        &assets,
+        &session.open_warnings,
+    )
+    .unwrap();
+    let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
+    for (_, path) in &links {
+        assert!(
+            source.contains(&format!("asset=\"{path}\"")),
+            "{path}: {source}"
+        );
+    }
+    assert_eq!(files_in(&root.join("assets")), stored);
+    assert_eq!(fs::read(base.join("outside.png")).unwrap(), secret);
+}
+
+/// Spec 0015 A3 (R5, R6): a hash-named file the index does not list loads
+/// with a warning, and the next save lists it. A listed file whose bytes
+/// changed, one deleted and one truncated are each a finding that names the
+/// file and the node that paints it; the project opens, and a save, even one
+/// given none of the load's findings, leaves those files as they were.
+#[test]
+fn asset_store_problems_are_findings_and_a_save_leaves_the_files_alone() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    let extra = b"\x89PNG\r\n\x1a\nnot in the index".to_vec();
+    let id = fanta_format::asset_id_for_bytes(&extra);
+    let file = format!("assets/images/{id}.png");
+    fs::write(root.join(&file), &extra).unwrap();
+    let (doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    let unindexed = json!([{"code": "asset.unindexed", "file": file, "severity": "warning"}]);
+    assert_eq!(summary(&session.open_warnings), unindexed);
+    assert_eq!(
+        summary(&fanta_format::check_project(&root).unwrap()),
+        unindexed
+    );
+    assert_eq!(assets.get(&id), Some(&extra));
+    fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
+    let index: Value =
+        serde_json::from_slice(&fs::read(root.join("assets/index.json")).unwrap()).unwrap();
+    assert!(index["assets"].get(id.to_string()).is_some(), "{index}");
+    let (_, _, session) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    assert_eq!(session.open_warnings, Vec::new());
+
+    let changed: fn(&mut Vec<u8>) = |bytes| bytes[12] ^= 1;
+    let truncated: fn(&mut Vec<u8>) = |bytes| bytes.truncate(8);
+    for (case, damage) in [
+        ("changed", Some(changed)),
+        ("deleted", None),
+        ("truncated", Some(truncated)),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+        let images: Vec<PathBuf> = files_in(&root.join("assets/images")).into_keys().collect();
+        let [photo] = &images[..] else {
+            panic!("the pristine project holds one image");
+        };
+        let photo = photo
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let (code, file) = match damage {
+            Some(damage) => {
+                let mut bytes = fs::read(root.join(&photo)).unwrap();
+                damage(&mut bytes);
+                fs::write(root.join(&photo), bytes).unwrap();
+                ("asset.damaged", photo.as_str())
+            }
+            None => {
+                fs::remove_file(root.join(&photo)).unwrap();
+                ("ref.missing_asset", "assets/index.json")
+            }
+        };
+        let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
+        let painter = node_id_in(line_named(&source, "Photo")).to_string();
+        let left = files_in(&root.join("assets"));
+
+        let (doc, assets, session) = fanta_format::WorkspaceSession::open_project_document(&root)
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        let found: Vec<_> = session
+            .open_warnings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.code,
+                    finding.file.as_deref(),
+                    finding.node_id.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [(code, Some(file), Some(painter.as_str()))],
+            "{case}"
+        );
+        assert!(
+            session.open_warnings[0].message.contains("\"Photo\""),
+            "{case}"
+        );
+        assert!(assets.is_empty(), "{case}: damaged bytes are not loaded");
+
+        fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
+        let saved = files_in(&root.join("assets"));
+        let files = |all: &BTreeMap<PathBuf, Vec<u8>>| {
+            all.iter()
+                .filter(|(path, _)| !path.ends_with("index.json"))
+                .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            files(&saved),
+            files(&left),
+            "{case}: the save left the files as they were"
+        );
+        if damage.is_some() {
+            assert_eq!(saved, left, "{case}: the save kept the index record");
+            let (_, _, session) =
+                fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+            assert_eq!(
+                session
+                    .open_warnings
+                    .iter()
+                    .map(|finding| finding.code)
+                    .collect::<Vec<_>>(),
+                ["asset.damaged"],
+                "{case}: the next load still finds the file damaged"
+            );
+        }
+    }
+}

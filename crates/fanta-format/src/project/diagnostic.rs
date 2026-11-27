@@ -34,6 +34,12 @@ pub(crate) const MANIFEST_FILE_MISSING: &str = "manifest.file_missing";
 pub(crate) const RECORD_NO_ELEMENT: &str = "record.no_element";
 /// A node paints an image asset the project does not hold.
 pub(crate) const REF_MISSING_ASSET: &str = "ref.missing_asset";
+/// An `asset` names a path that may not be read: outside the project, a URL.
+pub(crate) const REF_ASSET_OUTSIDE_PROJECT: &str = "ref.asset_outside_project";
+/// A file in the `assets/` store that its index does not list.
+pub(crate) const ASSET_UNINDEXED: &str = "asset.unindexed";
+/// A file in the `assets/` store whose bytes differ from its index record.
+pub const ASSET_DAMAGED: &str = "asset.damaged";
 /// An instance of a component the project does not define.
 pub(crate) const REF_MISSING_COMPONENT: &str = "ref.missing_component";
 /// A `var()` naming a token no variable produces.
@@ -52,6 +58,8 @@ pub const LOAD_OMITTED_GEOMETRY: &str = "load.omitted_geometry";
 /// Every diagnostic code this crate and the engine hosts emit. Codes are
 /// permanent: add to this list, never repurpose an entry (spec 0009 R4).
 pub const DIAGNOSTIC_CODES: &[&str] = &[
+    ASSET_DAMAGED,
+    ASSET_UNINDEXED,
     DESIGN_UNAVAILABLE,
     EDIT_NOT_KEPT,
     EDIT_SELECTOR_OUTSIDE_DIALECT,
@@ -69,6 +77,7 @@ pub const DIAGNOSTIC_CODES: &[&str] = &[
     RECORD_NO_ELEMENT,
     RECORD_UNREADABLE,
     REF_AMBIGUOUS_TOKEN,
+    REF_ASSET_OUTSIDE_PROJECT,
     REF_MISSING_ASSET,
     REF_MISSING_COMPONENT,
     REF_MISSING_TOKEN,
