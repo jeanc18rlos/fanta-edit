@@ -313,7 +313,51 @@ const CASES: &[Case] = &[
     ("missing-asset", &["ref.missing_asset"], |dir| {
         fs::remove_dir_all(dir.join("assets/images")).unwrap();
     }),
+    ("fnx-pristine", &[], |_| {}),
+    ("fnx-merge-conflict", &["parse.conflict_marker"], |dir| {
+        edit(dir, "pages/home/page.fnx", |fnx| {
+            let ours = line_named(&fnx, "Card").to_owned();
+            let theirs = ours.replace("name=\"Card\"", "name=\"Card (theirs)\"");
+            fnx.replace(
+                &ours,
+                &format!("<<<<<<< HEAD\n{ours}\n=======\n{theirs}\n>>>>>>> feature"),
+            )
+        });
+    }),
+    ("fnx-syntax-error", &["parse.fnx"], |dir| {
+        edit(dir, "pages/home/page.fnx", |fnx| {
+            fnx.replace("name=\"Card\"", "name=Card")
+        });
+    }),
+    ("fnx-added-element", &[], |dir| {
+        edit(dir, "pages/home/page.fnx", |fnx| {
+            let card = line_named(&fnx, "Card");
+            let added = without_id(card).replace("name=\"Card\"", "name=\"Added card\"");
+            fnx.replace(card, &format!("{card}\n{added}"))
+        });
+    }),
+    (
+        "fnx-deleted-component",
+        &["load.failed"],
+        |dir| fs::remove_dir_all(dir.join("components/chip")).unwrap(),
+    ),
+    ("fnx-missing-asset", &["ref.missing_asset"], |dir| {
+        fs::remove_dir_all(dir.join("assets/images")).unwrap();
+    }),
 ];
+
+/// The line of an FNX source holding the element with this name.
+fn line_named<'a>(fnx: &'a str, name: &str) -> &'a str {
+    let needle = format!("name=\"{name}\"");
+    fnx.lines().find(|line| line.contains(&needle)).unwrap()
+}
+
+/// An element line with its `id` attribute taken out, as someone writes a
+/// new element.
+fn without_id(line: &str) -> String {
+    let id = line.split(" id=\"").nth(1).unwrap().split('"').next().unwrap();
+    line.replace(&format!(" id=\"{id}\""), "")
+}
 
 fn edit(dir: &Path, name: &str, change: impl FnOnce(String) -> String) {
     let path = dir.join(name);
@@ -351,9 +395,11 @@ fn copy_tree(from: &Path, to: &Path) {
 #[test]
 #[ignore = "rewrites tests/corpus; run when adding or changing a case"]
 fn regenerate_corpus() {
-    let base = tempfile::tempdir().unwrap();
     let (doc, assets) = base_project();
-    fanta_format::write_web_project_tree(base.path(), &doc, &assets, None, &[]).unwrap();
+    let web = tempfile::tempdir().unwrap();
+    fanta_format::write_web_project_tree(web.path(), &doc, &assets, None, &[]).unwrap();
+    let fnx = tempfile::tempdir().unwrap();
+    fanta_format::write_legacy_project_tree(fnx.path(), &doc, &assets).unwrap();
     let corpus = corpus_dir();
     for (name, codes, change) in CASES {
         let case = corpus.join(name);
@@ -363,11 +409,16 @@ fn regenerate_corpus() {
         fs::create_dir_all(&case).unwrap();
         // Only what a load reads: the viewer, guide and editor support files
         // are the same in every project and would bury the case.
-        for file in ["fanta.json", "design.css", "tokens.css"] {
-            fs::copy(base.path().join(file), case.join(file)).unwrap();
+        let (base, files): (&Path, &[&str]) = if name.starts_with("fnx-") {
+            (fnx.path(), &["fanta.json"])
+        } else {
+            (web.path(), &["fanta.json", "design.css", "tokens.css"])
+        };
+        for file in files {
+            fs::copy(base.join(file), case.join(file)).unwrap();
         }
         for folder in ["doc", "pages", "components", "assets"] {
-            copy_tree(&base.path().join(folder), &case.join(folder));
+            copy_tree(&base.join(folder), &case.join(folder));
         }
         change(&case);
         let findings = fanta_format::check_project(&case).unwrap();
@@ -517,5 +568,278 @@ fn the_snapshot_store_is_skipped_by_the_check_the_loader_and_the_save() {
     let (doc, assets, session) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
     assert_eq!(session.open_warnings, Vec::new());
     fanta_format::write_web_project_tree(&root, &doc, &assets, None, &[]).unwrap();
+    assert_eq!(History::new(&root).list().unwrap(), [taken]);
+}
+
+fn sample_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/samples/auth-wizard")
+}
+
+/// Spec 0015 A11 (R15): the FNX sample, whose instances name variant sets,
+/// has nothing to report.
+#[test]
+fn the_fnx_sample_is_clean() {
+    assert_eq!(fanta_format::check_project(&sample_dir()).unwrap(), Vec::new());
+}
+
+/// Spec 0015 R15: an FNX design that lost its source is reported by the file
+/// it lost.
+#[test]
+fn a_deleted_fnx_source_is_the_file_reported_missing() {
+    let scratch = tempfile::tempdir().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), scratch.path());
+    fs::remove_file(scratch.path().join("components/chip/master.fnx")).unwrap();
+    assert_eq!(
+        summary(&fanta_format::check_project(scratch.path()).unwrap()),
+        json!([{
+            "code": "manifest.file_missing",
+            "file": "components/chip/master.fnx",
+            "severity": "error",
+        }])
+    );
+}
+
+fn node_id_in(line: &str) -> NodeId {
+    let id = line.split(" id=\"").nth(1).unwrap().split('"').next().unwrap();
+    serde_json::from_value(Value::String(id.to_owned())).unwrap()
+}
+
+fn named(doc: &Doc, name: &str) -> Vec<NodeId> {
+    doc.scene
+        .roots()
+        .iter()
+        .flat_map(|root| doc.scene.descendants_of(*root))
+        .filter(|id| doc.scene.get(*id).is_some_and(|node| node.name == name))
+        .collect()
+}
+
+/// Spec 0015 A8 (R12): an element added without an id, one removed and two
+/// swapped in `page.fnx` survive the load and the next save, in the current
+/// layout and in the older one, whose ids are inline and which has no id
+/// sidecar.
+#[test]
+fn elements_added_removed_and_reordered_in_fnx_survive_a_load_and_a_save() {
+    let current = tempfile::tempdir().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), current.path());
+    let older = tempfile::tempdir().unwrap();
+    copy_tree(&sample_dir(), older.path());
+    assert!(!older.path().join("pages/auth/page.ids.json").exists());
+    // (project, page source, element copied, element removed, siblings swapped)
+    for (root, page, copied, removed, [first, second]) in [
+        (current.path(), "pages/home/page.fnx", "Card", "Photo", ["Label", "Chip instance"]),
+        (older.path(), "pages/auth/page.fnx", "Glow 0", "Slot 0", ["Glow 1", "Glow 2"]),
+    ] {
+        let source = fs::read_to_string(root.join(page)).unwrap();
+        let (copied_line, removed_line) = (line_named(&source, copied), line_named(&source, removed));
+        let (first_line, second_line) = (line_named(&source, first), line_named(&source, second));
+        let added = without_id(copied_line)
+            .replace(&format!("name=\"{copied}\""), "name=\"Added by hand\"");
+        let mut edited = Vec::new();
+        for line in source.lines() {
+            if line == removed_line {
+                continue;
+            }
+            edited.push(match line {
+                _ if line == first_line => second_line,
+                _ if line == second_line => first_line,
+                _ => line,
+            });
+            if line == copied_line {
+                edited.push(&added);
+            }
+        }
+        fs::write(root.join(page), edited.join("\n") + "\n").unwrap();
+        let (copied_id, removed_id) = (node_id_in(copied_line), node_id_in(removed_line));
+        let (first_id, second_id) = (node_id_in(first_line), node_id_in(second_line));
+
+        let check = |doc: &Doc| -> NodeId {
+            let [added] = named(doc, "Added by hand")[..] else {
+                panic!("{page}: one added element");
+            };
+            assert!(!source.contains(&added.0.to_string()), "{page}: the id is new");
+            let parent = doc.scene.get(copied_id).unwrap().parent;
+            assert_eq!(doc.scene.get(added).unwrap().parent, parent, "{page}");
+            assert!(doc.scene.get(removed_id).is_none(), "{page}: {removed} stays removed");
+            let siblings = doc.scene.children_of(doc.scene.get(first_id).unwrap().parent);
+            let position = |id| siblings.iter().position(|sibling| *sibling == id).unwrap();
+            assert!(position(second_id) < position(first_id), "{page}: the swap stays");
+            added
+        };
+        let (doc, assets) = fanta_format::read_project_tree(root)
+            .unwrap_or_else(|error| panic!("{page}: {error}"));
+        let minted = check(&doc);
+        let (opened, _, _) = fanta_format::WorkspaceSession::open_project_document(root)
+            .unwrap_or_else(|error| panic!("{page}: {error}"));
+        assert_eq!(check(&opened), minted, "{page}: the session load mints the same id");
+
+        fanta_format::write_legacy_project_tree(root, &doc, &assets).unwrap();
+        // The save may move a page to its name's slug, so count sidecars.
+        let sidecars = files_in(&root.join("pages"))
+            .into_keys()
+            .filter(|path| path.ends_with("page.ids.json"))
+            .count();
+        assert_eq!(sidecars, doc.pages().len(), "{page}: each page gets its id sidecar");
+        let (saved, _) = fanta_format::read_project_tree(root).unwrap();
+        assert_eq!(check(&saved), minted, "{page}: the minted id survives the save");
+    }
+}
+
+/// Spec 0015 A9 (R13), the FNX twin of
+/// `a_design_that_does_not_parse_is_left_out_and_survives_a_save`: an FNX
+/// design with a file that does not parse, or a source that does not decode,
+/// is left out of the opened document, a save through the FNX writer leaves
+/// its folder byte-identical, and repairing the file brings the design back.
+#[test]
+fn an_fnx_design_that_does_not_parse_or_decode_is_left_out_and_survives_a_save() {
+    const UNAVAILABLE: &str = fanta_format::DESIGN_UNAVAILABLE;
+    let conflict: fn(&str) -> String =
+        |original| format!("<<<<<<< HEAD\n{original}=======\n>>>>>>> theirs\n");
+    let unquoted: fn(&str) -> String = |original| original.replace("name=\"Card\"", "name=Card");
+    let unknown_tag: fn(&str) -> String = |original| original.replacen("<Text ", "<Txet ", 1);
+    let bad_value: fn(&str) -> String = |original| {
+        let line = line_named(original, "Label");
+        original.replace(line, &line.replace("opacity={1.0}", "opacity={\"high\"}"))
+    };
+    let bad_master_value: fn(&str) -> String = |original| {
+        let line = line_named(original, "Chip background");
+        original.replace(line, &line.replace("opacity={1.0}", "opacity={\"high\"}"))
+    };
+    let parse_error = ["parse.conflict_marker", UNAVAILABLE];
+    // A component whose `def.json` does not parse has no name either, so the
+    // page that names it (`component="Chip"`) does not decode and is left
+    // out too.
+    let nameless = ["parse.conflict_marker", UNAVAILABLE, UNAVAILABLE];
+    for (broken, damage, design, codes, pages_left) in [
+        ("pages/home/page.fnx", conflict, "pages/home", &parse_error[..], 1),
+        ("pages/home/page.fnx", unquoted, "pages/home", &["parse.fnx", UNAVAILABLE][..], 1),
+        ("pages/home/page.fnx", unknown_tag, "pages/home", &[UNAVAILABLE][..], 1),
+        ("pages/home/page.fnx", bad_value, "pages/home", &[UNAVAILABLE][..], 1),
+        ("pages/home/page.json", conflict, "pages/home", &parse_error[..], 1),
+        ("components/chip/master.fnx", conflict, "components/chip", &parse_error[..], 2),
+        ("components/chip/master.fnx", bad_master_value, "components/chip", &[UNAVAILABLE][..], 2),
+        ("components/chip/def.json", conflict, "components/chip", &nameless[..], 1),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+        let original = fs::read_to_string(root.join(broken)).unwrap();
+        let damaged = damage(&original);
+        assert_ne!(damaged, original, "{broken}: the damage changed nothing");
+        fs::write(root.join(broken), damaged).unwrap();
+        let hostile = files_in(&root.join(design));
+
+        let (doc, assets, session) =
+            fanta_format::WorkspaceSession::open_project_document(&root)
+                .unwrap_or_else(|error| panic!("{broken}: {error}"));
+        assert_eq!(doc.pages().len(), pages_left, "{broken}");
+        assert_eq!(
+            doc.components.defs.len(),
+            usize::from(!design.starts_with("components")),
+            "{broken}"
+        );
+        let errors: Vec<_> = session
+            .open_warnings
+            .iter()
+            .filter(|finding| finding.severity == fanta_format::SourceSeverity::Error)
+            .collect();
+        assert_eq!(
+            errors.iter().map(|finding| finding.code).collect::<Vec<_>>(),
+            codes,
+            "{broken}: {errors:#?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|finding| finding.code == UNAVAILABLE && finding.file.as_deref() == Some(design)),
+            "{broken}: {errors:#?}"
+        );
+
+        fanta_format::write_legacy_project_tree_with_warnings(
+            &root,
+            &doc,
+            &assets,
+            &session.open_warnings,
+        )
+        .unwrap_or_else(|error| panic!("{broken}: {error}"));
+        assert_eq!(files_in(&root.join(design)), hostile, "{broken}: the save touched the design");
+
+        fs::write(root.join(broken), original).unwrap();
+        let (repaired, _, session) =
+            fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+        assert_eq!(repaired.pages().len(), 2, "{broken}");
+        assert_eq!(repaired.components.defs.len(), 1, "{broken}");
+        assert!(
+            !session
+                .open_warnings
+                .iter()
+                .any(|finding| finding.severity == fanta_format::SourceSeverity::Error),
+            "{broken}: {:#?}",
+            session.open_warnings
+        );
+    }
+}
+
+/// The FNX twin of `a_save_refuses_to_write_into_an_unavailable_design`.
+#[test]
+fn an_fnx_save_refuses_to_write_into_an_unavailable_design() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    fs::write(root.join("pages/home/page.fnx"), "<<<<<<< HEAD\n").unwrap();
+    let hostile = files_in(&root.join("pages/home"));
+    let (mut doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    let page = doc
+        .scene
+        .insert(node(NodeData::Group(GroupNode::default()), "Home", None, 0.0))
+        .unwrap();
+    doc.add_page(page);
+    let error = fanta_format::write_legacy_project_tree_with_warnings(
+        &root,
+        &doc,
+        &assets,
+        &session.open_warnings,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("could not be loaded"), "{error}");
+    assert_eq!(files_in(&root.join("pages/home")), hostile);
+}
+
+/// The FNX twin of
+/// `a_save_without_the_load_findings_still_keeps_an_unparsable_design`.
+#[test]
+fn an_fnx_save_without_the_load_findings_still_keeps_an_unparsable_design() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    fs::write(root.join("pages/home/page.fnx"), "<<<<<<< HEAD\n").unwrap();
+    let hostile = files_in(&root.join("pages/home"));
+    let (doc, assets, _) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+
+    let reopened = fanta_format::WorkspaceSession::open(&root).unwrap();
+    assert!(
+        reopened
+            .open_warnings
+            .iter()
+            .any(|finding| finding.code == fanta_format::DESIGN_UNAVAILABLE)
+    );
+    fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
+    assert_eq!(files_in(&root.join("pages/home")), hostile);
+}
+
+/// The FNX twin of
+/// `the_snapshot_store_is_skipped_by_the_check_the_loader_and_the_save`.
+#[test]
+fn the_snapshot_store_is_skipped_by_the_check_the_loader_and_the_fnx_save() {
+    use fanta_format::history::{History, SnapshotReason};
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    let taken = History::new(&root).record(SnapshotReason::BeforeSave).unwrap();
+
+    assert_eq!(fanta_format::check_project(&root).unwrap(), Vec::new());
+    let (doc, assets, session) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    assert_eq!(session.open_warnings, Vec::new());
+    fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
     assert_eq!(History::new(&root).list().unwrap(), [taken]);
 }

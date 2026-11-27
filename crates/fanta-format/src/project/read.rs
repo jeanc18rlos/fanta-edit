@@ -97,8 +97,9 @@ pub(crate) struct LoadedProjectEvidence {
     pub(crate) pages: Vec<NodeId>,
     /// Loader diagnostics: web-storage hand edits that could not be kept (R7).
     pub(crate) warnings: Vec<SourceDiagnostic>,
-    /// Design directories left out because a file in them does not parse
-    /// (spec 0009 R11). The session index skips the same ones.
+    /// Design directories left out because a file in them does not parse or
+    /// their source does not decode (spec 0009 R11). The session index skips
+    /// the same ones.
     pub(crate) unavailable: BTreeSet<PathBuf>,
 }
 
@@ -106,30 +107,138 @@ pub(crate) fn read_project_tree_with_source_identities(
     dir: &Path,
 ) -> Result<(Doc, BTreeMap<AssetId, Vec<u8>>, LoadedProjectEvidence)> {
     super::layout::with_project_read_lock(dir, || {
-        let mut evidence = LoadedProjectEvidence::default();
         #[cfg(feature = "native")]
-        let unavailable = {
-            let (unavailable, findings) = super::check::unparsable_designs(dir)?;
-            evidence.warnings = findings;
-            unavailable
-        };
+        let (unavailable, parse_findings) = super::check::unparsable_designs(dir)?;
         #[cfg(not(feature = "native"))]
-        let unavailable = BTreeSet::new();
-        let (doc, assets) = read_project_tree_with_source_override_locked(
-            &TreeSource::Dir,
-            dir,
-            None,
-            None,
-            Some(&mut evidence.sources),
-            Some(&mut evidence.files),
-            Some(&mut evidence.warnings),
-            Some(&unavailable),
-        )?;
-        evidence.pages = doc.pages().to_vec();
-        evidence.unavailable = unavailable;
-        Ok((doc, assets, evidence))
+        let (unavailable, parse_findings) = (BTreeSet::new(), Vec::new());
+        let mut collecting = Collecting {
+            unavailable,
+            ..Collecting::default()
+        };
+        // Each pass leaves out at least one more design or returns, so this
+        // ends after at most one pass per design.
+        loop {
+            let mut evidence = LoadedProjectEvidence {
+                warnings: parse_findings.clone(),
+                ..LoadedProjectEvidence::default()
+            };
+            let read = read_project_tree_with_source_override_locked(
+                &TreeSource::Dir,
+                dir,
+                None,
+                None,
+                Some(&mut evidence.sources),
+                Some(&mut evidence.files),
+                Some(&mut evidence.warnings),
+                Some(&mut collecting),
+            );
+            match read {
+                Ok((doc, assets)) => {
+                    evidence.warnings.extend(collecting.findings(dir));
+                    evidence.pages = doc.pages().to_vec();
+                    evidence.unavailable = collecting.unavailable;
+                    return Ok((doc, assets, evidence));
+                }
+                Err(error) => match collecting.undecoded.take() {
+                    Some((design, reason)) if !collecting.unavailable.contains(&design) => {
+                        collecting.leave_out(design, reason);
+                    }
+                    _ => return Err(error),
+                },
+            }
+        }
     })
 }
+
+/// The collecting load's record (spec 0009 R11): which designs to leave out
+/// of the document, and why the load itself left some out.
+#[derive(Default)]
+pub(crate) struct Collecting {
+    /// Design directories to skip: those with a file that does not parse,
+    /// then those whose source this load could not decode.
+    unavailable: BTreeSet<PathBuf>,
+    /// The designs the load left out, with the reason.
+    left_out: Vec<(PathBuf, String)>,
+    /// The design each node was read from, by index into `designs`, so a
+    /// node the document does not decode can be traced to its design.
+    owners: BTreeMap<String, usize>,
+    designs: Vec<PathBuf>,
+    /// The design of the node that failed the document decode.
+    undecoded: Option<(PathBuf, String)>,
+}
+
+impl Collecting {
+    fn leave_out(&mut self, design: PathBuf, reason: String) {
+        self.unavailable.insert(design.clone());
+        self.left_out.push((design, reason));
+    }
+
+    fn own(&mut self, design: &Path, nodes: &Map<String, Value>) {
+        let index = self.designs.len();
+        self.designs.push(design.to_path_buf());
+        for key in nodes.keys() {
+            self.owners.insert(key.clone(), index);
+        }
+    }
+
+    /// The design whose node `error` is about: the document decode reports
+    /// where it stopped as `scene.nodes.<id>…`.
+    fn owner(&self, error: &serde_path_to_error::Error<serde_json::Error>) -> Option<PathBuf> {
+        use serde_path_to_error::Segment;
+        let mut segments = error.path().iter();
+        let (
+            Some(Segment::Map { key: scene }),
+            Some(Segment::Map { key: nodes }),
+            Some(Segment::Map { key }),
+        ) = (segments.next(), segments.next(), segments.next())
+        else {
+            return None;
+        };
+        if scene != "scene" || nodes != "nodes" {
+            return None;
+        }
+        let index = *self.owners.get(key)?;
+        self.designs.get(index).cloned()
+    }
+
+    fn findings(&self, dir: &Path) -> Vec<SourceDiagnostic> {
+        self.left_out
+            .iter()
+            .map(|(design, reason)| {
+                let name = design
+                    .strip_prefix(dir)
+                    .unwrap_or(design)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                SourceDiagnostic::error(
+                    super::diagnostic::DESIGN_UNAVAILABLE,
+                    format!(
+                        "{name} is not loaded because its source does not decode ({reason}); saving leaves its files as they are"
+                    ),
+                )
+                .in_file(name)
+            })
+            .collect()
+    }
+}
+
+/// Add one design's nodes to the scene map. A later source overwrites both a
+/// node and any earlier omission marker for it.
+fn merge_design_nodes(
+    nodes: &mut Map<String, Value>,
+    pending_layout: &mut BTreeSet<NodeId>,
+    (design_nodes, omissions): DecodedDesign,
+) -> Result<()> {
+    for (key, node) in design_nodes {
+        pending_layout.remove(&id_from_key::<NodeId>(&key)?);
+        nodes.insert(key, node);
+    }
+    pending_layout.extend(omissions);
+    Ok(())
+}
+
+/// One design's nodes and the nodes whose geometry its source left out.
+type DecodedDesign = (Map<String, Value>, BTreeSet<NodeId>);
 
 pub(super) struct FnxSourceOverride<'a> {
     pub path: &'a Path,
@@ -265,12 +374,15 @@ fn read_project_tree_with_source_override_locked(
     mut loaded_files: Option<&mut LoadedFileHashes>,
     mut warnings: Option<&mut Vec<SourceDiagnostic>>,
     // `Some` for the collecting load (spec 0009 R11): the design directories
-    // to leave out of the document. A listed asset whose file is gone is then
-    // a finding and not a failed open.
-    collecting: Option<&BTreeSet<PathBuf>>,
+    // to leave out of the document, to which a design whose source does not
+    // decode is added. A listed asset whose file is gone is then a finding
+    // and not a failed open.
+    mut collecting: Option<&mut Collecting>,
 ) -> Result<(Doc, BTreeMap<AssetId, Vec<u8>>)> {
-    let none_unavailable = BTreeSet::new();
-    let unavailable = collecting.unwrap_or(&none_unavailable);
+    if let Some(collecting) = collecting.as_deref_mut() {
+        collecting.owners.clear();
+        collecting.designs.clear();
+    }
     let manifest = match json_override
         .filter(|override_| override_.path == dir.join(super::layout::FANTA_JSON))
     {
@@ -421,12 +533,19 @@ fn read_project_tree_with_source_override_locked(
     // deduped winner set. Names are emitted back only for layout v4+ trees;
     // resolution is accepted on read regardless (like the width/height
     // sugar), so a hand-named reference in an older tree still loads.
+    let none_unavailable = BTreeSet::new();
+    let unavailable = collecting
+        .as_deref()
+        .map_or(&none_unavailable, |collecting| &collecting.unavailable);
     let component_scan = scan_components(source, dir, json_override, unavailable)?;
-    let refs = crate::project::refs_ctx::build_ref_table_json(
+    let mut refs = crate::project::refs_ctx::build_ref_table_json(
         &component_scan.defs,
         &variables,
         manifest.version >= 4,
     );
+    for (key, name) in &component_scan.unavailable_names {
+        refs.insert_component(name, key);
+    }
 
     let mut nodes = Map::new();
     let mut pending_layout = BTreeSet::new();
@@ -443,7 +562,7 @@ fn read_project_tree_with_source_override_locked(
             &mut pending_layout,
             source_identities.as_deref_mut(),
             loaded_files.as_deref_mut(),
-            unavailable,
+            collecting.as_deref_mut(),
         )?,
     );
     read_component_masters(
@@ -456,12 +575,27 @@ fn read_project_tree_with_source_override_locked(
         &mut nodes,
         &mut pending_layout,
         source_identities,
+        collecting.as_deref_mut(),
     )?;
+    let ComponentScan {
+        mut defs,
+        sets,
+        winner_dirs,
+        unavailable_names: _,
+    } = component_scan;
+    if let Some(collecting) = collecting.as_deref() {
+        // A component whose master was left out is left out with it.
+        for (entry, _, key) in &winner_dirs {
+            if collecting.unavailable.contains(entry) {
+                defs.remove(key);
+            }
+        }
+    }
     root.insert(
         "components".to_owned(),
         Value::Object(Map::from_iter([
-            ("defs".to_owned(), Value::Object(component_scan.defs)),
-            ("sets".to_owned(), component_scan.sets),
+            ("defs".to_owned(), Value::Object(defs)),
+            ("sets".to_owned(), sets),
         ])),
     );
     // Web storage: hand edits in the SVG and CSS win over the records (R7).
@@ -477,7 +611,9 @@ fn read_project_tree_with_source_override_locked(
             &variables,
             &mut pending_layout,
             &mut overlay_warnings,
-            unavailable,
+            collecting
+                .as_deref()
+                .map_or(&none_unavailable, |collecting| &collecting.unavailable),
         )?;
         if let Some(warnings) = warnings.as_deref_mut() {
             warnings.extend(overlay_warnings);
@@ -498,15 +634,27 @@ fn read_project_tree_with_source_override_locked(
         dir,
         json_override,
         loaded_files,
-        collecting.and(warnings),
+        if collecting.is_some() { warnings } else { None },
     )?;
     fanta_doc::prepare_doc_json(&mut value)
         .map_err(|error| FormatError::InvalidProjectTree(format!("{}: {error}", dir.display())))?;
     // Consume the assembled values so geometry JSON is released as typed
     // paths are built. The manifest gate and migration above already establish
     // the current schema; path-aware deserialization retains field diagnostics.
-    let mut doc = serde_path_to_error::deserialize::<_, Doc>(value)
-        .map_err(|error| FormatError::InvalidProjectTree(format!("{}: {error}", dir.display())))?;
+    let mut doc = match serde_path_to_error::deserialize::<_, Doc>(value) {
+        Ok(doc) => doc,
+        Err(error) => {
+            if let Some(collecting) = collecting
+                && let Some(design) = collecting.owner(&error)
+            {
+                collecting.undecoded = Some((design, error.to_string()));
+            }
+            return Err(FormatError::InvalidProjectTree(format!(
+                "{}: {error}",
+                dir.display()
+            )));
+        }
+    };
     doc.scene.rebuild_child_index();
     doc.scene.validate().map_err(|error| {
         FormatError::InvalidProjectTree(format!(
@@ -548,7 +696,7 @@ fn read_pages(
     pending_layout: &mut BTreeSet<NodeId>,
     mut source_identities: Option<&mut LoadedSourceIdentities>,
     mut loaded_files: Option<&mut LoadedFileHashes>,
-    unavailable: &BTreeSet<PathBuf>,
+    mut collecting: Option<&mut Collecting>,
 ) -> Result<Value> {
     struct PageDir {
         id: NodeId,
@@ -572,7 +720,11 @@ fn read_pages(
                 read_nodes_into(source, &entry.join(NODES_DIR), json_override, nodes, pending_layout)?;
                 continue;
             }
-            if !source.is_file(&entry.join(PAGE_JSON)) || unavailable.contains(&entry) {
+            if !source.is_file(&entry.join(PAGE_JSON))
+                || collecting
+                    .as_deref()
+                    .is_some_and(|collecting| collecting.unavailable.contains(&entry))
+            {
                 continue;
             }
             let (header, header_hash) = read_project_json_with_hash(
@@ -632,74 +784,113 @@ fn read_pages(
             if !winners.contains(&index) {
                 continue;
             }
-            if let Some(files) = &mut loaded_files {
-                files.insert(candidate.entry.join(PAGE_JSON), candidate.header_hash);
-            }
-            // A page always has at least its root node, so a missing `.fnx`
-            // (with no `nodes/` fallback) in a v2 tree is corruption, not empty.
-            let decoded_root = read_design_nodes(
+            let read = read_page_design(
                 source,
                 &candidate.entry,
-                PAGE_FNX,
-                PAGE_IDS,
+                &candidate.name,
+                candidate.id,
+                &candidate.header,
                 version,
-                true,
                 source_override,
                 json_override,
                 refs,
-                nodes,
-                pending_layout,
                 source_identities.as_deref_mut(),
-            )?;
-            if let Some(decoded_root) = decoded_root
-                && decoded_root != candidate.id
-            {
-                return Err(FormatError::InvalidProjectTree(format!(
-                    "page {}: page.json id {} differs from FNX root {decoded_root}",
-                    candidate.name, candidate.id
-                )));
-            }
-            // A page root is an unsized, unclipped group by invariant — its
-            // background is the canvas color filling the whole viewport, and
-            // sizing it would clip the page and demote that background to a
-            // frame fill. Authored `width`/`height` sugar (or a stray
-            // `clip_size`) on the root element must not break that. A root of
-            // any other TAG is rejected here with a clear error: the page id
-            // is referenced across the project, so decoding a type-flipped
-            // node under it would misbind references (or fail the whole doc
-            // with a cryptic missing-field error).
-            if let Some(Value::Object(root)) = nodes.get_mut(&json_key(&candidate.id)?) {
-                match root.get("type").and_then(Value::as_str) {
-                    Some("group") => {
-                        root.remove("clip_size");
-                        root.remove("local_size");
-                    }
-                    ty => {
-                        let found = ty
-                            .and_then(fanta_fnx::tag_for_type)
-                            .map_or_else(|| format!("type {ty:?}"), |tag| format!("<{tag}>"));
-                        return Err(FormatError::InvalidProjectTree(format!(
-                            "page {}: the root element of page.fnx must be a <Frame>, found {found}",
-                            candidate.name
-                        )));
-                    }
+            );
+            let (order, design) = match (read, collecting.as_deref_mut()) {
+                (Ok(read), _) => read,
+                (Err(error), Some(collecting)) => {
+                    collecting.leave_out(candidate.entry, error.to_string());
+                    continue;
                 }
+                (Err(error), None) => return Err(error),
+            };
+            if let Some(collecting) = collecting.as_deref_mut() {
+                collecting.own(&candidate.entry, &design.0);
             }
-            let name = candidate.name;
-            let order = candidate
-                .header
-                .get("order")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| {
-                    FormatError::InvalidProjectTree(format!("page {name}: page.json missing order"))
-                })?;
-            pages.push((order, name, serde_json::to_value(candidate.id)?));
+            merge_design_nodes(nodes, pending_layout, design)?;
+            if let Some(files) = &mut loaded_files {
+                files.insert(candidate.entry.join(PAGE_JSON), candidate.header_hash);
+            }
+            pages.push((order, candidate.name, serde_json::to_value(candidate.id)?));
         }
     }
     pages.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     Ok(Value::Array(
         pages.into_iter().map(|(_, _, id)| id).collect(),
     ))
+}
+
+/// One page's nodes and its `order`, from its folder.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal plumbing fn; a params struct would only rename the reader context"
+)]
+fn read_page_design(
+    source: &TreeSource<'_>,
+    entry: &Path,
+    name: &str,
+    id: NodeId,
+    header: &Value,
+    version: u32,
+    source_override: Option<&FnxSourceOverride<'_>>,
+    json_override: Option<&JsonSourceOverride<'_>>,
+    refs: &fanta_fnx::RefTable,
+    source_identities: Option<&mut LoadedSourceIdentities>,
+) -> Result<(u64, DecodedDesign)> {
+    let order = header.get("order").and_then(Value::as_u64).ok_or_else(|| {
+        FormatError::InvalidProjectTree(format!("page {name}: page.json missing order"))
+    })?;
+    let mut nodes = Map::new();
+    let mut pending_layout = BTreeSet::new();
+    // A page always has at least its root node, so a missing `.fnx`
+    // (with no `nodes/` fallback) in a v2 tree is corruption, not empty.
+    let decoded_root = read_design_nodes(
+        source,
+        entry,
+        PAGE_FNX,
+        PAGE_IDS,
+        version,
+        true,
+        source_override,
+        json_override,
+        refs,
+        &mut nodes,
+        &mut pending_layout,
+        source_identities,
+    )?;
+    if let Some(decoded_root) = decoded_root
+        && decoded_root != id
+    {
+        return Err(FormatError::InvalidProjectTree(format!(
+            "page {name}: page.json id {id} differs from FNX root {decoded_root}"
+        )));
+    }
+    // A page root is an unsized, unclipped group by invariant — its
+    // background is the canvas color filling the whole viewport, and
+    // sizing it would clip the page and demote that background to a
+    // frame fill. Authored `width`/`height` sugar (or a stray
+    // `clip_size`) on the root element must not break that. A root of
+    // any other TAG is rejected here with a clear error: the page id
+    // is referenced across the project, so decoding a type-flipped
+    // node under it would misbind references (or fail the whole doc
+    // with a cryptic missing-field error).
+    if let Some(Value::Object(root)) = nodes.get_mut(&json_key(&id)?) {
+        match root.get("type").and_then(Value::as_str) {
+            Some("group") => {
+                root.remove("clip_size");
+                root.remove("local_size");
+            }
+            ty => {
+                let found = ty
+                    .and_then(fanta_fnx::tag_for_type)
+                    .map_or_else(|| format!("type {ty:?}"), |tag| format!("<{tag}>"));
+                return Err(FormatError::InvalidProjectTree(format!(
+                    "page {name}: the root element of page.fnx must be a <Frame>, found {found}"
+                )));
+            }
+        }
+    }
+    Ok((order, (nodes, pending_layout)))
 }
 
 /// Resolve duplicate design directories to one winner per design id.
@@ -766,8 +957,12 @@ struct ComponentScan {
     defs: Map<String, Value>,
     sets: Value,
     /// Winning component directories, in def order — the set
-    /// [`read_component_masters`] materializes.
-    winner_dirs: Vec<(PathBuf, Option<NodeId>)>,
+    /// [`read_component_masters`] materializes — with the def's expected
+    /// root and its key in `defs`.
+    winner_dirs: Vec<(PathBuf, Option<NodeId>, String)>,
+    /// The (key, name) of each component left out whose `def.json` reads,
+    /// so a reference to it by name still resolves.
+    unavailable_names: Vec<(String, String)>,
 }
 
 /// Scan `components/`: `sets.json` plus one `def.json` per component
@@ -796,6 +991,7 @@ fn scan_components(
     let mut defs = Map::new();
     let mut sets = json!({});
     let mut winner_dirs = Vec::new();
+    let mut unavailable_names = Vec::new();
     if source.is_dir(&comp_dir) {
         // v5 keeps a variant set's variants inside its folder beside its
         // `set.json`; v4 kept them flat with every set in `sets.json`.
@@ -809,6 +1005,16 @@ fn scan_components(
         let mut candidates: Vec<ComponentDir> = Vec::new();
         for entry in scanned.component_dirs {
             if unavailable.contains(&entry) {
+                // Only this design is left out: a page that names the
+                // component still decodes, with an unresolved instance.
+                if let Ok(def) = read_project_json(source, &entry.join(DEF_JSON), json_override)
+                    && let (Some(key), Some(name)) = (
+                        def.get("id").and_then(Value::as_str),
+                        def.get("name").and_then(Value::as_str),
+                    )
+                {
+                    unavailable_names.push((key.to_owned(), name.to_owned()));
+                }
                 continue;
             }
             let name = dir_name(&entry)?;
@@ -866,20 +1072,23 @@ fn scan_components(
                     })
                 })
                 .transpose()?;
-            defs.insert(json_key(&candidate.id)?, candidate.def);
-            winner_dirs.push((candidate.entry, expected_root));
+            let key = json_key(&candidate.id)?;
+            defs.insert(key.clone(), candidate.def);
+            winner_dirs.push((candidate.entry, expected_root, key));
         }
     }
     Ok(ComponentScan {
         defs,
         sets,
         winner_dirs,
+        unavailable_names,
     })
 }
 
 /// Materialize the master subtrees of a completed [`scan_components`] pass
 /// into the shared scene map. Runs after pages so both decode with the same
-/// fully-populated reference table.
+/// fully-populated reference table. A collecting load leaves out a master
+/// that does not decode instead of failing.
 #[expect(
     clippy::too_many_arguments,
     reason = "combined loading adds optional exact-byte evidence to the existing reader context"
@@ -894,6 +1103,7 @@ fn read_component_masters(
     nodes: &mut Map<String, Value>,
     pending_layout: &mut BTreeSet<NodeId>,
     source_identities: Option<&mut LoadedSourceIdentities>,
+    mut collecting: Option<&mut Collecting>,
 ) -> Result<()> {
     // wasm has no threads; spawn failure there would abort an otherwise
     // loadable project, so take the serial path outright.
@@ -908,10 +1118,11 @@ fn read_component_masters(
             nodes,
             pending_layout,
             source_identities,
+            collecting,
         );
     }
-    type DecodedMaster = (Map<String, Value>, BTreeSet<NodeId>);
     let collect_identities = source_identities.is_some();
+    let keep_going = collecting.is_some();
     let decoded = std::thread::scope(|scope| {
         let mut workers = Vec::new();
         let mut spawn_error = None;
@@ -920,23 +1131,26 @@ fn read_component_masters(
             let spawned = std::thread::Builder::new()
                 .name(format!("fanta-master-read-{worker}"))
                 .spawn_scoped(scope, move || {
-                    let mut decoded = Vec::<DecodedMaster>::with_capacity(chunk.len());
+                    let mut decoded = Vec::<Result<DecodedDesign>>::with_capacity(chunk.len());
                     let mut identities = LoadedSourceIdentities::new();
                     for design in chunk {
-                        let mut nodes = Map::new();
-                        let mut pending = BTreeSet::new();
-                        read_component_master(
+                        let read = read_component_master(
                             source,
                             design,
                             version,
                             source_override,
                             json_override,
                             refs,
-                            &mut nodes,
-                            &mut pending,
                             collect_identities.then_some(&mut identities),
-                        )?;
-                        decoded.push((nodes, pending));
+                        );
+                        if let Err(error) = read {
+                            if !keep_going {
+                                return Err(error);
+                            }
+                            decoded.push(Err(error));
+                            continue;
+                        }
+                        decoded.push(read);
                     }
                     Ok::<_, FormatError>((decoded, identities))
                 });
@@ -967,19 +1181,17 @@ fn read_component_masters(
         decoded.into_iter().collect::<Result<Vec<_>>>()
     })?;
     let mut source_identities = source_identities;
+    let mut reads = Vec::with_capacity(scan.winner_dirs.len());
     for (chunk, identities) in decoded {
-        for (decoded_nodes, omissions) in chunk {
-            for (key, node) in decoded_nodes {
-                // A later source overwrites both the node and any earlier
-                // omission marker, exactly as the serial design reader does.
-                pending_layout.remove(&id_from_key::<NodeId>(&key)?);
-                nodes.insert(key, node);
-            }
-            pending_layout.extend(omissions);
-        }
+        reads.extend(chunk);
         if let Some(source_identities) = &mut source_identities {
             source_identities.extend(identities);
         }
+    }
+    // Every worker read its whole chunk, so the reads line up with the
+    // designs in source order.
+    for (design, read) in scan.winner_dirs.iter().zip(reads) {
+        add_component_master(nodes, pending_layout, collecting.as_deref_mut(), &design.0, read)?;
     }
     Ok(())
 }
@@ -998,38 +1210,57 @@ fn read_component_masters_serial(
     nodes: &mut Map<String, Value>,
     pending_layout: &mut BTreeSet<NodeId>,
     mut source_identities: Option<&mut LoadedSourceIdentities>,
+    mut collecting: Option<&mut Collecting>,
 ) -> Result<()> {
     for design in &scan.winner_dirs {
-        read_component_master(
+        let read = read_component_master(
             source,
             design,
             version,
             source_override,
             json_override,
             refs,
-            nodes,
-            pending_layout,
             source_identities.as_deref_mut(),
-        )?;
+        );
+        add_component_master(nodes, pending_layout, collecting.as_deref_mut(), &design.0, read)?;
     }
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "combined loading adds optional exact-byte evidence to the existing reader context"
-)]
+/// Merge one master's nodes into the scene map, or, in a collecting load,
+/// leave out a master that did not decode.
+fn add_component_master(
+    nodes: &mut Map<String, Value>,
+    pending_layout: &mut BTreeSet<NodeId>,
+    collecting: Option<&mut Collecting>,
+    entry: &Path,
+    read: Result<DecodedDesign>,
+) -> Result<()> {
+    match (read, collecting) {
+        (Ok(design), Some(collecting)) => {
+            collecting.own(entry, &design.0);
+            merge_design_nodes(nodes, pending_layout, design)
+        }
+        (Ok(design), None) => merge_design_nodes(nodes, pending_layout, design),
+        (Err(error), Some(collecting)) => {
+            collecting.leave_out(entry.to_path_buf(), error.to_string());
+            Ok(())
+        }
+        (Err(error), None) => Err(error),
+    }
+}
+
 fn read_component_master(
     source: &TreeSource<'_>,
-    (entry, expected_root): &(PathBuf, Option<NodeId>),
+    (entry, expected_root, _): &(PathBuf, Option<NodeId>, String),
     version: u32,
     source_override: Option<&FnxSourceOverride<'_>>,
     json_override: Option<&JsonSourceOverride<'_>>,
     refs: &fanta_fnx::RefTable,
-    nodes: &mut Map<String, Value>,
-    pending_layout: &mut BTreeSet<NodeId>,
     source_identities: Option<&mut LoadedSourceIdentities>,
-) -> Result<()> {
+) -> Result<DecodedDesign> {
+    let mut nodes = Map::new();
+    let mut pending_layout = BTreeSet::new();
     // A dangling definition can legitimately have no remaining master source.
     let decoded_root = read_design_nodes(
         source,
@@ -1041,8 +1272,8 @@ fn read_component_master(
         source_override,
         json_override,
         refs,
-        nodes,
-        pending_layout,
+        &mut nodes,
+        &mut pending_layout,
         source_identities,
     )?;
     if let (Some(expected_root), Some(decoded_root)) = (expected_root, decoded_root)
@@ -1053,7 +1284,7 @@ fn read_component_master(
             entry.display()
         )));
     }
-    Ok(())
+    Ok((nodes, pending_layout))
 }
 
 /// Read a design's nodes into the flat scene map. v2 decodes the `.fnx` source
@@ -1556,15 +1787,20 @@ fn persisted_fnx_sidecar_from_tree(
             // Modern source pins every identity itself. Reconstruct its order
             // from nesting rather than letting a damaged compatibility file
             // make the whole project unopenable or invent legacy identities.
-            fn has_explicit_ids(element: &fanta_fnx::FnxElement) -> bool {
+            fn has_explicit_id(element: &fanta_fnx::FnxElement) -> bool {
                 element
                     .attrs
                     .get("id")
                     .and_then(Value::as_str)
                     .is_some_and(|id| id_from_key::<NodeId>(id).is_ok())
-                    && element.children.iter().all(has_explicit_ids)
             }
-            if !has_explicit_ids(root) {
+            fn has_explicit_ids(element: &fanta_fnx::FnxElement) -> bool {
+                has_explicit_id(element) && element.children.iter().all(has_explicit_ids)
+            }
+            // The older layout has no sidecar and pins ids inline: an element
+            // added by hand gets a minted id, as it would with a sidecar.
+            let inline_identities = bytes.is_none() && has_explicit_id(root);
+            if !inline_identities && !has_explicit_ids(root) {
                 return Err(FormatError::InvalidProjectTree(format!(
                     "{error}; restore the sidecar for source without explicit node IDs"
                 )));
@@ -1934,7 +2170,7 @@ mod tests {
             std::fs::create_dir(&design)?;
             let root = NodeId::new();
             roots.push(root);
-            winner_dirs.push((design.clone(), Some(root)));
+            winner_dirs.push((design.clone(), Some(root), format!("{index}")));
             if index == 259 {
                 continue;
             }
@@ -1963,6 +2199,7 @@ mod tests {
                 defs: Map::new(),
                 sets: json!({}),
                 winner_dirs,
+                unavailable_names: Vec::new(),
             },
             roots,
             duplicate,
@@ -2025,6 +2262,7 @@ mod tests {
             &mut serial_nodes,
             &mut serial_pending,
             None,
+            None,
         )?;
         let mut parallel_nodes = initial_nodes;
         let mut parallel_pending = initial_pending;
@@ -2037,6 +2275,7 @@ mod tests {
             &refs,
             &mut parallel_nodes,
             &mut parallel_pending,
+            None,
             None,
         )?;
         assert_eq!(parallel_nodes, serial_nodes);
@@ -2106,13 +2345,14 @@ mod tests {
             &mut Map::new(),
             &mut BTreeSet::new(),
             None,
+            None,
         )
         .expect_err("invalid serial source")
         .to_string();
         let mut nodes = Map::new();
         let mut pending = BTreeSet::new();
         let actual =
-            read_component_masters(&TreeSource::Dir, &scan, 5, None, None, &refs, &mut nodes, &mut pending, None)
+            read_component_masters(&TreeSource::Dir, &scan, 5, None, None, &refs, &mut nodes, &mut pending, None, None)
                 .expect_err("invalid parallel source")
                 .to_string();
         assert_eq!(actual, expected);
@@ -2172,7 +2412,15 @@ mod tests {
             !current,
             "missing explicit identities require reconciliation"
         );
-        assert!(persisted_fnx_sidecar(&legacy, None).is_err());
+        // No sidecar and an inline root id: the older layout. The element
+        // without an id gets one minted from the source, the same each load.
+        let minted = persisted_fnx_sidecar(&legacy, None)?;
+        assert_eq!(minted.ids.len(), 2);
+        assert_eq!(minted.ids.first().ok_or("root identity")?.id, root_id);
+        let child = &minted.ids.get(1).ok_or("child identity")?.id;
+        assert!(id_from_key::<NodeId>(child).is_ok(), "{child}");
+        assert_ne!(child, child_id);
+        assert_eq!(persisted_fnx_sidecar(&legacy, None)?, minted);
 
         let duplicate = source.replace(child_id, root_id);
         let mut duplicate_sidecar = sidecar;

@@ -3505,11 +3505,19 @@ mod tests {
             let changed = source.replacen("<Frame", &format!("<Frame {attribute}"), 1);
             assert_ne!(changed, source);
             std::fs::write(&source_path, changed)?;
-            let expected = crate::read_project_tree(&root).expect_err("invalid attribute");
-            let actual = WorkspaceSession::open_project_document(&root)
-                .err()
-                .ok_or("invalid attribute must fail combined load")?;
-            assert_eq!(actual.to_string(), expected.to_string());
+            crate::read_project_tree(&root).expect_err("invalid attribute");
+            // Spec 0015 R13: the combined load leaves the page out and says
+            // why, instead of refusing the whole project.
+            let (left_out, _, session) = WorkspaceSession::open_project_document(&root)?;
+            assert!(left_out.pages().is_empty(), "{attribute}");
+            assert!(
+                session.open_warnings.iter().any(|finding| {
+                    finding.code == crate::project::diagnostic::PARSE_FNX
+                        && finding.file.as_deref() == Some("pages/_authored/page.fnx")
+                }),
+                "{attribute}: {:?}",
+                session.open_warnings
+            );
         }
         std::fs::write(&source_path, &source)?;
         let (loaded, _, final_session) = WorkspaceSession::open_project_document(&root)?;

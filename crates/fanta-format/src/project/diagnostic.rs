@@ -19,11 +19,12 @@ pub(crate) const RECORD_UNREADABLE: &str = "record.unreadable";
 /// Two variables that produce the same CSS token.
 pub(crate) const REF_AMBIGUOUS_TOKEN: &str = "ref.ambiguous_token";
 /// A page or component left out of the loaded document because one of its
-/// files does not parse. `file` is its directory, which a save leaves alone.
+/// files does not parse or its source does not decode. `file` is its
+/// directory, which a save leaves alone.
 pub const DESIGN_UNAVAILABLE: &str = "design.unavailable";
 /// A save went ahead without its snapshots, because git could not be run.
 pub const SNAPSHOT_UNAVAILABLE: &str = "snapshot.unavailable";
-/// The same `id` on two elements of one design SVG.
+/// The same `id` on two elements of one design SVG or FNX source.
 pub(crate) const ID_DUPLICATE: &str = "id.duplicate";
 /// The project does not load, for a reason no other finding explains.
 pub(crate) const LOAD_FAILED: &str = "load.failed";
@@ -43,6 +44,8 @@ pub(crate) const PARSE_CONFLICT_MARKER: &str = "parse.conflict_marker";
 pub(crate) const PARSE_CSS: &str = "parse.css";
 /// A project JSON file that is not valid JSON.
 pub(crate) const PARSE_JSON: &str = "parse.json";
+/// A design's FNX source that does not parse.
+pub(crate) const PARSE_FNX: &str = "parse.fnx";
 /// Auto-layout geometry omitted from the source could not be solved on load.
 pub const LOAD_OMITTED_GEOMETRY: &str = "load.omitted_geometry";
 
@@ -59,6 +62,7 @@ pub const DIAGNOSTIC_CODES: &[&str] = &[
     MANIFEST_FILE_MISSING,
     PARSE_CONFLICT_MARKER,
     PARSE_CSS,
+    PARSE_FNX,
     PARSE_JSON,
     PARSE_SVG,
     RECORD_MISSING,

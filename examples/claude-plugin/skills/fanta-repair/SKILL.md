@@ -58,7 +58,7 @@ file or folder. Ids in JSON files are written without their prefix
 | Code | Repair |
 | --- | --- |
 | `parse.conflict_marker` | Resolve the conflict and remove every marker line. Keep both sides when they change different nodes or properties; when they change the same value, ask the user which one wins. |
-| `parse.json`, `parse.css`, `parse.svg` | Fix the syntax error at the reported line. If the file is beyond a local fix, take it from the last good version. |
+| `parse.json`, `parse.css`, `parse.svg`, `parse.fnx` | Fix the syntax error at the reported line. If the file is beyond a local fix, take it from the last good version. |
 | `manifest.file_missing`, `ref.missing_asset` (file gone) | Restore the file from a commit of the user's repository: `mkdir -p <its folder>`, then `git show <commit>:<path> > <path>`. An asset is `assets/images/<asset id>.<extension>`; `git ls-tree -r --name-only <commit>` finds it. A missing SVG or stylesheet (a warning) is also rewritten when the project is saved in Fanta, but the committed copy keeps hand edits. For a binary asset use the same command; do not paste its content. If no commit has the file, ask the user to restore a snapshot (step 2). `nodes.json` and images cannot be rebuilt by hand. |
 | `ref.missing_component` | Find the component's folder by searching the last good commit's `components/*/def.json` for the id, then restore the folder file by file. If the user says they deleted it on purpose, ask whether the instances should be removed in the app instead. |
 | `id.duplicate` | A pasted copy shares its original's `id`. The finding's line is the second element with that id: remove that one, unless the last good version shows the other is the newcomer. To get a real duplicate, copy the node in Fanta, which gives it its own id and record. |
@@ -67,7 +67,7 @@ file or folder. Ids in JSON files are written without their prefix
 | `record.missing` | An element or rule names a node with no record. Restore the record's owner (see `ref.missing_component`) or remove the orphan element or rule. |
 | `ref.missing_token` | The `var()` is in the design's stylesheet. Name the right token only when the last good version or the user tells you which it was (`tokens.css` lists the ones that exist). Otherwise drop the `var()` and keep its fallback value, which changes nothing on screen. |
 | `edit.not_kept`, `edit.selector_outside_dialect` | The edit is outside what Fanta reads from the file, and the next save discards it. Move a `style` attribute's properties into the node's rule in the design's stylesheet, replacing the rule's value for the same property, and remove the attribute; rewrite a selector as a single `#<node id>`. If the change cannot be expressed that way, make it in the app. |
-| `design.unavailable` | Not repaired itself: fix the `parse.*` or `manifest.file_missing` finding in that folder and it goes away. |
+| `design.unavailable` | Not repaired itself: fix the `parse.*` or `manifest.file_missing` finding in that folder and it goes away. When it is the folder's only finding, its message says what in the FNX source does not decode (an unknown tag, a value of the wrong type, a component name nothing defines); fix that. |
 | `snapshot.unavailable`, `load.omitted_geometry`, `ref.ambiguous_token`, `source.unknown_attribute` | Not file damage. Report them to the user and leave the files alone. |
 
 Rules that hold for every repair:

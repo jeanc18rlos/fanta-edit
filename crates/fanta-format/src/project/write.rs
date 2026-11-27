@@ -219,6 +219,19 @@ pub fn write_legacy_project_tree(
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
 ) -> Result<WriteReport> {
+    write_legacy_project_tree_with_warnings(dir, doc, assets, &[])
+}
+
+/// [`write_legacy_project_tree`] given the findings of the load that produced
+/// `doc`: a design it reported as `design.unavailable` keeps its files, and a
+/// design that would be written into its folder is refused (spec 0009 R11).
+#[cfg(feature = "native")]
+pub fn write_legacy_project_tree_with_warnings(
+    dir: &Path,
+    doc: &Doc,
+    assets: &BTreeMap<AssetId, Vec<u8>>,
+    warnings: &[super::diagnostic::SourceDiagnostic],
+) -> Result<WriteReport> {
     write_legacy_project_tree_impl(
         dir,
         doc,
@@ -226,6 +239,7 @@ pub fn write_legacy_project_tree(
         &mut ProjectWriteCache::default(),
         &BTreeMap::new(),
         None,
+        warnings,
     )
 }
 
@@ -242,7 +256,7 @@ pub fn write_legacy_project_tree_checked(
     sources: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
     expected_disk: &BTreeMap<PathBuf, Option<[u8; 32]>>,
 ) -> Result<WriteReport> {
-    write_legacy_project_tree_impl(dir, doc, assets, cache, sources, Some(expected_disk))
+    write_legacy_project_tree_impl(dir, doc, assets, cache, sources, Some(expected_disk), &[])
 }
 
 #[cfg(feature = "native")]
@@ -403,6 +417,7 @@ fn write_legacy_project_tree_impl(
     cache: &mut ProjectWriteCache,
     sources: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
     expected_disk: Option<&BTreeMap<PathBuf, Option<[u8; 32]>>>,
+    warnings: &[super::diagnostic::SourceDiagnostic],
 ) -> Result<WriteReport> {
     let media_registry: Option<&MediaRegistry> = None;
     validate_source_override_keys(sources)?;
@@ -415,7 +430,34 @@ fn write_legacy_project_tree_impl(
         Arc::new(asset_index_bytes(assets)?),
     );
     let asset_files = project_asset_files(assets, media_registry)?;
-    sync_project_files(dir, &files, &asset_files, expected_disk, &[])
+    let unavailable = unavailable_designs(&files, warnings)?;
+    sync_project_files(dir, &files, &asset_files, expected_disk, &unavailable)
+}
+
+/// The design directories the load left out (spec 0009 R11), from its
+/// `design.unavailable` findings. They are not in the document, yet their
+/// files are not stale: they are what the user has to repair. A projection
+/// that would write into one is refused.
+#[cfg(feature = "native")]
+pub(crate) fn unavailable_designs(
+    files: &ProjectedFiles,
+    warnings: &[super::diagnostic::SourceDiagnostic],
+) -> Result<Vec<PathBuf>> {
+    let unavailable: Vec<PathBuf> = warnings
+        .iter()
+        .filter(|finding| finding.code == super::diagnostic::DESIGN_UNAVAILABLE)
+        .filter_map(|finding| finding.file.as_deref().map(PathBuf::from))
+        .collect();
+    if let Some(taken) = files
+        .keys()
+        .find(|path| unavailable.iter().any(|design| path.starts_with(design)))
+    {
+        return Err(FormatError::InvalidProjectTree(format!(
+            "{} would overwrite a design that could not be loaded; repair its files or rename the new design",
+            taken.display()
+        )));
+    }
+    Ok(unavailable)
 }
 
 /// Bring the tree at `dir` to exactly `files` + `asset_files`: plan the byte
@@ -2495,7 +2537,7 @@ mod tests {
         document.set_active_page(Some(first));
         let assets = BTreeMap::new();
         let mut cache = ProjectWriteCache::default();
-        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("initial save");
 
         let mut second = CanvasNode::new(NodeData::Group(GroupNode::default()));
@@ -2516,7 +2558,7 @@ mod tests {
                 ],
             })
             .expect("add page transaction");
-        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save added page");
         let source =
             crate::locate_page_source(directory.path(), second_id).expect("second page source");
@@ -2532,7 +2574,7 @@ mod tests {
                 new_active_page: Some(second_id),
             })
             .expect("registry-only reorder");
-        let reordered = write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        let reordered = write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save registry-only reorder");
         assert!(
             reordered
@@ -2560,7 +2602,7 @@ mod tests {
                 ],
             })
             .expect("delete page transaction");
-        let removed = write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        let removed = write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save deleted page");
         assert!(!source.exists());
         assert!(
@@ -2572,7 +2614,7 @@ mod tests {
         let (saved, _) = crate::read_project_tree(directory.path()).expect("reopen deleted page");
         assert_eq!(saved.pages(), &[first]);
         assert!(document.undo().expect("undo deletion"));
-        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save restored page");
         assert_eq!(
             fs::read(&source).expect("restored page source"),
@@ -2585,7 +2627,7 @@ mod tests {
             document.scene.get(second_id).expect("live page").meta
         );
         assert!(document.redo().expect("redo deletion"));
-        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save redone deletion");
         assert!(!source.exists());
     }
@@ -2854,6 +2896,7 @@ mod tests {
             &mut cache,
             &BTreeMap::new(),
             None,
+            &[],
         )
         .expect("initial save");
         let source_path = directory.path().join("pages/home/page.fnx");
@@ -2870,6 +2913,7 @@ mod tests {
             &mut cache,
             &sources,
             None,
+            &[],
         )
         .expect("save authored source");
         assert_eq!(report.written, vec![PathBuf::from("pages/home/page.fnx")]);
@@ -2891,6 +2935,7 @@ mod tests {
             &mut cache,
             &sources,
             None,
+            &[],
         )
         .expect("repeat save");
         assert_eq!(second, WriteReport::default());
@@ -2913,6 +2958,7 @@ mod tests {
                 &mut ProjectWriteCache::default(),
                 &sources,
                 None,
+                &[],
             )
             .expect_err("unprojected source must be rejected");
             assert!(matches!(error, FormatError::InvalidProjectTree(_)));

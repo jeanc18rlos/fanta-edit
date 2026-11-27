@@ -682,10 +682,22 @@ fn unopened_source_overrides_reject_invalid_nonidentity_attributes() {
         let invalid = original.replacen("<Frame ", &format!("<Frame {attribute} "), 1);
         std::fs::write(&source_path, invalid).expect("invalid source");
         let mut workspace = WorkspaceSession::open(directory.path()).expect("index invalid source");
+        // Spec 0015 R13: a source that does not parse is left out of the
+        // index, so no save takes an override from it.
+        assert!(!workspace.has_indexed_source(&ArtifactId::Page(page)), "{attribute}");
+        assert!(
+            workspace
+                .open_warnings
+                .iter()
+                .any(|finding| finding.code == crate::project::diagnostic::PARSE_FNX),
+            "{attribute}: {:?}",
+            workspace.open_warnings
+        );
         assert!(
             workspace
                 .validated_source_overrides_for_document(&document)
-                .is_err(),
+                .expect("no override is taken from the left-out source")
+                .is_empty(),
             "{attribute}"
         );
     }

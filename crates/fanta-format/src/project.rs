@@ -123,8 +123,8 @@ pub use write::{ProjectWriteCache, WriteReport, is_project_managed_path};
 #[cfg(feature = "native")]
 pub use write::{
     ProjectUpgrade, projected_design_dirs, stage_new_project_tree, upgrade_project,
-    write_legacy_project_tree, write_legacy_project_tree_checked, write_project_tree,
-    write_project_tree_cached,
+    write_legacy_project_tree, write_legacy_project_tree_checked,
+    write_legacy_project_tree_with_warnings, write_project_tree, write_project_tree_cached,
 };
 
 #[cfg(test)]
@@ -1239,6 +1239,103 @@ mod tests {
         let svg = fs::read_to_string(&svg_path).unwrap();
         assert!(svg.contains("width=\"200\""), "{svg}");
         assert!(svg.contains(">Edited<"), "{svg}");
+    }
+
+    /// The SVG draws a bound text or clip size resolved; the load keeps the
+    /// record's own value and the binding (spec 0015, design Risks).
+    #[test]
+    fn web_reader_keeps_bound_values_of_their_records() {
+        use fanta_doc::{BoundProp, Color, Fill, TextNode};
+
+        let mut doc = Doc::new();
+        let page = doc.scene.insert(group(None, "Home")).unwrap();
+        doc.add_page(page);
+        let mut label = CanvasNode::new(NodeData::Text(TextNode::new("", 100.0, 20.0)));
+        label.name = "Label".into();
+        label.parent = Some(page);
+        let label = doc.scene.insert(label).unwrap();
+        let mut card = group(Some(page), "Card");
+        if let NodeData::Group(frame) = &mut card.data {
+            frame.clip_size = Some([100.0, 50.0]);
+            frame.background = Some(Fill::Solid {
+                color: Color::WHITE,
+                blend: fanta_doc::BlendMode::Normal,
+            });
+        }
+        let card = doc.scene.insert(card).unwrap();
+
+        let collection_id = VariableCollectionId::new();
+        let mode = ModeId::new();
+        doc.variables.collections.insert(
+            collection_id,
+            VariableCollection {
+                id: collection_id,
+                name: "Copy".into(),
+                modes: vec![Mode {
+                    id: mode,
+                    name: "Default".into(),
+                }],
+                default_mode: mode,
+                variable_order: Vec::new(),
+            },
+        );
+        let mut variable = |name: &str, ty: VariableType, value: VarValue| {
+            let id = VariableId::new();
+            doc.variables.variables.insert(
+                id,
+                Variable {
+                    id,
+                    collection: collection_id,
+                    name: name.into(),
+                    ty,
+                    values_by_mode: BTreeMap::from([(mode, value)]),
+                    scopes: Vec::new(),
+                    options: Vec::new(),
+                },
+            );
+            id
+        };
+        let text = variable(
+            "Cta",
+            VariableType::String,
+            VarValue::String {
+                value: "Sign in".into(),
+            },
+        );
+        let width = variable("Width", VariableType::Float, VarValue::Float { value: 200.0 });
+        doc.scene
+            .get_mut(label)
+            .unwrap()
+            .bindings
+            .insert(BoundProp::TextContent, text);
+        doc.scene
+            .get_mut(card)
+            .unwrap()
+            .bindings
+            .insert(BoundProp::ClipWidth, width);
+
+        let dir = tempdir().unwrap();
+        let assets = BTreeMap::new();
+        write_web_project_tree(dir.path(), &doc, &assets, None, &[]).unwrap();
+        let svg = fs::read_to_string(dir.path().join("pages/home/page.svg")).unwrap();
+        assert!(svg.contains(">Sign in<"), "the SVG shows the bound value: {svg}");
+        assert!(svg.contains("width=\"200\""), "{svg}");
+
+        let (loaded, _, warnings) = read_project_tree_with_warnings(dir.path()).unwrap();
+        assert_eq!(warnings, Vec::<crate::SourceDiagnostic>::new());
+        let loaded_label = loaded.scene.get(label).unwrap();
+        let NodeData::Text(text_node) = &loaded_label.data else {
+            panic!("label stays text");
+        };
+        assert_eq!(text_node.content, "");
+        assert_eq!(loaded_label.bindings.get(&BoundProp::TextContent), Some(&text));
+        let loaded_card = loaded.scene.get(card).unwrap();
+        let NodeData::Group(frame) = &loaded_card.data else {
+            panic!("card stays a frame");
+        };
+        assert_eq!(frame.clip_size, Some([100.0, 50.0]));
+        assert_eq!(loaded_card.bindings.get(&BoundProp::ClipWidth), Some(&width));
+        assert_eq!(persisted(&loaded), persisted(&doc));
     }
 
     /// T4 (R11): gradients, stacked fills, masks, baked booleans and

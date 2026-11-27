@@ -112,6 +112,15 @@ mod tests {
         );
         assert!(error.contains("key must be a string"), "{error}");
     }
+
+    #[test]
+    fn a_syntax_error_reports_its_position_and_other_errors_none() {
+        let error = parse_doc("<Frame name=\"a\">\n  <Text content=\"b\" style=oops />\n</Frame>")
+            .expect_err("bad attribute value");
+        assert_eq!(error.position(), Some((2, 27)), "{error}");
+        assert_eq!(FnxError::UnknownTag("Recct".into()).position(), None);
+        assert_eq!(FnxError::Parse("duplicate explicit node id a".into()).position(), None);
+    }
 }
 
 /// [`parse_doc`] with a name-resolution context: `component="Button"` and

@@ -625,6 +625,11 @@ impl Edit<'_> {
             // edits come from the base, only the paint belongs to the clone.
             return;
         }
+        // The emitter draws a bound value resolved, so the element shows the
+        // variable's value; adopting it would overwrite the record's own.
+        let width_bound = self.node.bindings.contains_key(&BoundProp::ClipWidth);
+        let height_bound = self.node.bindings.contains_key(&BoundProp::ClipHeight);
+        let content_bound = self.node.bindings.contains_key(&BoundProp::TextContent);
         if let Slot::Background(index) = slot {
             // The background rect mirrors the frame's size; its paint comes
             // from CSS. Resizing bg0 resizes the frame.
@@ -632,14 +637,17 @@ impl Edit<'_> {
                 && let NodeData::Group(group) = &mut self.node.data
                 && let (Some(width), Some(height)) = (element.width, element.height)
             {
-                let size = Some([width, height]);
-                if group.clip_size.is_some() {
-                    if group.clip_size != size {
-                        group.clip_size = size;
+                if let Some(clip) = &mut group.clip_size {
+                    let size = [
+                        if width_bound { clip[0] } else { width },
+                        if height_bound { clip[1] } else { height },
+                    ];
+                    if *clip != size {
+                        *clip = size;
                         self.changed = true;
                     }
-                } else if group.local_size.is_some() && group.local_size != size {
-                    group.local_size = size;
+                } else if group.local_size.is_some() && group.local_size != Some([width, height]) {
+                    group.local_size = Some([width, height]);
                     self.changed = true;
                 }
             }
@@ -693,7 +701,7 @@ impl Edit<'_> {
                 _ => {}
             },
             NodeData::Text(text) => {
-                if let Some(lines) = &element.lines {
+                if let Some(lines) = element.lines.as_ref().filter(|_| !content_bound) {
                     let content = lines.join("\n");
                     if content != text.content {
                         text.content = content;

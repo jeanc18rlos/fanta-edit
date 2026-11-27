@@ -591,3 +591,47 @@ fn a_variant_that_does_not_parse_is_left_out_of_its_set_and_survives_a_save() {
     let (repaired, _, _) = WorkspaceSession::open_project_document(&root).unwrap();
     assert_eq!(repaired.components.defs.len(), f.doc.components.defs.len());
 }
+
+/// Spec 0015 R13, the FNX twin of
+/// `a_variant_that_does_not_parse_is_left_out_of_its_set_and_survives_a_save`:
+/// a variant whose header or source does not parse is left out, and a save
+/// through the FNX writer leaves its folder alone.
+#[test]
+fn a_variant_that_does_not_parse_is_left_out_of_its_set_and_survives_an_fnx_save() {
+    for broken in ["def.json", "master.fnx"] {
+        let f = fixture();
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        write_legacy_project_tree(&root, &f.doc, &BTreeMap::new()).unwrap();
+        let variant = listing(&root)
+            .into_iter()
+            .find(|path| path.matches('/').count() == 3 && path.ends_with(&format!("/{broken}")))
+            .expect("a variant inside its set folder");
+        let original = std::fs::read_to_string(root.join(&variant)).unwrap();
+        std::fs::write(root.join(&variant), "<<<<<<< HEAD\n").unwrap();
+        let folder = root.join(&variant).parent().unwrap().to_path_buf();
+        let hostile = |folder: &Path| -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+            std::fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .map(|path| (path.clone(), std::fs::read(&path).unwrap()))
+                .collect()
+        };
+        let before = hostile(&folder);
+
+        let (doc, assets, session) = WorkspaceSession::open_project_document(&root).unwrap();
+        assert_eq!(doc.components.defs.len(), f.doc.components.defs.len() - 1, "{broken}");
+        fanta_format::write_legacy_project_tree_with_warnings(
+            &root,
+            &doc,
+            &assets,
+            &session.open_warnings,
+        )
+        .unwrap();
+        assert_eq!(hostile(&folder), before, "{broken}");
+
+        std::fs::write(root.join(&variant), original).unwrap();
+        let (repaired, _, _) = WorkspaceSession::open_project_document(&root).unwrap();
+        assert_eq!(repaired.components.defs.len(), f.doc.components.defs.len(), "{broken}");
+    }
+}

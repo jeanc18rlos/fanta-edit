@@ -209,9 +209,17 @@ pub fn reconcile_sidecar_from_tree(
     for (position, explicit) in explicit_ids.iter().enumerate() {
         if let Some(id) = explicit {
             assignments[position] = existing_by_id.get(id).copied();
-        } else if assignments[position]
-            .is_some_and(|old| seen_explicit.contains(sidecar.ids[old].id.as_str()))
-        {
+        } else if assignments[position].is_some_and(|old| {
+            seen_explicit.contains(sidecar.ids[old].id.as_str())
+                // Source that pins ids carries one on every element it was
+                // written with, so an element without one is new unless it
+                // is the same layer with its id deleted. A tag-only pairing
+                // would hand it the identity of an element removed in the
+                // same edit.
+                || (position > 0
+                    && !seen_explicit.is_empty()
+                    && !fingerprint_matches(&sidecar.ids[old], elements[position].element))
+        }) {
             assignments[position] = None;
         }
     }

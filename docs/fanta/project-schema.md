@@ -95,15 +95,16 @@ added, and an existing code never changes meaning.
 | --- | --- |
 | `edit.not_kept` | A hand edit to a node's SVG or CSS could not be applied, or sits where the loader does not read (an inline `style`); the next save regenerates it |
 | `edit.selector_outside_dialect` | A CSS rule's selector is not a single node id; the rule is regenerated on save |
-| `id.duplicate` | The same `id` is on two elements of one design SVG |
+| `id.duplicate` | The same `id` is on two elements of one design SVG or FNX source |
 | `id.not_a_node` | An `id` in the SVG or CSS is not a node id |
-| `design.unavailable` | A page or component is left out of the opened project because a file in its folder does not parse. The finding names the folder; a save leaves every file in it as it is, and the design comes back once the file is repaired |
+| `design.unavailable` | A page or component is left out of the opened project because a file in its folder does not parse, or its FNX source does not decode. The finding names the folder; a save leaves every file in it as it is, and the design comes back once the file is repaired |
 | `snapshot.unavailable` | A save was written without the snapshots that would let it be undone, because git is not installed or failed. The message says why |
 | `load.failed` | The project does not load, for a reason no other finding explains |
 | `load.omitted_geometry` | Auto-layout geometry left out of the source could not be solved on load |
-| `manifest.file_missing` | A design's `nodes.json` is gone (error), or an SVG or stylesheet the writer would emit is gone (warning) |
+| `manifest.file_missing` | A design's `page.fnx`, `master.fnx` or, in web storage, `nodes.json` is gone (error), or an SVG or stylesheet the web writer would emit is gone (warning) |
 | `parse.conflict_marker` | Unresolved merge-conflict markers in a project file |
 | `parse.css` | A stylesheet has unbalanced braces |
+| `parse.fnx` | A design's FNX source (`page.fnx`, `master.fnx`) does not parse; its design is left out of the opened project and a save leaves the file as it is |
 | `parse.json` | A project JSON file is not valid JSON |
 | `parse.svg` | A design SVG is not well-formed; edits after that point are ignored and a save regenerates the file |
 | `record.missing` | An element or rule names a node that has no record in `nodes.json` |

@@ -101,5 +101,6 @@ pub use project::{
     synthesize_workspace_fnx, upgrade_project, validate_project_json_edit,
     validate_project_source_edit, validate_project_source_edit_with_diagnostics,
     write_artifact_files, write_legacy_project_tree, write_legacy_project_tree_checked,
-    write_project_tree, write_project_tree_cached, write_web_project_tree,
+    write_legacy_project_tree_with_warnings, write_project_tree, write_project_tree_cached,
+    write_web_project_tree,
 };
