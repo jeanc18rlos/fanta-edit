@@ -1381,6 +1381,93 @@ fn screens_link_their_routes() {
     );
 }
 
+/// A click on a component's root is clicked where the screen shows it: the
+/// instance's `data-fanta-id` replaces the root's, whether the instance
+/// renders the component or is written out in place.
+#[test]
+fn links_on_a_component_root_name_the_instance() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let settings = design.frame(Some(app), "Settings", screen_frame(), |node| {
+        node.transform = Transform2D::translation(500.0, 0.0)
+    });
+    let root = design.frame(
+        Some(components),
+        "Back",
+        GroupNode {
+            clip_size: Some([80.0, 40.0]),
+            auto_layout: Some(row([8.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |node| node.reactions.push(click(home, 9200)),
+    );
+    let label = design.text(
+        root,
+        "Label",
+        text(
+            "Back",
+            [40.0, 24.0],
+            style(16.0, 500, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |_| {},
+    );
+    let back = ComponentId::from_u128(5100);
+    design.define(ComponentDef::new(back, root, "Back"));
+    let rendered = design.instance(settings, "Back", back, [80.0, 40.0], |_, _| {});
+    // An override no property exposes writes this one out in place, and it
+    // repeats the root's reaction, as an imported instance can.
+    let inlined = design.instance(settings, "Close", back, [80.0, 40.0], |node, instance| {
+        node.transform = Transform2D::translation(0.0, 60.0);
+        node.reactions.push(click(home, 9201));
+        instance.overrides.push(Override {
+            target_path: std::iter::once(label).collect(),
+            target_prop: BoundProp::TextContent,
+            value: OverrideValue::Text {
+                value: "Close".into(),
+            },
+        });
+    });
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    assert!(
+        generation
+            .findings
+            .iter()
+            .any(|finding| finding.code == INSTANCE_INLINED
+                && finding.node == Some(inlined.to_string())),
+        "{:?}",
+        generation.findings
+    );
+    let screen = generation
+        .manifest
+        .screens
+        .iter()
+        .find(|screen| screen.name == "Settings")
+        .expect("the Settings screen");
+    let links: Vec<(&str, &str)> = screen
+        .links
+        .iter()
+        .map(|link| (link.node.as_str(), link.to.as_str()))
+        .collect();
+    let (rendered, inlined) = (rendered.to_string(), inlined.to_string());
+    assert_eq!(
+        links.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([(rendered.as_str(), "/"), (inlined.as_str(), "/")]),
+        "each instance once, never the master's root {root}"
+    );
+    assert_eq!(links.len(), 2, "{links:?}");
+    let settings = file(&generation, "web/src/screens/Settings/Settings.tsx");
+    for (node, _) in links {
+        assert!(
+            settings.contains(&format!("data-fanta-id=\"{node}\"")),
+            "{settings}"
+        );
+    }
+}
+
 /// R13 (A9) and the findings that explain what code cannot match.
 #[test]
 fn findings_name_the_nodes() {
@@ -1509,6 +1596,49 @@ fn native_is_refused_until_it_exists() {
         ..options()
     };
     assert!(generate(&design_system(), &assets(), &options, None).is_err());
+}
+
+/// ADR 0036: the workspace installs with `npm ci`, which refuses a lockfile
+/// out of step with the manifests, so the lockfile names the generated
+/// packages and locks every version they pin.
+#[test]
+fn the_lockfile_locks_the_pinned_versions() {
+    let options = Options {
+        project_name: "Acme App".into(),
+        ..options()
+    };
+    let generation = generate(&design_system(), &assets(), &options, None).expect("generate");
+    let json = |path: &str| -> serde_json::Value {
+        serde_json::from_str(file(&generation, path)).expect("a JSON file")
+    };
+    let (root, web, lock) = (
+        json("package.json"),
+        json("web/package.json"),
+        json("package-lock.json"),
+    );
+    assert_eq!(web["name"], "acme-app-web");
+    assert_eq!(lock["name"], root["name"]);
+    let packages = &lock["packages"];
+    assert_eq!(packages[""]["name"], root["name"]);
+    assert_eq!(packages[""]["workspaces"], root["workspaces"]);
+    assert_eq!(packages["web"]["name"], web["name"]);
+    assert_eq!(packages["node_modules/acme-app-web"]["resolved"], "web");
+    for group in ["dependencies", "devDependencies"] {
+        assert_eq!(packages["web"][group], web[group], "{group}");
+        let pins = web[group].as_object().expect("pinned versions");
+        assert!(!pins.is_empty(), "{group}");
+        for (name, version) in pins {
+            // npm hoists a dependency unless another version is in the way.
+            let locked = packages
+                .get(format!("web/node_modules/{name}").as_str())
+                .or_else(|| packages.get(format!("node_modules/{name}").as_str()));
+            assert_eq!(
+                locked.map(|entry| &entry["version"]),
+                Some(version),
+                "{name}"
+            );
+        }
+    }
 }
 
 fn quoted(text: &str) -> String {

@@ -78,6 +78,7 @@ pin on a frame becomes its mode class.
 ```
 <out>/
   package.json            npm workspaces: web, native; scripts test, storybook
+  package-lock.json       the dependency tree `npm ci` installs, a template too
   fanta-codegen.json      manifest: components, screens, file hashes, findings
   README.md               how to run, regenerate, and what is generated
   .gitignore              node_modules, builds and test output
@@ -130,17 +131,23 @@ variable changes by mode.
   transparent background, and compare with `goldens/<id>.png` through
   Playwright's `toHaveScreenshot` (`snapshotPathTemplate` points at
   `goldens/`, `updateSnapshots: "none"`, so a run never rewrites a design
-  golden). The threshold and mismatch budget are A4's calibration on the
-  sample: per-pixel threshold 0.1 and `maxDiffPixelRatio` 0.02 (the worst
-  story, antialiased text on a 51 by 25 px badge, differs in 1.73% of its
-  pixels on macOS).
+  golden). The threshold and mismatch budgets are A4's calibration on the
+  sample, on macOS: per-pixel threshold 0.1, `maxDiffPixelRatio` 0.02 (the
+  worst small story, antialiased text on a 51 by 25 px badge, differs in
+  1.73% of its pixels) and `maxDiffPixels` 200, as Playwright applies the
+  smaller. The worst screen differs in 96 pixels; removing Welcome's
+  outlined Sign out button changes 433 and swapping its variant 3,633, both
+  under the 6,583 that 2% of a 390 by 844 screen would allow. The `web` job
+  is the first run on Linux, whose text rasterization is not measured yet.
 - `a11y.spec.ts`: `@axe-core/playwright` on every story's
   `#storybook-root`; serious and critical violations fail and name the rule.
 - `flows.spec.ts`: one test per navigate-on-click reaction: open the source
   screen's route, click `[data-fanta-id=…]`, expect the target screen. It
   reads the links from `fanta-codegen.json`, whose screens also inherit the
   reactions inside the components they render (components without variants:
-  a variant member's elements carry that member's ids).
+  a variant member's elements carry that member's ids). A reaction on a
+  component's root is clicked through the instance, whose `data-fanta-id`
+  the root takes.
 
 The tests and Storybook are fixed templates (`crates/fanta-codegen/assets/`,
 ADR 0036). Playwright serves the built Storybook and the built screens with
@@ -204,13 +211,15 @@ item leaves the terminal's "+" menu.
 `script/prove-design-flow` builds the two CLIs, generates the sample design
 system (`docs/samples/design-system`, an FNX project with light and dark
 tokens, text styles, atoms, a molecule, an organism, two screens and the
-navigation between them), installs, builds both Storybooks, runs the package
-tests on both, and exports the Expo web build. The `web` job in Check runs it
-on Ubuntu. `crates/fanta-site/examples/design_system_sample.rs` writes the
-sample with layout solved by the engine's text shaper, as the editor saves
-it. The generated workspace has no lockfile until its team commits one (its
-CI then installs with `npm ci`), so the script runs `npm install` against the
-templates' exact versions.
+navigation between them), installs with frozen lockfiles, builds both
+Storybooks, runs the package tests on both, and exports the Expo web build.
+The `web` job in Check runs it on Ubuntu.
+`crates/fanta-site/examples/design_system_sample.rs` writes the sample with
+layout solved by the engine's text shaper, as the editor saves it. The
+lockfile is a template like the manifests it locks
+(`crates/fanta-codegen/assets/package-lock.json`), so the script, the
+generated workspace's CI and its team install the same packages with
+`npm ci`; a `fanta-codegen` test checks it against the pinned versions.
 
 ## Interfaces and data
 

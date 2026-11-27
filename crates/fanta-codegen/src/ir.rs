@@ -705,7 +705,18 @@ fn component_links(
             if seen.insert(index)
                 && let Some(component) = components.get(index)
             {
-                links.extend(component.links.iter().cloned());
+                for (id, route) in &component.links {
+                    // The instance's `data-fanta-id` replaces its root's; a
+                    // slot fill is written without one, so it keeps the root's.
+                    let shown = if index == instance.component
+                        && component.members.iter().any(|member| member.root.id == *id)
+                    {
+                        node.id
+                    } else {
+                        *id
+                    };
+                    links.push((shown, route.clone()));
+                }
                 for member in &component.members {
                     component_links(&member.root, components, seen, links);
                 }
@@ -2639,9 +2650,16 @@ impl Builder<'_> {
             inside_button: context.inside_button,
             root_button: false,
         };
+        let first_link = self.links.len();
         let Some(mut expanded) = self.node(root, inner, &Place::root()) else {
             return;
         };
+        // The element carries the instance's id, so the root's links name it.
+        for link in self.links.iter_mut().skip(first_link) {
+            if link.0 == expanded.id {
+                link.0 = node.id;
+            }
+        }
         expanded.id = node.id;
         expanded.hidden = code.hidden;
         expanded.visible_prop = code.visible_prop.clone();
@@ -2669,7 +2687,12 @@ impl Builder<'_> {
                         match self.screens.iter().find(|screen| screen.frame == *to) {
                             Some(screen) => {
                                 code.action = Some(NodeAction::Navigate(screen.route.clone()));
-                                self.links.push((code.id, screen.route.clone()));
+                                let link = (code.id, screen.route.clone());
+                                // The flow tests are named by node and route,
+                                // and Playwright refuses two tests of one name.
+                                if !self.links.contains(&link) {
+                                    self.links.push(link);
+                                }
                             }
                             None => self.findings.push(Finding::new(
                                 Some(node.id),

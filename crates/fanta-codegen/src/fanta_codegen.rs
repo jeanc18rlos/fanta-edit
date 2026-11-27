@@ -30,11 +30,16 @@ pub const STORIES_FILE: &str = "web/tests/stories.json";
 /// Where the caller writes each golden, as `<story id>.png`.
 pub const GOLDENS_DIR: &str = "goldens";
 
-/// The npm workspace around the generated web code (ADR 0036): scripts,
-/// the Vite, Storybook and Playwright configuration, the golden,
-/// accessibility and flow tests, and the CI workflow with its Chromatic job.
-const HARNESS: [(&str, &str); 16] = [
+/// The npm workspace around the generated web code (ADR 0036): scripts and
+/// their lockfile, the Vite, Storybook and Playwright configuration, the
+/// golden, accessibility and flow tests, and the CI workflow with its
+/// Chromatic job.
+const HARNESS: [(&str, &str); 17] = [
     ("package.json", include_str!("../assets/package.json")),
+    (
+        "package-lock.json",
+        include_str!("../assets/package-lock.json"),
+    ),
     (".gitignore", include_str!("../assets/gitignore")),
     ("README.md", include_str!("../assets/README.md")),
     (

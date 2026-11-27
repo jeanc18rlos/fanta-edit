@@ -7,7 +7,7 @@ matches it.
 ## Run it
 
 ```sh
-npm install          # then commit package-lock.json: CI installs with npm ci
+npm ci               # the exact versions package-lock.json pins, as CI installs
 npx playwright install chromium
 npm run storybook    # browse every component and screen
 npm test             # build, then the golden, accessibility and flow tests

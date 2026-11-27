@@ -59,9 +59,9 @@ cargo run --locked -q -p fanta-site --bin fanta-codegen -- "$sample" "$output" -
 done_step "generate the code and goldens"
 
 cd "$output"
-step "Installing the npm workspace"
-npm install --no-audit --no-fund
-done_step "npm install"
+step "Installing the npm workspace from its lockfile"
+npm ci --no-audit --no-fund
+done_step "npm ci"
 
 step "Installing Chromium for Playwright"
 # Playwright skips browsers it has already downloaded; CI also needs the
