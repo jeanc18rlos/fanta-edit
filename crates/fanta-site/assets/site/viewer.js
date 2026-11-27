@@ -3,6 +3,29 @@ import {createRuntime} from "./index.js";
 const zoomStep = 1.25;
 const fitMargin = 0.92;
 const lineHeight = 16;
+const openableProtocols = ["http:", "https:", "mailto:"];
+
+async function loadProgram() {
+  const base = new URL(".", import.meta.url);
+  const runtime = await createRuntime({moduleUrl: new URL("fanta-runtime.mjs", base), wasmUrl: new URL("fanta_runtime_wasm.wasm", base)});
+  const response = await fetch(new URL("program.fanta", base));
+  if (!response.ok) throw new Error(`The document could not be downloaded (HTTP ${response.status}).`);
+  const program = await runtime.loadBundle(new Uint8Array(await response.arrayBuffer()));
+  return {runtime, program};
+}
+
+// The player reports runtime diagnostics as error events that carry a diagnostic.
+const messageOf = error => error?.diagnostic?.message ?? error?.message ?? String(error);
+
+// A design can hold any URL; a javascript: one would run in this site.
+const openableUrl = url => {
+  try {
+    const target = new URL(url, location.href);
+    return openableProtocols.includes(target.protocol) ? target.href : null;
+  } catch {
+    return null;
+  }
+};
 
 export async function mountPage({page}) {
   const canvas = document.querySelector("[data-fanta-canvas]");
@@ -13,11 +36,7 @@ export async function mountPage({page}) {
 
   let player;
   try {
-    const base = new URL(".", import.meta.url);
-    const runtime = await createRuntime({moduleUrl: new URL("fanta-runtime.mjs", base), wasmUrl: new URL("fanta_runtime_wasm.wasm", base)});
-    const response = await fetch(new URL("program.fanta", base));
-    if (!response.ok) throw new Error(`The document could not be downloaded (HTTP ${response.status}).`);
-    const program = await runtime.loadBundle(new Uint8Array(await response.arrayBuffer()));
+    const {runtime, program} = await loadProgram();
     // A manual clock and no prototype input keep the page inert: it is shown,
     // never played, and its timers never start.
     player = await runtime.createPlayer({program, canvas, start: page, input: "none", clock: "manual"});
@@ -114,5 +133,59 @@ export async function mountPage({page}) {
   canvas.addEventListener("pointercancel", release);
 
   fit();
+  window.fantaViewer = {player};
+}
+
+export async function mountPrototype() {
+  const canvas = document.querySelector("[data-fanta-canvas]");
+  const status = document.querySelector("[data-fanta-status]");
+  const flowList = document.querySelector("[data-fanta-flows]");
+  const clipList = document.querySelector("[data-fanta-clips]");
+  const playClip = document.querySelector("[data-fanta-play-clip]");
+  const report = error => {
+    status.hidden = false;
+    status.textContent = messageOf(error);
+  };
+
+  let player, flows, clips;
+  try {
+    const {runtime, program} = await loadProgram();
+    flows = program.flows;
+    clips = program.clips;
+    // The package defaults play the prototype: pointer and key input on the
+    // canvas and a real-time clock. Pan and zoom listeners would steal that input.
+    player = await runtime.createPlayer({program, canvas, start: null});
+  } catch (error) {
+    status.textContent = `The prototype could not be played. ${messageOf(error)}`;
+    return;
+  }
+  status.hidden = true;
+  player.on("error", report);
+  player.on("link", ({url}) => {
+    const target = openableUrl(url);
+    if (target) window.open(target, "_blank", "noopener");
+    else report(new Error(`The link ${url} was not opened.`));
+  });
+  const control = action => () => {
+    status.hidden = true;
+    try { action(); } catch (error) { report(error); }
+  };
+
+  // Restart returns to the chosen flow, or to the frame the prototype opened on.
+  const opening = player.getState().currentFrame;
+  if (flows.length > 0) {
+    flowList.replaceChildren(...flows.map((flow, index) => new Option(flow.name || `Flow ${index + 1}`, String(index))));
+    flowList.selectedIndex = flows.findIndex(flow => flow.start === opening);
+    flowList.hidden = false;
+    flowList.addEventListener("change", control(() => player.startFlow(Number(flowList.value))));
+  }
+  document.querySelector("[data-fanta-restart]").addEventListener("click", control(() => player.restart(flows[flowList.selectedIndex]?.start ?? opening)));
+  document.querySelector("[data-fanta-back]").addEventListener("click", control(() => player.back()));
+  if (clips.length > 0) {
+    clipList.replaceChildren(...clips.map((clip, index) => new Option(clip.name || `Clip ${index + 1}`, clip.id)));
+    clipList.hidden = false;
+    playClip.hidden = false;
+    playClip.addEventListener("click", control(() => player.playClip(clipList.value)));
+  }
   window.fantaViewer = {player};
 }

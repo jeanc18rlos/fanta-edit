@@ -59,8 +59,9 @@ body {
   min-width: 0;
 }
 
-.pages select,
-.camera button {
+.bar select,
+.bar button,
+.action {
   height: 30px;
   border: 0;
   border-radius: 6px;
@@ -69,24 +70,40 @@ body {
   font: inherit;
 }
 
-.pages select {
+.bar select {
   max-width: 100%;
   padding: 0 8px;
 }
 
-.camera {
+.camera,
+.controls {
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
-.camera button {
+.controls {
+  flex: 1;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.bar button {
   min-width: 30px;
   padding: 0 10px;
   cursor: pointer;
 }
 
-.camera button:hover {
+.action {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.bar button:hover,
+.action:hover {
   background: var(--control-hover);
 }
 
@@ -120,6 +137,15 @@ body {
   cursor: grabbing;
 }
 
+/* The stage clips overflow, so an outset focus ring would not show. */
+.stage canvas:focus-visible {
+  outline-offset: -2px;
+}
+
+body.play .stage canvas {
+  cursor: default;
+}
+
 .status {
   position: absolute;
   inset: 0;
@@ -132,6 +158,15 @@ body {
 
 .status[hidden] {
   display: none;
+}
+
+/* Playback messages must not cover the canvas the prototype is played on. */
+body.play .status {
+  inset: auto 0 0;
+  padding: 8px 12px;
+  background: var(--bar);
+  color: var(--bar-text);
+  pointer-events: none;
 }
 
 body.index {

@@ -6,7 +6,7 @@ use clap::Parser;
 use fanta_site::{FontSource, RuntimeAssets, SiteOptions};
 
 /// Export a Fanta project as a static website: one read-only page per design
-/// page, ready for any static host.
+/// page and a page that plays the prototype, ready for any static host.
 #[derive(Parser)]
 #[command(name = "fanta-site")]
 struct Arguments {
@@ -19,7 +19,7 @@ struct Arguments {
     /// tokens.css, and a dependency-free HTML+JS viewer. Needs no --runtime.
     #[arg(long)]
     plain: bool,
-    /// Built @fanta/runtime package directory, containing dist/, src/ and site/.
+    /// Built fanta-runtime package directory, containing dist/ and src/.
     #[arg(long, required_unless_present = "plain")]
     runtime: Option<PathBuf>,
     /// Directory of font files that may be published with the site (repeatable).
@@ -72,7 +72,7 @@ fn main() -> Result<()> {
         .context("--runtime is required unless --plain is given")?;
     let assets = RuntimeAssets::read(runtime).with_context(|| {
         format!(
-            "--runtime must point at a built @fanta/runtime package from Fanta-JS (looked in {})",
+            "--runtime must point at a built fanta-runtime package from Fanta-JS (looked in {})",
             runtime.display()
         )
     })?;

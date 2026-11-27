@@ -490,14 +490,23 @@ fn validate_document(
     if document
         .flow_start
         .is_some_and(|id| !document.scene.contains(id))
-        || document
-            .flows
-            .iter()
-            .any(|flow| !document.scene.contains(flow.start))
     {
         return Err(source_error(
             "flows",
             "prototype flow references a missing starting frame",
+        ));
+    }
+    if let Some(flow) = document
+        .flows
+        .iter()
+        .find(|flow| !document.scene.contains(flow.start))
+    {
+        return Err(source_error(
+            "flows",
+            format!(
+                "prototype flow {:?} references a missing starting frame",
+                flow.name
+            ),
         ));
     }
     for (id, rule) in &document.styles.rules {
