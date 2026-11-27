@@ -1046,7 +1046,7 @@ pub(crate) const MAX_SLUG_LEN: usize = 48;
 /// alphanumerics kept, every other run of characters collapsed to a single
 /// `-`, trimmed at both ends, capped at [`MAX_SLUG_LEN`]. A name with nothing
 /// usable (empty, all emoji, …) becomes `fallback`.
-pub(crate) fn slugify(name: &str, fallback: &str) -> String {
+pub fn slugify(name: &str, fallback: &str) -> String {
     let mut slug = String::new();
     let mut pending_separator = false;
     for character in name.chars() {

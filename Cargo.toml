@@ -44,6 +44,7 @@ members = [
     "crates/fanta-api",
     "crates/fanta-bundle",
     "crates/fanta-canvas",
+    "crates/fanta-codegen",
     "crates/fanta-design-ops",
     "crates/fanta-doc",
     "crates/fanta-fig-interop",
@@ -266,6 +267,7 @@ fanta-format = { path = "crates/fanta-format" }
 fanta-headless = { path = "crates/fanta-headless" }
 fanta-bundle = { path = "crates/fanta-bundle" }
 fanta-canvas = { path = "crates/fanta-canvas" }
+fanta-codegen = { path = "crates/fanta-codegen" }
 fanta-present = { path = "crates/fanta-present" }
 fanta-render = { path = "crates/fanta-render" }
 fanta-runtime = { path = "crates/fanta-runtime" }
