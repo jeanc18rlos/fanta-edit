@@ -34,13 +34,24 @@ The IR is built once from the settled document and both emitters read it:
   text, visible, mode_pins, instance, children, findings }`
 
 Naming: the last `/` segment of the set or definition name, PascalCase,
-unique. Levels per R4. Variants: each member's tree is aligned with the
-default member by the rule `componentize` uses (same kinds, same child
+unique ignoring case (folders on macOS and Windows and Storybook ids ignore
+it), and never an identifier the generated files declare themselves (`App`,
+`Default`, `Meta`, `Story`, `StoryObj`, another name's `<Name>Props`).
+Story exports are unique by story id. Design names reach the code only as
+string literals. Levels per R4. Variants: each member's tree is aligned with
+the default member by the rule `componentize` uses (same kinds, same child
 order); aligned members become one tree with per-member class sets emitted
-through `cva`; members that do not align become a switch, with a finding.
+through `cva`, and values that differ (plain text, image sources, vector
+geometry, nested instances' props) picked per member. A vector painted in
+one colour draws in `currentColor` with that colour as a class, so variants
+and pseudo-classes change it. Nested instances must be of the same
+component, rich text must match and vectors must have the same paths;
+members that do not align become a switch, with a finding.
 Instances: axis values and `prop_values` become props; an override on a node
 a text or boolean property drives becomes that prop; any other override
-inlines the expanded instance (`expand_instance`), with a finding.
+inlines the expanded instance (`expand_instance`), with a finding. A button
+with no text or image inside gets an `aria-label`: the layer's `label`
+metadata, else the component's name (for its root) or the layer's name.
 
 ### Theme
 
@@ -98,8 +109,15 @@ included): `src/lib/golden-frame.tsx` reads the box from `stories.json`, so
 the CLI can correct sizes from the rendered goldens without touching the
 stories. Interaction variants are rendered with their explicit prop, so the
 golden test needs no pointer. A story per mode of each collection the
-component or screen uses (other than the one `:root` carries) applies the
-mode class; a root that pins a collection's mode gets none for it.
+component or screen reads through custom properties (other than the one
+`:root` carries) applies the mode class; a root that pins a collection's
+mode gets none for it. Modes pinned around a root (a page, a section, the
+component set's frame) are inherited as on the canvas: a screen's root
+carries their classes, a component's stories apply them (and their golden
+requests name them), and neither gets stories for those collections. Text
+content, visibility and images bound to variables are written as the value
+the canvas shows, so they give no mode stories and get a finding when their
+variable changes by mode.
 
 ### Tests in the package
 

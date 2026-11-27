@@ -204,6 +204,8 @@ pub(crate) struct CodeNode {
     pub action: Option<NodeAction>,
     /// Rendered as a `<button>`.
     pub button: bool,
+    /// The button's accessible name when nothing inside it is text.
+    pub label: Option<String>,
     /// Has absolutely positioned children, so it is their containing block.
     pub positioned_children: bool,
     pub children: Vec<CodeNode>,
@@ -236,6 +238,17 @@ pub(crate) struct TextContent {
     pub prop: Option<String>,
     /// The content in runs; a run without declarations is plain text.
     pub runs: Vec<TextRun>,
+}
+
+impl TextContent {
+    /// One run in the base style.
+    pub fn is_plain(&self) -> bool {
+        matches!(self.runs.as_slice(), [run] if run.declarations.is_empty())
+    }
+
+    pub fn text(&self) -> String {
+        self.runs.iter().map(|run| run.text.as_str()).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -436,6 +449,7 @@ impl CodeNode {
             mode_classes: Vec::new(),
             action: None,
             button: false,
+            label: None,
             positioned_children: false,
             children: Vec::new(),
         }
@@ -451,11 +465,33 @@ impl CodeNode {
         self.declare(property, Value::Literal(value.into()));
     }
 
-    /// Whether `other` renders with the same elements, so the two differ
-    /// only in classes.
+    /// Whether `other` has this node's structure, the rule `componentize`
+    /// uses: the same kinds of elements in the same order. One tree then
+    /// renders both, with classes and values picked per member.
     pub fn aligns_with(&self, other: &CodeNode) -> bool {
-        self.element == other.element
-            && self.background_image == other.background_image
+        let same_kind = match (&self.element, &other.element) {
+            (Element::Box, Element::Box)
+            | (Element::Image { .. }, Element::Image { .. })
+            | (Element::Raster { .. }, Element::Raster { .. }) => true,
+            // A text picked per member is plain; rich text has to match.
+            (Element::Text(left), Element::Text(right)) => {
+                left.prop == right.prop
+                    && (left.runs == right.runs || (left.is_plain() && right.is_plain()))
+            }
+            (Element::Svg { paths: left, .. }, Element::Svg { paths: right, .. }) => {
+                left.len() == right.len()
+                    && left.iter().zip(right).all(|(left, right)| {
+                        left.fill.is_some() == right.fill.is_some()
+                            && left.stroke.is_some() == right.stroke.is_some()
+                    })
+            }
+            (Element::Instance(left), Element::Instance(right)) => {
+                left.component == right.component
+            }
+            _ => false,
+        };
+        same_kind
+            && self.background_image.is_some() == other.background_image.is_some()
             && self.visible_prop == other.visible_prop
             && self.slot == other.slot
             && self.action == other.action
@@ -609,7 +645,10 @@ pub(crate) fn build(
         entries: Vec::new(),
         by_component: BTreeMap::new(),
         screens: Vec::new(),
-        names: BTreeSet::new(),
+        names: RESERVED_NAMES
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect(),
         asset_files: BTreeMap::new(),
         files: BTreeMap::new(),
         file_names: BTreeSet::new(),
@@ -1102,25 +1141,39 @@ impl Builder<'_> {
         self.screens.sort_by_key(|screen| screen.route != "/");
     }
 
+    /// A component or screen name no other takes, ignoring case: folders on
+    /// macOS and Windows and Storybook ids do. It also declares `<Name>Props`.
     fn allocate_name(&mut self, name: &str, fallback: &str) -> String {
         let base = pascal_case(name, fallback);
         let name = first_free(
-            |candidate| self.names.contains(candidate),
+            |candidate| {
+                self.names.contains(&candidate.to_ascii_lowercase())
+                    || self
+                        .names
+                        .contains(&format!("{candidate}Props").to_ascii_lowercase())
+            },
             |attempt| numbered(&base, attempt),
         );
-        self.names.insert(name.clone());
+        self.names.insert(name.to_ascii_lowercase());
+        self.names
+            .insert(format!("{name}Props").to_ascii_lowercase());
         name
     }
 
     fn component(&mut self, index: usize) -> CodeComponent {
         let wiring = self.entries[index].wiring.clone();
         let interactive = self.entries[index].interactive;
+        let design_name = &self.entries[index].design_name;
+        let label = match design_name.rsplit('/').next().map(str::trim) {
+            Some(last) if !last.is_empty() => last.to_owned(),
+            _ => self.entries[index].name.clone(),
+        };
         let mut members = Vec::new();
         for (member_index, member) in self.entries[index].members.clone().into_iter().enumerate() {
             let Some(root_id) = self.doc.components.def(member).map(|def| def.root) else {
                 continue;
             };
-            let root = self
+            let mut root = self
                 .node(
                     root_id,
                     Context::scene(Some(&wiring), interactive),
@@ -1131,6 +1184,17 @@ impl Builder<'_> {
             if interactive && let Some(node) = self.doc.scene.get(root_id) {
                 let size = self.node_box(node, root_id).1;
                 self.target_size(root_id, size);
+            }
+            // A button with nothing to read is named after the component,
+            // not after its variant layer.
+            if root.label.is_some() {
+                root.label = Some(
+                    self.doc
+                        .scene
+                        .get(root_id)
+                        .and_then(meta_label)
+                        .unwrap_or_else(|| label.clone()),
+                );
             }
             members.push(Member {
                 values: self.entries[index].member_values[member_index].clone(),
@@ -1177,7 +1241,7 @@ impl Builder<'_> {
             ));
         }
         let title = component.title();
-        let mut exports = BTreeSet::new();
+        let mut exports = taken_story_ids(&title, &component.name);
         let mut stories = Vec::new();
         for (member_index, member) in component.members.iter().enumerate() {
             let export = if component.axes.is_empty() {
@@ -1213,12 +1277,18 @@ impl Builder<'_> {
         let name = self.screens[index].name.clone();
         let route = self.screens[index].route.clone();
         self.links.clear();
-        let root = self
+        let mut root = self
             .node(frame, Context::scene(None, false), &Place::root())
             .unwrap_or_else(|| CodeNode::new(frame, &name));
+        // The page or section around the frame pins these on the canvas.
+        for (collection, mode) in self.inherited_pins(frame) {
+            if let Some(class) = self.theme.mode_class(collection, mode) {
+                root.mode_classes.push(class);
+            }
+        }
         self.accessibility(frame);
         let links = std::mem::take(&mut self.links);
-        let mut exports = BTreeSet::new();
+        let mut exports = taken_story_ids(&format!("Screens/{name}"), &name);
         let stories = self.stories(
             &format!("Screens/{name}"),
             "Default",
@@ -1236,27 +1306,47 @@ impl Builder<'_> {
     }
 
     /// A story per member or screen, and one more per mode of every
-    /// collection the subtree uses with more than one mode.
+    /// collection the code reads through custom properties and nothing pins.
+    /// `ids` holds the story ids the file already uses.
     fn stories(
-        &self,
+        &mut self,
         title: &str,
         export: &str,
         node: NodeId,
         member: Option<usize>,
-        exports: &mut BTreeSet<String>,
+        ids: &mut BTreeSet<String>,
     ) -> Vec<Story> {
         let frame = self.frame(node);
+        let own_pins = self
+            .doc
+            .scene
+            .get(node)
+            .map(|root| self.pins(root))
+            .unwrap_or_default();
+        let inherited = self.inherited_pins(node);
+        // A screen's root carries the modes pinned around it as classes; a
+        // component's stories apply them around it, as the canvas does.
+        let applied = if member.is_some() {
+            inherited.clone()
+        } else {
+            BTreeMap::new()
+        };
+        let applied_classes: Vec<String> = applied
+            .iter()
+            .filter_map(|(collection, mode)| self.theme.mode_class(*collection, *mode))
+            .collect();
         let mut stories = Vec::new();
         let mut add = |export: String,
                        modes: BTreeMap<VariableCollectionId, ModeId>,
                        mode_classes: Vec<String>| {
             let export = first_free(
-                |candidate| exports.contains(candidate),
+                |candidate| ids.contains(&story_id(title, candidate)),
                 |attempt| numbered(&export, attempt),
             );
-            exports.insert(export.clone());
+            let id = story_id(title, &export);
+            ids.insert(id.clone());
             stories.push(Story {
-                id: story_id(title, &export),
+                id,
                 export,
                 node,
                 member,
@@ -1265,21 +1355,15 @@ impl Builder<'_> {
                 frame,
             });
         };
-        add(export.to_owned(), BTreeMap::new(), Vec::new());
+        add(export.to_owned(), applied.clone(), applied_classes.clone());
         let mut visited = BTreeSet::new();
         let mut collections = BTreeSet::new();
-        self.collections_used(node, &mut visited, &mut collections);
-        // A root that pins a collection's mode shows only that mode.
-        if let Some(group) = self
-            .doc
-            .scene
-            .get(node)
-            .and_then(|root| root.data.as_group())
-        {
-            for pinned in group.explicit_modes.keys() {
-                collections.remove(pinned);
-            }
-        }
+        let mut baked = Vec::new();
+        self.collections_used(node, &mut visited, &mut collections, &mut baked);
+        // A pinned collection shows only its pinned mode, in code and golden.
+        collections.retain(|collection| {
+            !own_pins.contains_key(collection) && !inherited.contains_key(collection)
+        });
         for collection_id in collections {
             let (Some(collection), Some(names)) = (
                 self.doc.variables.collections.get(&collection_id),
@@ -1294,25 +1378,103 @@ impl Builder<'_> {
                 let Some(class) = self.theme.mode_class(collection_id, mode.id) else {
                     continue;
                 };
+                let mut modes = applied.clone();
+                modes.insert(collection_id, mode.id);
+                let mut mode_classes = applied_classes.clone();
+                mode_classes.push(class);
                 add(
                     format!(
                         "{export}{}{}",
                         pascal_case(&collection.name, "Collection"),
                         pascal_case(&mode.name, "Mode")
                     ),
-                    BTreeMap::from([(collection_id, mode.id)]),
-                    vec![class],
+                    modes,
+                    mode_classes,
                 );
             }
+        }
+        for (id, property, variable) in baked {
+            let mut collections = BTreeSet::new();
+            self.variable_collections(variable, &mut collections);
+            let changes_by_mode = collections.iter().any(|collection| {
+                self.doc
+                    .variables
+                    .collections
+                    .get(collection)
+                    .is_some_and(|collection| collection.modes.len() > 1)
+            });
+            let Some(variable) = self.doc.variables.variable(variable) else {
+                continue;
+            };
+            if !changes_by_mode {
+                continue;
+            }
+            let what = match property {
+                BoundProp::TextContent => "text",
+                BoundProp::Visible => "visibility",
+                _ => "image",
+            };
+            self.findings.push(Finding::new(
+                Some(id),
+                APPROXIMATED,
+                format!(
+                    "Its {what} is bound to \"{}\", which changes by mode; the generated code keeps the value the canvas shows",
+                    variable.name
+                ),
+            ));
         }
         stories
     }
 
+    /// The modes `node` pins that are modes of their collections, the pins
+    /// the engine honors.
+    fn pins(&self, node: &CanvasNode) -> BTreeMap<VariableCollectionId, ModeId> {
+        let Some(group) = node.data.as_group() else {
+            return BTreeMap::new();
+        };
+        group
+            .explicit_modes
+            .iter()
+            .filter(|(collection, mode)| {
+                self.doc
+                    .variables
+                    .collections
+                    .get(collection)
+                    .is_some_and(|collection| collection.has_mode(**mode))
+            })
+            .map(|(collection, mode)| (*collection, *mode))
+            .collect()
+    }
+
+    /// The modes the frames around `node` pin for the collections `node`
+    /// does not pin itself, the nearest pin winning, as the engine resolves
+    /// them.
+    fn inherited_pins(&self, node: NodeId) -> BTreeMap<VariableCollectionId, ModeId> {
+        let own = self
+            .doc
+            .scene
+            .get(node)
+            .map(|node| self.pins(node))
+            .unwrap_or_default();
+        let mut inherited = BTreeMap::new();
+        for ancestor in self.doc.scene.ancestors_of(node) {
+            for (collection, mode) in self.pins(ancestor) {
+                if !own.contains_key(&collection) {
+                    inherited.entry(collection).or_insert(mode);
+                }
+            }
+        }
+        inherited
+    }
+
+    /// The collections the code under `root` reads through custom
+    /// properties; `baked` gets the bindings it writes as values instead.
     fn collections_used(
         &self,
         root: NodeId,
         visited: &mut BTreeSet<NodeId>,
         collections: &mut BTreeSet<VariableCollectionId>,
+        baked: &mut Vec<(NodeId, BoundProp, VariableId)>,
     ) {
         if !visited.insert(root) {
             return;
@@ -1321,13 +1483,17 @@ impl Builder<'_> {
             let Some(node) = self.doc.scene.get(id) else {
                 continue;
             };
-            for variable in node.bindings.values() {
-                self.variable_collections(*variable, collections);
+            for (property, variable) in &node.bindings {
+                if reads_custom_property(*property) {
+                    self.variable_collections(*variable, collections);
+                } else {
+                    baked.push((id, *property, *variable));
+                }
             }
             if let NodeData::Instance(instance) = &node.data
                 && let Some(resolved) = resolved_component(&self.doc.components, instance)
             {
-                self.collections_used(resolved.resolved_root, visited, collections);
+                self.collections_used(resolved.resolved_root, visited, collections, baked);
             }
         }
     }
@@ -1390,6 +1556,14 @@ impl Builder<'_> {
         node.id = id;
         let mut code = CodeNode::new(id, &node.name);
         code.hidden = node.flags.contains(NodeFlags::HIDDEN);
+        // The canvas draws a bound visibility, not the flag; an expansion
+        // has already applied it.
+        if matches!(context.source, Source::Scene)
+            && let Some(variable) = node.bindings.get(&BoundProp::Visible)
+            && let Some(ResolvedVarValue::Boolean { value }) = self.resolve(*variable, id)
+        {
+            code.hidden = !value;
+        }
         let wiring = context.wiring.and_then(|wiring| wiring.get(&id)).cloned();
         if let Some(wiring) = &wiring {
             code.visible_prop = wiring.visible.clone();
@@ -1510,7 +1684,32 @@ impl Builder<'_> {
         code.button = clickable
             && !context.inside_button
             && matches!(code.element, Element::Box | Element::Text(_));
+        if code.button && !self.names_itself(id, &mut BTreeSet::new()) {
+            code.label = Some(meta_label(&node).unwrap_or_else(|| node.name.clone()));
+        }
         Some(code)
+    }
+
+    /// Whether the design under `id` holds text or an image with alternative
+    /// text, which name a button for screen readers.
+    fn names_itself(&self, id: NodeId, visited: &mut BTreeSet<NodeId>) -> bool {
+        if !visited.insert(id) {
+            return false;
+        }
+        self.doc.scene.descendants_of(id).any(|descendant| {
+            let Some(node) = self.doc.scene.get(descendant) else {
+                return false;
+            };
+            match &node.data {
+                NodeData::Text(text) => {
+                    !node.flags.contains(NodeFlags::HIDDEN) && !text.content.trim().is_empty()
+                }
+                NodeData::Bitmap(_) => !alt_text(node).trim().is_empty(),
+                NodeData::Instance(instance) => resolved_component(&self.doc.components, instance)
+                    .is_some_and(|resolved| self.names_itself(resolved.resolved_root, visited)),
+                _ => false,
+            }
+        })
     }
 
     /// The node's box in its own coordinates: origin and size.
@@ -1864,38 +2063,36 @@ impl Builder<'_> {
         }
         let d = vector.path.to_svg_d();
         let even_odd = vector.path.fill_rule == FillRule::EvenOdd;
-        let mut paths = Vec::new();
+        let paint = |this: &Self, property: BoundProp, color: Color| match node
+            .bindings
+            .get(&property)
+            .map(|variable| this.token_value(*variable, TokenGroup::Color))
+        {
+            Some(value) if value != Value::Literal(String::new()) => value,
+            _ => Value::Literal(css_color(color)),
+        };
+        let mut fills = Vec::new();
         for (index, fill) in vector.fills.iter().enumerate() {
-            match fill {
-                Fill::Solid { color, blend } => {
-                    if *blend != BlendMode::Normal {
-                        self.approximate(node.id, "a per-paint blend mode draws as normal");
-                    }
-                    let color = match node.bindings.get(&BoundProp::FillColor {
-                        index: index as u16,
-                    }) {
-                        Some(variable) => self
-                            .css_variable(*variable)
-                            .unwrap_or_else(|| css_color(*color)),
-                        None => css_color(*color),
-                    };
-                    paths.push(SvgPath {
-                        d: d.clone(),
-                        fill: Some(color),
-                        even_odd,
-                        stroke: None,
-                    });
-                }
-                _ => {
-                    self.raster(
-                        code,
-                        node.id,
-                        "A vector filled with a gradient, image or pattern",
-                    );
-                    return;
-                }
+            let Fill::Solid { color, blend } = fill else {
+                self.raster(
+                    code,
+                    node.id,
+                    "A vector filled with a gradient, image or pattern",
+                );
+                return;
+            };
+            if *blend != BlendMode::Normal {
+                self.approximate(node.id, "a per-paint blend mode draws as normal");
             }
+            fills.push(paint(
+                self,
+                BoundProp::FillColor {
+                    index: index as u16,
+                },
+                *color,
+            ));
         }
+        let mut strokes = Vec::new();
         for (index, stroke) in vector.strokes.iter().enumerate() {
             let Fill::Solid { color, .. } = &stroke.paint else {
                 self.raster(code, node.id, "A vector stroked with a gradient or image");
@@ -1907,20 +2104,41 @@ impl Builder<'_> {
                     "an inside or outside stroke on a vector is drawn centered",
                 );
             }
-            let color = match node.bindings.get(&BoundProp::StrokeColor {
-                index: index as u16,
-            }) {
-                Some(variable) => self
-                    .css_variable(*variable)
-                    .unwrap_or_else(|| css_color(*color)),
-                None => css_color(*color),
-            };
+            strokes.push(paint(
+                self,
+                BoundProp::StrokeColor {
+                    index: index as u16,
+                },
+                *color,
+            ));
+        }
+        // One paint for every path becomes the element's text color, so a
+        // variant or a pseudo-class changes it like any other class.
+        let shared = fills
+            .first()
+            .or(strokes.first())
+            .filter(|first| fills.iter().chain(&strokes).all(|paint| paint == *first))
+            .cloned();
+        let color = |paint: &Value| match &shared {
+            Some(_) => "currentColor".to_owned(),
+            None => self.css_value(paint),
+        };
+        let mut paths: Vec<SvgPath> = fills
+            .iter()
+            .map(|fill| SvgPath {
+                d: d.clone(),
+                fill: Some(color(fill)),
+                even_odd,
+                stroke: None,
+            })
+            .collect();
+        for (stroke, paint) in vector.strokes.iter().zip(&strokes) {
             paths.push(SvgPath {
                 d: d.clone(),
                 fill: None,
                 even_odd,
                 stroke: Some(SvgStroke {
-                    color,
+                    color: color(paint),
                     width: stroke.width,
                     cap: match stroke.cap {
                         StrokeCap::Butt => "butt",
@@ -1945,6 +2163,9 @@ impl Builder<'_> {
             ],
             paths,
         };
+        if let Some(shared) = shared {
+            code.declare(Property::Color, shared);
+        }
         code.literal(Property::Overflow, "visible");
         self.effects(code, node, ShadowTarget::Filter);
     }
@@ -2886,34 +3107,58 @@ impl Builder<'_> {
                 Some(ResolvedVarValue::Float { value }) => value.clamp(0.0, 1.0),
                 _ => f64::from(node.opacity.get()),
             };
-            let mut background = None;
-            for ancestor in doc.scene.ancestors_of(id) {
-                if let NodeData::Group(group) = &ancestor.data {
-                    let count =
-                        usize::from(group.background.is_some()) + group.background_fills.len();
-                    let top = group.background_fills.last().or(group.background.as_ref());
-                    match top {
-                        Some(Fill::Solid { color, .. }) => {
-                            let index = (count.saturating_sub(1)) as u16;
-                            let color = match ancestor
-                                .bindings
-                                .get(&BoundProp::FillColor { index })
-                                .and_then(|variable| self.resolve(*variable, ancestor.id))
-                            {
-                                Some(ResolvedVarValue::Color { value }) => value,
-                                _ => *color,
-                            };
-                            background = Some(composite(color, Color::WHITE));
-                            break;
-                        }
-                        Some(_) => break,
-                        None => opacity *= f64::from(ancestor.opacity.get()),
+            // Fills from the nearest down: translucent solids stack until an
+            // opaque one; any other paint leaves the background unknown.
+            let mut translucent = Vec::new();
+            let mut opaque = None;
+            let mut known = true;
+            'ancestors: for ancestor in doc.scene.ancestors_of(id) {
+                let NodeData::Group(group) = &ancestor.data else {
+                    continue;
+                };
+                let fills: Vec<&Fill> = group
+                    .background
+                    .iter()
+                    .chain(group.background_fills.iter())
+                    .collect();
+                if fills.is_empty() {
+                    opacity *= f64::from(ancestor.opacity.get());
+                    continue;
+                }
+                for (index, fill) in fills.iter().enumerate().rev() {
+                    let Fill::Solid { color, .. } = fill else {
+                        known = false;
+                        break 'ancestors;
+                    };
+                    let color = match ancestor
+                        .bindings
+                        .get(&BoundProp::FillColor {
+                            index: index as u16,
+                        })
+                        .and_then(|variable| self.resolve(*variable, ancestor.id))
+                    {
+                        Some(ResolvedVarValue::Color { value }) => value,
+                        _ => *color,
+                    };
+                    if color.a == u8::MAX {
+                        opaque = Some(color);
+                        break 'ancestors;
+                    }
+                    if color.a > 0 {
+                        translucent.push(color);
                     }
                 }
             }
-            let Some(background) = background.or(Some(Color::WHITE)) else {
+            if !known {
                 continue;
-            };
+            }
+            // Nothing opaque behind it: the page the design is shown on.
+            let background = translucent
+                .iter()
+                .rev()
+                .fold(opaque.unwrap_or(Color::WHITE), |below, above| {
+                    composite(*above, below)
+                });
             foreground.a = (f64::from(foreground.a) * opacity)
                 .round()
                 .clamp(0.0, 255.0) as u8;
@@ -2965,14 +3210,34 @@ enum ShadowTarget {
     Filter,
 }
 
-const RESERVED_PROPS: [&str; 7] = [
+/// Names a component's props may not take: React's own, and the names the
+/// component file declares or imports, which a parameter would shadow.
+const RESERVED_PROPS: [&str; 13] = [
     "className",
     "props",
     "ids",
+    "member",
     "key",
     "ref",
     "children",
     "style",
+    "cn",
+    "cva",
+    "navigate",
+    "fantaIds",
+    "fantaMembers",
+];
+
+/// Identifiers the generated files declare or import beside component and
+/// screen names: `App.tsx`, the stories files and the component files.
+const RESERVED_NAMES: [&str; 7] = [
+    "App",
+    "Default",
+    "Meta",
+    "Story",
+    "StoryObj",
+    "ComponentPropsWithoutRef",
+    "ReactNode",
 ];
 
 const RESERVED_WORDS: [&str; 46] = [
@@ -3107,6 +3372,25 @@ fn pseudo_state(value: &str) -> Option<PseudoState> {
     }
 }
 
+/// Whether the code reads a binding of `property` through its custom
+/// property, so a mode class changes it. Text content, visibility and images
+/// are written as the value the canvas shows.
+fn reads_custom_property(property: BoundProp) -> bool {
+    !matches!(
+        property,
+        BoundProp::TextContent | BoundProp::Visible | BoundProp::ImageFill { .. }
+    )
+}
+
+/// Story ids no export may take: those of the identifiers a stories file
+/// declares or imports itself.
+fn taken_story_ids(title: &str, name: &str) -> BTreeSet<String> {
+    [name, "Meta", "Story", "StoryObj"]
+        .into_iter()
+        .map(|identifier| story_id(title, identifier))
+        .collect()
+}
+
 fn has_click(node: &CanvasNode) -> bool {
     node.reactions
         .iter()
@@ -3169,6 +3453,13 @@ fn alt_text(node: &CanvasNode) -> String {
         .get("alt")
         .and_then(serde_json::Value::as_str)
         .map_or_else(|| node.name.clone(), str::to_owned)
+}
+
+fn meta_label(node: &CanvasNode) -> Option<String> {
+    node.meta
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
 }
 
 fn text_decorations(code: &mut CodeNode, style: &TextStyle) {

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fanta_codegen::{
-    CONTRAST, Generation, INSTANCE_INLINED, Options, RASTERIZED, TARGET_SIZE, Target,
+    APPROXIMATED, CONTRAST, Generation, INSTANCE_INLINED, Options, RASTERIZED, TARGET_SIZE, Target,
     VARIANT_SWITCH, generate,
 };
 use fanta_doc::{
@@ -110,6 +110,177 @@ impl Design {
             .apply(Operation::DefineComponent { def: Box::new(def) })
             .expect("define a component");
     }
+
+    fn new() -> Self {
+        Self {
+            doc: Doc::new(),
+            next: 0,
+        }
+    }
+
+    fn page(&mut self, name: &str, group: GroupNode) -> NodeId {
+        let id = self.frame(None, name, group, |_| {});
+        self.doc.add_page(id);
+        id
+    }
+
+    fn collection(
+        &mut self,
+        id: u128,
+        name: &str,
+        modes: &[(u128, &str)],
+    ) -> (VariableCollectionId, Vec<ModeId>) {
+        let collection = VariableCollectionId::from_u128(id);
+        let modes: Vec<Mode> = modes
+            .iter()
+            .map(|(id, name)| Mode {
+                id: ModeId::from_u128(*id),
+                name: (*name).into(),
+            })
+            .collect();
+        let ids = modes.iter().map(|mode| mode.id).collect();
+        self.doc
+            .apply(Operation::CreateVariableCollection {
+                collection: Box::new(VariableCollection {
+                    id: collection,
+                    name: name.into(),
+                    default_mode: modes[0].id,
+                    modes,
+                    variable_order: Vec::new(),
+                }),
+            })
+            .expect("create a collection");
+        (collection, ids)
+    }
+
+    fn variable(
+        &mut self,
+        id: u128,
+        collection: VariableCollectionId,
+        name: &str,
+        ty: VariableType,
+        values: Vec<(ModeId, VarValue)>,
+    ) -> VariableId {
+        let id = VariableId::from_u128(id);
+        self.doc
+            .apply(Operation::CreateVariable {
+                variable: Box::new(Variable {
+                    id,
+                    collection,
+                    name: name.into(),
+                    ty,
+                    values_by_mode: values.into_iter().collect(),
+                    scopes: Vec::new(),
+                    options: Vec::new(),
+                }),
+            })
+            .expect("create a variable");
+        id
+    }
+
+    /// A component set in a frame `group` under `parent`: one member per
+    /// entry of `values` (a value per axis), its root made by `member`.
+    fn variant_set(
+        &mut self,
+        parent: NodeId,
+        id: u128,
+        name: &str,
+        group: GroupNode,
+        axes: &[&str],
+        values: &[&[&str]],
+        mut member: impl FnMut(&mut Design, NodeId, String, &[&str], usize) -> NodeId,
+    ) -> Vec<ComponentId> {
+        let set = ComponentId::from_u128(id);
+        let frame = self.frame(Some(parent), name, group, |_| {});
+        let mut members = Vec::new();
+        for (index, member_values) in values.iter().enumerate() {
+            let member_name = axes
+                .iter()
+                .zip(member_values.iter())
+                .map(|(axis, value)| format!("{axis}={value}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let root = member(self, frame, member_name.clone(), member_values, index);
+            let component = ComponentId::from_u128(id + 1 + index as u128);
+            let mut def = ComponentDef::new(component, root, member_name);
+            def.variant_of = Some(ComponentSetMembership {
+                set,
+                axis_values: axes
+                    .iter()
+                    .zip(member_values.iter())
+                    .map(|(axis, value)| ((*axis).to_owned(), (*value).to_owned()))
+                    .collect(),
+            });
+            self.define(def);
+            members.push(component);
+        }
+        let axes = axes
+            .iter()
+            .enumerate()
+            .map(|(axis, name)| {
+                let mut axis_values: Vec<String> = Vec::new();
+                for member_values in values {
+                    let value = member_values[axis].to_owned();
+                    if !axis_values.contains(&value) {
+                        axis_values.push(value);
+                    }
+                }
+                VariantAxis {
+                    name: (*name).into(),
+                    values: axis_values,
+                }
+            })
+            .collect();
+        self.doc
+            .apply(Operation::DefineComponentSet {
+                set: Box::new(ComponentSet {
+                    id: set,
+                    name: name.into(),
+                    axes,
+                    members: members.clone(),
+                    default_variant: members[0],
+                    root: Some(frame),
+                }),
+            })
+            .expect("define a component set");
+        members
+    }
+}
+
+fn set_frame() -> GroupNode {
+    GroupNode {
+        clip_size: Some([600.0, 200.0]),
+        ..GroupNode::default()
+    }
+}
+
+fn screen_frame() -> GroupNode {
+    GroupNode {
+        clip_size: Some([390.0, 844.0]),
+        background: Some(Fill::solid(Color::WHITE)),
+        ..GroupNode::default()
+    }
+}
+
+/// A member root: a hugging row with `fill`, placed by its index.
+fn member_root(
+    design: &mut Design,
+    set: NodeId,
+    name: String,
+    index: usize,
+    fill: Color,
+) -> NodeId {
+    design.frame(
+        Some(set),
+        &name,
+        GroupNode {
+            clip_size: Some([80.0, 40.0]),
+            background: Some(Fill::solid(fill)),
+            auto_layout: Some(row([8.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |node| node.transform = Transform2D::translation(index as f64 * 100.0, 0.0),
+    )
 }
 
 fn text(content: &str, size: [f64; 2], style: TextStyle, resize: TextAutoResize) -> TextNode {
@@ -1292,4 +1463,653 @@ fn native_is_refused_until_it_exists() {
         ..options()
     };
     assert!(generate(&design_system(), &assets(), &options, None).is_err());
+}
+
+fn quoted(text: &str) -> String {
+    serde_json::to_string(text).expect("a JSON string")
+}
+
+/// Design names reach the code only as string literals: an axis name with
+/// template-literal syntax, and a layer name with a double quote.
+#[test]
+fn design_names_stay_string_literals() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    let axis = "$${{globalThis.pwned=1}`\\";
+    design.variant_set(
+        components,
+        900,
+        "Chip",
+        set_frame(),
+        &[axis],
+        &[&["A"], &["B"]],
+        |design, set, name, _, index| {
+            let fill = if index == 0 {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            };
+            member_root(design, set, name, index, fill)
+        },
+    );
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let photo = AssetId::from_u128(7100);
+    design.add(
+        Some(home),
+        "MacBook 16\" hero",
+        NodeData::Bitmap(BitmapNode {
+            asset: photo,
+            natural_size: [10, 10],
+            local_size: [100.0, 100.0],
+            crop: None,
+            fit: ImageFitMode::Fill,
+            tint: None,
+        }),
+        |_| {},
+    );
+    let assets = BTreeMap::from([(photo, HERO_BYTES.to_vec())]);
+    let generation = generate(&design.doc, &assets, &options(), None).expect("generate");
+
+    let chip = file(&generation, "web/src/components/atoms/Chip/Chip.tsx");
+    let outside_literals = [format!("{axis}="), format!("{axis}=A"), format!("{axis}=B")]
+        .iter()
+        .fold(chip.to_owned(), |source, literal| {
+            source.replace(&quoted(literal), "")
+        });
+    assert!(!outside_literals.contains("pwned="), "{chip}");
+    let key = format!(
+        "fantaMembers[{} + globalThisPwned1] ?? 0",
+        quoted(&format!("{axis}="))
+    );
+    assert!(chip.contains(&key), "{key} in {chip}");
+    let home = file(&generation, "web/src/screens/Home/Home.tsx");
+    assert!(home.contains(r#"alt={"MacBook 16\" hero"}"#), "{home}");
+}
+
+/// Names that differ only in case, and names the generated files declare
+/// themselves, get folders, story ids and identifiers of their own.
+#[test]
+fn names_never_collide() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    for (index, name) in ["Button", "BUTTON", "Meta"].into_iter().enumerate() {
+        let root = design.frame(
+            Some(components),
+            name,
+            GroupNode {
+                clip_size: Some([40.0, 40.0]),
+                ..GroupNode::default()
+            },
+            |node| node.transform = Transform2D::translation(index as f64 * 50.0, 0.0),
+        );
+        design.define(ComponentDef::new(
+            ComponentId::from_u128(600 + index as u128),
+            root,
+            name,
+        ));
+    }
+    design.variant_set(
+        components,
+        700,
+        "Toggle",
+        set_frame(),
+        &["State"],
+        &[&["ON"], &["On"]],
+        |design, set, name, _, index| {
+            let fill = if index == 0 {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            };
+            member_root(design, set, name, index, fill)
+        },
+    );
+    let app = design.page("App", GroupNode::default());
+    for (index, name) in ["App", "Default"].into_iter().enumerate() {
+        design.frame(Some(app), name, screen_frame(), |node| {
+            node.transform = Transform2D::translation(index as f64 * 500.0, 0.0)
+        });
+    }
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    let paths: Vec<String> = generation
+        .files
+        .keys()
+        .map(|path| path.to_lowercase())
+        .collect();
+    let distinct: BTreeSet<&String> = paths.iter().collect();
+    assert_eq!(distinct.len(), paths.len(), "{paths:#?}");
+    let ids: Vec<&str> = generation
+        .goldens
+        .iter()
+        .map(|golden| golden.story.as_str())
+        .collect();
+    let distinct: BTreeSet<&str> = ids.iter().copied().collect();
+    assert_eq!(distinct.len(), ids.len(), "{ids:#?}");
+    for id in ["atoms-toggle--state-on", "atoms-toggle--state-on-2"] {
+        assert!(ids.contains(&id), "{id} in {ids:#?}");
+    }
+    for path in [
+        "web/src/components/atoms/Button/Button.tsx",
+        "web/src/components/atoms/BUTTON2/BUTTON2.tsx",
+        "web/src/components/atoms/Meta2/Meta2.tsx",
+        "web/src/screens/App2/App2.tsx",
+        "web/src/screens/Default2/Default2.tsx",
+    ] {
+        file(&generation, path);
+    }
+    let app = file(&generation, "web/src/app/App.tsx");
+    assert!(
+        app.contains("import { App2 } from \"../screens/App2/App2\";"),
+        "{app}"
+    );
+    assert!(!app.contains("import { App }"), "{app}");
+    let stories = file(&generation, "web/src/screens/Default2/Default2.stories.tsx");
+    assert!(
+        stories.contains("import { Default2 } from \"./Default2\";"),
+        "{stories}"
+    );
+    assert!(stories.contains("export const Default: Story"), "{stories}");
+}
+
+/// Modes a page or a component set's frame pins reach the code as the
+/// canvas resolves them, and those collections get no mode stories.
+#[test]
+fn modes_pinned_around_a_story_apply_to_it() {
+    let mut design = Design::new();
+    let (theme, modes) = design.collection(10, "Theme", &[(11, "Light"), (12, "Dark")]);
+    let (light, dark) = (modes[0], modes[1]);
+    let surface = design.variable(
+        20,
+        theme,
+        "Surface",
+        VariableType::Color,
+        vec![
+            (
+                light,
+                VarValue::Color {
+                    value: Color::WHITE,
+                },
+            ),
+            (
+                dark,
+                VarValue::Color {
+                    value: hex("#111827"),
+                },
+            ),
+        ],
+    );
+    design.doc.active_modes.insert(theme, light);
+    let pinned = GroupNode {
+        explicit_modes: BTreeMap::from([(theme, dark)]),
+        ..GroupNode::default()
+    };
+    let components = design.page("Components", GroupNode::default());
+    design.variant_set(
+        components,
+        800,
+        "Swatch",
+        GroupNode {
+            explicit_modes: BTreeMap::from([(theme, dark)]),
+            ..set_frame()
+        },
+        &["Size"],
+        &[&["Small"], &["Large"]],
+        |design, set, name, _, index| {
+            let side = if index == 0 { 16.0 } else { 24.0 };
+            design.frame(
+                Some(set),
+                &name,
+                GroupNode {
+                    clip_size: Some([side, side]),
+                    background: Some(Fill::solid(Color::WHITE)),
+                    ..GroupNode::default()
+                },
+                |node| {
+                    node.transform = Transform2D::translation(index as f64 * 40.0, 0.0);
+                    node.bindings
+                        .insert(BoundProp::FillColor { index: 0 }, surface);
+                },
+            )
+        },
+    );
+    let dark_screens = design.page("Dark screens", pinned);
+    design.frame(Some(dark_screens), "Home", screen_frame(), |node| {
+        node.bindings
+            .insert(BoundProp::FillColor { index: 0 }, surface);
+    });
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    let home = file(&generation, "web/src/screens/Home/Home.tsx");
+    assert!(home.contains("className=\"theme--dark "), "{home}");
+    let ids: Vec<&str> = generation
+        .goldens
+        .iter()
+        .map(|golden| golden.story.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "atoms-swatch--size-large",
+            "atoms-swatch--size-small",
+            "screens-home--default"
+        ]
+    );
+    for golden in &generation.goldens {
+        let expected = if golden.story.starts_with("atoms-") {
+            BTreeMap::from([(theme, dark)])
+        } else {
+            BTreeMap::new()
+        };
+        assert_eq!(golden.modes, expected, "{golden:?}");
+    }
+    let stories = file(
+        &generation,
+        "web/src/components/atoms/Swatch/Swatch.stories.tsx",
+    );
+    assert!(stories.contains("modes: [\"theme--dark\"]"), "{stories}");
+    let swatch = file(&generation, "web/src/components/atoms/Swatch/Swatch.tsx");
+    assert!(!swatch.contains("theme--dark"), "{swatch}");
+}
+
+/// Text content and visibility bound to a variable are written as the
+/// value the canvas shows, so no story claims a mode the code cannot show,
+/// and a finding says so.
+#[test]
+fn values_written_into_the_code_get_no_mode_stories() {
+    let mut design = Design::new();
+    let (locale, modes) = design.collection(30, "Locale", &[(31, "EN"), (32, "ES")]);
+    let greeting = design.variable(
+        40,
+        locale,
+        "Greeting",
+        VariableType::String,
+        vec![
+            (
+                modes[0],
+                VarValue::String {
+                    value: "Hello".into(),
+                },
+            ),
+            (
+                modes[1],
+                VarValue::String {
+                    value: "Hola".into(),
+                },
+            ),
+        ],
+    );
+    let promo = design.variable(
+        41,
+        locale,
+        "Promo",
+        VariableType::Boolean,
+        vec![
+            (modes[0], VarValue::Boolean { value: false }),
+            (modes[1], VarValue::Boolean { value: true }),
+        ],
+    );
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let text_node = design.text(
+        home,
+        "Greeting",
+        text(
+            "Hello",
+            [200.0, 24.0],
+            style(16.0, 400, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |node| {
+            node.bindings.insert(BoundProp::TextContent, greeting);
+        },
+    );
+    let banner = design.frame(
+        Some(home),
+        "Banner",
+        GroupNode {
+            clip_size: Some([200.0, 40.0]),
+            background: Some(Fill::solid(hex("#FDE68A"))),
+            ..GroupNode::default()
+        },
+        |node| {
+            node.transform = Transform2D::translation(0.0, 100.0);
+            node.bindings.insert(BoundProp::Visible, promo);
+        },
+    );
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    let stories = file(&generation, "web/src/screens/Home/Home.stories.tsx");
+    assert!(!stories.contains("Locale"), "{stories}");
+    let source = file(&generation, "web/src/screens/Home/Home.tsx");
+    assert!(source.contains("Hello"), "{source}");
+    assert!(!source.contains(&banner.to_string()), "{source}");
+    for (node, variable) in [(text_node, "Greeting"), (banner, "Promo")] {
+        assert!(
+            generation
+                .findings
+                .iter()
+                .any(|finding| finding.code == APPROXIMATED
+                    && finding.node.as_deref() == Some(node.to_string().as_str())
+                    && finding.message.contains(variable)),
+            "{variable} in {:#?}",
+            generation.findings
+        );
+    }
+}
+
+/// Variant values `true` and `false` reach cva as booleans, as its types
+/// require.
+#[test]
+fn boolean_variant_values_are_passed_as_booleans() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    design.variant_set(
+        components,
+        1000,
+        "Checkbox",
+        set_frame(),
+        &["Checked", "Size"],
+        &[
+            &["false", "Small"],
+            &["true", "Small"],
+            &["false", "Large"],
+            &["true", "Large"],
+        ],
+        |design, set, name, values, index| {
+            let checked = values[0] == "true";
+            let large = values[1] == "Large";
+            let side = if large { 24.0 } else { 16.0 };
+            design.frame(
+                Some(set),
+                &name,
+                GroupNode {
+                    clip_size: Some([side, side]),
+                    background: Some(Fill::solid(if checked {
+                        hex("#2563EB")
+                    } else {
+                        Color::WHITE
+                    })),
+                    corner_radius: (checked && large).then_some(4.0),
+                    ..GroupNode::default()
+                },
+                |node| node.transform = Transform2D::translation(index as f64 * 40.0, 0.0),
+            )
+        },
+    );
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    let checkbox = file(
+        &generation,
+        "web/src/components/atoms/Checkbox/Checkbox.tsx",
+    );
+    assert!(
+        checkbox.contains("rootStyles({ checked: checked === \"true\", size })"),
+        "{checkbox}"
+    );
+    assert!(
+        checkbox.contains("{ checked: true, size: \"Large\", class: \"rounded-[4px]\" }"),
+        "{checkbox}"
+    );
+    assert!(
+        checkbox.contains("checked?: \"false\" | \"true\";"),
+        "{checkbox}"
+    );
+}
+
+/// Variants with the same kinds of layers in the same order share one tree:
+/// an icon's color, a nested instance's props and a label's text are picked
+/// per member, and the interaction state keeps its pseudo-classes.
+#[test]
+fn variants_align_by_structure() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    let glyphs = design.variant_set(
+        components,
+        1100,
+        "Glyph",
+        set_frame(),
+        &["Size"],
+        &[&["Small"], &["Large"]],
+        |design, set, name, _, index| member_root(design, set, name, index, Color::WHITE),
+    );
+    design.variant_set(
+        components,
+        1200,
+        "Button",
+        set_frame(),
+        &["Size", "State"],
+        &[
+            &["Small", "Default"],
+            &["Small", "Hover"],
+            &["Large", "Default"],
+            &["Large", "Hover"],
+        ],
+        |design, set, name, values, index| {
+            let large = values[0] == "Large";
+            let hover = values[1] == "Hover";
+            let root = member_root(
+                design,
+                set,
+                name,
+                index,
+                hex(if hover { "#1D4ED8" } else { "#2563EB" }),
+            );
+            design.add(
+                Some(root),
+                "Icon",
+                NodeData::Vector(VectorNode {
+                    path: PathData::ellipse(8.0, 8.0, 8.0, 8.0),
+                    fills: vec![Fill::solid(hex(if hover { "#BFDBFE" } else { "#FFFFFF" }))].into(),
+                    ..VectorNode::default()
+                }),
+                |_| {},
+            );
+            design.instance(
+                root,
+                "Glyph",
+                glyphs[usize::from(large)],
+                [80.0, 40.0],
+                |_, _| {},
+            );
+            design.text(
+                root,
+                "Label",
+                text(
+                    if large { "Save changes" } else { "Save" },
+                    [60.0, 24.0],
+                    style(16.0, 600, Color::WHITE),
+                    TextAutoResize::WidthAndHeight,
+                ),
+                |_| {},
+            );
+            root
+        },
+    );
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    assert!(
+        !generation
+            .findings
+            .iter()
+            .any(|finding| finding.code == VARIANT_SWITCH
+                || finding.message.contains("interaction states of Button")),
+        "{:#?}",
+        generation.findings
+    );
+    let button = file(
+        &generation,
+        "web/src/components/molecules/Button/Button.tsx",
+    );
+    for expected in [
+        "group-hover:text-[#BFDBFE]",
+        "fill=\"currentColor\"",
+        "size={([undefined, undefined, \"Large\", \"Large\"] as const)[member]}",
+        "{([\"Save\", \"Save\", \"Save changes\", \"Save changes\"] as const)[member]}",
+        "const member = fantaMembers[\"Size=\" + size + \", State=\" + state] ?? 0;",
+    ] {
+        assert!(button.contains(expected), "{expected} in {button}");
+    }
+}
+
+/// R13 checks text against the solid paint behind it: not on a gradient,
+/// and a translucent fill over what lies under it.
+#[test]
+fn contrast_needs_a_solid_background() {
+    let mut design = Design::new();
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let hero = design.frame(
+        Some(home),
+        "Hero",
+        GroupNode {
+            clip_size: Some([390.0, 200.0]),
+            background: Some(Fill::Gradient {
+                gradient: Gradient::Linear {
+                    start: [0.0, 0.0],
+                    end: [1.0, 1.0],
+                    stops: vec![
+                        GradientStop {
+                            position: 0.0,
+                            color: hex("#0F172A"),
+                        },
+                        GradientStop {
+                            position: 1.0,
+                            color: hex("#1E293B"),
+                        },
+                    ],
+                },
+                blend: BlendMode::Normal,
+            }),
+            ..GroupNode::default()
+        },
+        |_| {},
+    );
+    let panel = design.frame(
+        Some(home),
+        "Panel",
+        GroupNode {
+            clip_size: Some([390.0, 200.0]),
+            background: Some(Fill::solid(hex("#111827"))),
+            ..GroupNode::default()
+        },
+        |node| node.transform = Transform2D::translation(0.0, 300.0),
+    );
+    let veil = design.frame(
+        Some(panel),
+        "Veil",
+        GroupNode {
+            clip_size: Some([390.0, 200.0]),
+            background: Some(Fill::solid(Color::rgba(255, 255, 255, 26))),
+            ..GroupNode::default()
+        },
+        |_| {},
+    );
+    let light = |content: &str| {
+        text(
+            content,
+            [200.0, 24.0],
+            style(16.0, 400, Color::WHITE),
+            TextAutoResize::WidthAndHeight,
+        )
+    };
+    design.text(hero, "On gradient", light("Welcome back"), |_| {});
+    design.text(veil, "On veil", light("Settings"), |_| {});
+    let faint = design.text(
+        home,
+        "Faint",
+        text(
+            "Terms apply.",
+            [200.0, 18.0],
+            style(12.0, 400, hex("#D1D5DB")),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |node| node.transform = Transform2D::translation(0.0, 600.0),
+    );
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    let flagged: Vec<&str> = generation
+        .findings
+        .iter()
+        .filter(|finding| finding.code == CONTRAST)
+        .filter_map(|finding| finding.node.as_deref())
+        .collect();
+    assert_eq!(
+        flagged,
+        [faint.to_string().as_str()],
+        "{:#?}",
+        generation.findings
+    );
+}
+
+/// A button with nothing to read gets an accessible name: the component's
+/// name, or the layer's `label` metadata.
+#[test]
+fn icon_only_buttons_are_named() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    design.variant_set(
+        components,
+        1300,
+        "Icons/Close",
+        set_frame(),
+        &["State"],
+        &[&["Default"], &["Hover"]],
+        |design, set, name, _, index| {
+            let fill = if index == 0 {
+                Color::WHITE
+            } else {
+                hex("#F3F4F6")
+            };
+            let root = member_root(design, set, name, index, fill);
+            design.add(
+                Some(root),
+                "X",
+                NodeData::Vector(VectorNode {
+                    path: PathData::from_svg_d("M 4 4 L 20 20 M 20 4 L 4 20").expect("a path"),
+                    strokes: vec![Stroke::solid(Color::BLACK, 2.0)].into(),
+                    ..VectorNode::default()
+                }),
+                |_| {},
+            );
+            root
+        },
+    );
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let settings = design.frame(Some(app), "Settings", screen_frame(), |node| {
+        node.transform = Transform2D::translation(500.0, 0.0)
+    });
+    let back = design.frame(
+        Some(settings),
+        "Arrow",
+        GroupNode {
+            clip_size: Some([44.0, 44.0]),
+            ..GroupNode::default()
+        },
+        |node| {
+            node.reactions.push(click(home, 9100));
+            node.meta = serde_json::json!({ "label": "Go back" });
+        },
+    );
+    design.add(
+        Some(back),
+        "Chevron",
+        NodeData::Vector(VectorNode {
+            path: PathData::from_svg_d("M 28 8 L 14 22 L 28 36").expect("a path"),
+            strokes: vec![Stroke::solid(Color::BLACK, 2.0)].into(),
+            ..VectorNode::default()
+        }),
+        |_| {},
+    );
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    let close = file(&generation, "web/src/components/atoms/Close/Close.tsx");
+    assert!(
+        close.contains("type=\"button\"\n      aria-label=\"Close\""),
+        "{close}"
+    );
+    let settings = file(&generation, "web/src/screens/Settings/Settings.tsx");
+    assert!(settings.contains("aria-label=\"Go back\""), "{settings}");
 }

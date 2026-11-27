@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::{
-    CodeComponent, CodeModule, CodeNode, Element, NodeAction, PropKind, PropValue, PseudoState,
-    Slot, TextRun, camel_case, px,
+    CodeAxis, CodeComponent, CodeModule, CodeNode, Element, InstanceUse, NodeAction, PropKind,
+    PropValue, PseudoState, Slot, SvgPath, TextContent, TextRun, camel_case, px,
 };
 use crate::tailwind::{self, Class};
 use crate::theme::{Theme, TokenGroup};
@@ -62,6 +62,7 @@ pub(crate) fn emit(
             class: ClassExpression::Static(class_names(&tailwind::classes(node))),
             id: quote(&node.id.to_string()),
             skip: node.hidden && node.visible_prop.is_none(),
+            across: Vec::new(),
         });
         let body = Emitter {
             module,
@@ -128,6 +129,14 @@ fn component_file(
     let Some(default) = component.members.get(component.default_member) else {
         return format!("export function {name}() {{\n  return null;\n}}\n");
     };
+    // A parameter would shadow a module name it shares.
+    file.identifiers.extend(
+        component
+            .axes
+            .iter()
+            .map(|axis| axis.prop.clone())
+            .chain(component.props.iter().map(|prop| prop.name.clone())),
+    );
     file.add("react", "ComponentPropsWithoutRef", true);
     file.add("../../../lib/cn", "cn", false);
 
@@ -251,6 +260,9 @@ fn aligned_body(
                     continue;
                 };
                 for position in 0..positions {
+                    if !same_payload(flat[rest][position], flat[target][position]) {
+                        unexpressed = true;
+                    }
                     let variant = state.variant(position == 0);
                     let (from, to) = (&classes[rest][position], &classes[target][position]);
                     for class in to {
@@ -304,21 +316,10 @@ fn aligned_body(
         .iter()
         .map(|member| component.member_key(member))
         .collect();
-    let key_expression = format!(
-        "`{}`",
-        component
-            .axes
-            .iter()
-            .map(|axis| format!(
-                "{}=${{{}}}",
-                axis.name.replace('`', "").replace("${", ""),
-                axis.prop
-            ))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
     let multiple = members.len() > 1;
-    let mut style_names = BTreeSet::new();
+    // The props are parameters, which would shadow a style of their name.
+    let mut style_names: BTreeSet<String> = file.identifiers.clone();
+    let mut uses_cva = false;
     let mut attributes = Vec::new();
     let mut position = 0;
     number_nodes(default, &mut attributes, &mut |node| {
@@ -344,6 +345,7 @@ fn aligned_body(
             let style = first_name(&mut style_names, &format!("{base}Styles"));
             let (definition, call) = cva(component, &style, &lists);
             prelude.push_str(&definition);
+            uses_cva = true;
             ClassExpression::Call(call)
         };
         let id = if multiple {
@@ -355,22 +357,31 @@ fn aligned_body(
             class,
             id,
             skip: flat.iter().all(|nodes| nodes[here].hidden) && node.visible_prop.is_none(),
+            across: flat.iter().map(|nodes| nodes[here]).collect(),
         }
     });
-    if !style_names.is_empty() {
+    if uses_cva {
         file.add("class-variance-authority", "cva", false);
     }
     if multiple {
         let mut table =
-            String::from("\nconst fantaIds: Record<string, readonly string[] | undefined> = {\n");
-        for (key, nodes) in keys.iter().zip(&flat) {
+            String::from("\nconst fantaMembers: Record<string, number | undefined> = {\n");
+        let mut seen = BTreeSet::new();
+        for (index, key) in keys.iter().enumerate() {
+            // A later member with the same values is unreachable.
+            if seen.insert(key) {
+                table.push_str(&format!("  {}: {index},\n", quote(key)));
+            }
+        }
+        table.push_str("};\n\nconst fantaIds = [\n");
+        for nodes in &flat {
             let ids: Vec<String> = nodes
                 .iter()
                 .map(|node| quote(&node.id.to_string()))
                 .collect();
-            table.push_str(&format!("  {}: [{}],\n", quote(key), ids.join(", ")));
+            table.push_str(&format!("  [{}],\n", ids.join(", ")));
         }
-        table.push_str("};\n");
+        table.push_str("];\n");
         prelude.insert_str(0, &table);
     }
     let jsx = Emitter {
@@ -383,8 +394,9 @@ fn aligned_body(
     let mut body = String::new();
     if multiple {
         body.push_str(&format!(
-            "  const ids = fantaIds[{key_expression}] ?? fantaIds[{}] ?? [];\n",
-            quote(&keys[component.default_member])
+            "  const member = fantaMembers[{}] ?? {};\n  const ids = fantaIds[member] ?? [];\n",
+            key_expression(component),
+            component.default_member
         ));
     }
     body.push_str(&format!("  return (\n{}\n  );\n", render(&jsx, 2)));
@@ -393,20 +405,7 @@ fn aligned_body(
 
 /// Members that do not share a structure: one whole tree per member.
 fn switch_body(module: &CodeModule, component: &CodeComponent, file: &mut TsFile) -> String {
-    let key_expression = format!(
-        "`{}`",
-        component
-            .axes
-            .iter()
-            .map(|axis| format!(
-                "{}=${{{}}}",
-                axis.name.replace('`', "").replace("${", ""),
-                axis.prop
-            ))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let mut body = format!("  switch ({key_expression}) {{\n");
+    let mut body = format!("  switch ({}) {{\n", key_expression(component));
     let mut seen = BTreeSet::new();
     let order: Vec<usize> = (0..component.members.len())
         .filter(|index| *index != component.default_member)
@@ -423,6 +422,7 @@ fn switch_body(module: &CodeModule, component: &CodeComponent, file: &mut TsFile
             class: ClassExpression::Static(class_names(&tailwind::classes(node))),
             id: quote(&node.id.to_string()),
             skip: node.hidden && node.visible_prop.is_none(),
+            across: Vec::new(),
         });
         let jsx = Emitter {
             module,
@@ -536,7 +536,7 @@ fn cva(component: &CodeComponent, name: &str, lists: &[Vec<String>]) -> (String,
                     .axes
                     .iter()
                     .zip(&member.values)
-                    .map(|(axis, value)| format!("{}: {}", axis.prop, quote(value)))
+                    .map(|(axis, value)| format!("{}: {}", axis.prop, cva_value(value)))
                     .collect();
                 definition.push_str(&format!(
                     "    {{ {}, class: {} }},\n",
@@ -549,9 +549,9 @@ fn cva(component: &CodeComponent, name: &str, lists: &[Vec<String>]) -> (String,
         definition.push('}');
     }
     definition.push_str(");\n");
-    let arguments: Vec<&str> = used
+    let arguments: Vec<String> = used
         .iter()
-        .map(|axis| component.axes[*axis].prop.as_str())
+        .map(|axis| cva_argument(&component.axes[*axis]))
         .collect();
     let call = if arguments.is_empty() {
         format!("{name}()")
@@ -561,24 +561,92 @@ fn cva(component: &CodeComponent, name: &str, lists: &[Vec<String>]) -> (String,
     (definition, call)
 }
 
+/// The key a member is selected by, `"Size=" + size + ", State=" + state`:
+/// design names enter the code only as string literals.
+fn key_expression(component: &CodeComponent) -> String {
+    let parts: Vec<String> = component
+        .axes
+        .iter()
+        .enumerate()
+        .map(|(index, axis)| {
+            let separator = if index == 0 { "" } else { ", " };
+            format!(
+                "{} + {}",
+                quote(&format!("{separator}{}=", axis.name)),
+                axis.prop
+            )
+        })
+        .collect();
+    if parts.is_empty() {
+        "\"\"".to_owned()
+    } else {
+        parts.join(" + ")
+    }
+}
+
+/// cva types the variant keys `true` and `false` as booleans, so an axis
+/// with those values is passed as one.
+fn cva_argument(axis: &CodeAxis) -> String {
+    let prop = &axis.prop;
+    let booleans = axis
+        .values
+        .iter()
+        .filter(|value| is_boolean_key(value))
+        .count();
+    if booleans == 0 {
+        prop.clone()
+    } else if booleans == axis.values.len() {
+        format!("{prop}: {prop} === \"true\"")
+    } else {
+        format!("{prop}: {prop} === \"true\" ? true : {prop} === \"false\" ? false : {prop}")
+    }
+}
+
+fn cva_value(value: &str) -> String {
+    if is_boolean_key(value) {
+        value.to_owned()
+    } else {
+        quote(value)
+    }
+}
+
+fn is_boolean_key(value: &str) -> bool {
+    value == "true" || value == "false"
+}
+
+/// Whether two members' nodes render the same element, so only their
+/// classes differ.
+fn same_payload(left: &CodeNode, right: &CodeNode) -> bool {
+    let element = match (&left.element, &right.element) {
+        (Element::Text(left), Element::Text(right)) if left.prop.is_some() => {
+            left.prop == right.prop
+        }
+        (left, right) => left == right,
+    };
+    element && left.background_image == right.background_image
+}
+
 enum ClassExpression {
     Static(String),
     Call(String),
 }
 
-struct NodeAttributes {
+struct NodeAttributes<'a> {
     class: ClassExpression,
     /// The `data-fanta-id` attribute value, quoted or in braces.
     id: String,
     /// Hidden in every member and driven by no property.
     skip: bool,
+    /// The node in every member of an aligned component, for the values
+    /// picked per member; empty for one tree.
+    across: Vec<&'a CodeNode>,
 }
 
 /// `attributes` gets one entry per node of `root`, in pre-order.
-fn number_nodes(
-    root: &CodeNode,
-    attributes: &mut Vec<NodeAttributes>,
-    make: &mut dyn FnMut(&CodeNode) -> NodeAttributes,
+fn number_nodes<'a>(
+    root: &'a CodeNode,
+    attributes: &mut Vec<NodeAttributes<'a>>,
+    make: &mut dyn FnMut(&'a CodeNode) -> NodeAttributes<'a>,
 ) {
     attributes.push(make(root));
     for child in &root.children {
@@ -615,7 +683,7 @@ enum Jsx {
 struct Emitter<'a> {
     module: &'a CodeModule,
     file: &'a mut TsFile,
-    attributes: &'a [NodeAttributes],
+    attributes: &'a [NodeAttributes<'a>],
     /// The root merges the component's `className` prop.
     root_class_prop: bool,
 }
@@ -657,7 +725,8 @@ impl Emitter<'_> {
 
     fn tree(&mut self, node: &CodeNode, position: &mut usize, root: bool) -> Option<Jsx> {
         let here = *position;
-        let Some(attributes) = self.attributes.get(here) else {
+        let table = self.attributes;
+        let Some(attributes) = table.get(here) else {
             *position += subtree_size(node);
             return None;
         };
@@ -666,10 +735,18 @@ impl Emitter<'_> {
             return None;
         }
         *position += 1;
+        let across: &[&CodeNode] = if attributes.across.is_empty() {
+            std::slice::from_ref(&node)
+        } else {
+            &attributes.across
+        };
         let mut tag = root_tag(node);
         let mut list = Vec::new();
         if node.button {
             list.push("type=\"button\"".to_owned());
+            if let Some(label) = &node.label {
+                list.push(format!("aria-label={}", attribute_string(label)));
+            }
         }
         list.push(format!("data-fanta-id={}", attributes.id));
         let mut classes = match &attributes.class {
@@ -677,10 +754,15 @@ impl Emitter<'_> {
             ClassExpression::Static(classes) => Some(ClassValue::Literal(classes.clone())),
             ClassExpression::Call(call) => Some(ClassValue::Expression(call.clone())),
         };
-        if let Some(image) = &node.background_image {
-            let identifier = self.file.asset(&image.import);
+        if node.background_image.is_some() {
+            let images: Vec<String> = across
+                .iter()
+                .filter_map(|member| member.background_image.as_ref())
+                .map(|image| self.file.asset(&image.import))
+                .collect();
             list.push(format!(
-                "style={{{{ backgroundImage: `url(${{{identifier}}})` }}}}"
+                "style={{{{ backgroundImage: `url(${{{}}})` }}}}",
+                choose(&images)
             ));
         }
         let mut children = Vec::new();
@@ -692,81 +774,140 @@ impl Emitter<'_> {
                 };
                 tag = component.name.clone();
                 self.file.component(component);
-                for (name, value) in &instance.props {
-                    list.push(self.prop(name, value));
+                let uses: Vec<&InstanceUse> = across
+                    .iter()
+                    .filter_map(|member| match &member.element {
+                        Element::Instance(instance) => Some(instance),
+                        _ => None,
+                    })
+                    .collect();
+                let mut names: Vec<&str> = Vec::new();
+                for instance in &uses {
+                    for (name, _) in &instance.props {
+                        if !names.contains(&name.as_str()) {
+                            names.push(name);
+                        }
+                    }
+                }
+                for name in names {
+                    let values: Vec<Option<&PropValue>> = uses
+                        .iter()
+                        .map(|instance| {
+                            instance
+                                .props
+                                .iter()
+                                .find(|(prop, _)| prop == name)
+                                .map(|(_, value)| value)
+                        })
+                        .collect();
+                    match values.as_slice() {
+                        [first, rest @ ..] if rest.iter().all(|value| value == first) => {
+                            if let Some(value) = first {
+                                list.push(self.prop(name, value));
+                            }
+                        }
+                        _ => {
+                            let options: Vec<String> = values
+                                .iter()
+                                .map(|value| match value {
+                                    Some(value) => self.prop_expression(value),
+                                    None => "undefined".to_owned(),
+                                })
+                                .collect();
+                            list.push(format!("{name}={{{}}}", choose(&options)));
+                        }
+                    }
                 }
             }
             Element::Text(text) => match &text.prop {
                 Some(prop) => children.push(Jsx::Expression(prop.clone())),
-                None => children.extend(text.runs.iter().map(run)),
+                None => {
+                    let texts: Vec<&TextContent> = across
+                        .iter()
+                        .filter_map(|member| match &member.element {
+                            Element::Text(text) => Some(text),
+                            _ => None,
+                        })
+                        .collect();
+                    if texts.iter().all(|other| other.runs == text.runs) {
+                        children.extend(text.runs.iter().map(run));
+                    } else {
+                        let options: Vec<String> =
+                            texts.iter().map(|text| quote(&text.text())).collect();
+                        children.push(Jsx::Expression(choose(&options)));
+                    }
+                }
             },
-            Element::Image { import, alt } => {
-                list.push(format!("src={{{}}}", self.file.asset(import)));
-                list.push(format!("alt={}", quote(alt)));
+            Element::Image { .. } => {
+                let mut sources = Vec::new();
+                let mut alts = Vec::new();
+                for member in across {
+                    if let Element::Image { import, alt } = &member.element {
+                        sources.push(self.file.asset(import));
+                        alts.push(Some(alt.clone()));
+                    }
+                }
+                list.push(format!("src={{{}}}", choose(&sources)));
+                list.extend(attribute("alt", &alts));
             }
-            Element::Svg { view_box, paths } => {
-                list.push(format!(
-                    "viewBox=\"{}\"",
-                    view_box.map(|value| fanta_format::number(value)).join(" ")
-                ));
+            Element::Svg { paths, .. } => {
+                let svgs: Vec<(&[f64; 4], &[SvgPath])> = across
+                    .iter()
+                    .filter_map(|member| match &member.element {
+                        Element::Svg { view_box, paths } => Some((view_box, paths.as_slice())),
+                        _ => None,
+                    })
+                    .collect();
+                let view_boxes: Vec<Option<String>> = svgs
+                    .iter()
+                    .map(|(view_box, _)| {
+                        Some(view_box.map(|value| fanta_format::number(value)).join(" "))
+                    })
+                    .collect();
+                list.extend(attribute("viewBox", &view_boxes));
                 list.push("fill=\"none\"".to_owned());
                 list.push("aria-hidden=\"true\"".to_owned());
-                for path in paths {
-                    let mut path_attributes = vec![format!("d={}", quote(&path.d))];
-                    if let Some(fill) = &path.fill {
-                        path_attributes.push(format!("fill={}", quote(fill)));
-                        if path.even_odd {
-                            path_attributes.push("fillRule=\"evenodd\"".to_owned());
-                        }
-                    }
-                    if let Some(stroke) = &path.stroke {
-                        path_attributes.push(format!("stroke={}", quote(&stroke.color)));
-                        path_attributes.push(format!(
-                            "strokeWidth={{{}}}",
-                            fanta_format::number(stroke.width)
-                        ));
-                        if stroke.cap != "butt" {
-                            path_attributes.push(format!("strokeLinecap=\"{}\"", stroke.cap));
-                        }
-                        if stroke.join != "miter" {
-                            path_attributes.push(format!("strokeLinejoin=\"{}\"", stroke.join));
-                        }
-                        if !stroke.dash.is_empty() {
-                            let dash: Vec<String> = stroke
-                                .dash
-                                .iter()
-                                .map(|value| fanta_format::number(*value))
-                                .collect();
-                            path_attributes.push(format!("strokeDasharray=\"{}\"", dash.join(" ")));
-                        }
-                    }
+                for index in 0..paths.len() {
+                    let column: Vec<&SvgPath> = svgs
+                        .iter()
+                        .filter_map(|(_, paths)| paths.get(index))
+                        .collect();
                     children.push(Jsx::Element {
                         tag: "path".to_owned(),
-                        attributes: path_attributes,
+                        attributes: path_attributes(&column),
                         children: Vec::new(),
                     });
                 }
             }
-            Element::Raster {
-                import,
-                alt,
-                offset,
-                size,
-            } => {
-                let identifier = self.file.asset(import);
-                children.push(Jsx::Element {
-                    tag: "img".to_owned(),
-                    attributes: vec![
-                        format!("src={{{identifier}}}"),
-                        format!("alt={}", quote(alt)),
-                        format!(
-                            "className=\"absolute {} {} w-[{}] h-[{}] max-w-none\"",
+            Element::Raster { .. } => {
+                let mut sources = Vec::new();
+                let mut alts = Vec::new();
+                let mut boxes = Vec::new();
+                for member in across {
+                    if let Element::Raster {
+                        import,
+                        alt,
+                        offset,
+                        size,
+                    } = &member.element
+                    {
+                        sources.push(self.file.asset(import));
+                        alts.push(Some(alt.clone()));
+                        boxes.push(Some(format!(
+                            "absolute {} {} w-[{}] h-[{}] max-w-none",
                             inset("left", offset[0]),
                             inset("top", offset[1]),
                             px(size[0]),
                             px(size[1])
-                        ),
-                    ],
+                        )));
+                    }
+                }
+                let mut image = vec![format!("src={{{}}}", choose(&sources))];
+                image.extend(attribute("alt", &alts));
+                image.extend(attribute("className", &boxes));
+                children.push(Jsx::Element {
+                    tag: "img".to_owned(),
+                    attributes: image,
                     children: Vec::new(),
                 });
             }
@@ -835,10 +976,20 @@ impl Emitter<'_> {
             PropValue::Text(text) | PropValue::Variant(text) => {
                 format!("{name}={}", attribute_string(text))
             }
-            PropValue::Bool(value) => format!("{name}={{{value}}}"),
+            PropValue::Bool(_) | PropValue::Slot(_) => {
+                format!("{name}={{{}}}", self.prop_expression(value))
+            }
+        }
+    }
+
+    /// A property value as a JavaScript expression.
+    fn prop_expression(&mut self, value: &PropValue) -> String {
+        match value {
+            PropValue::Text(text) | PropValue::Variant(text) => quote(text),
+            PropValue::Bool(value) => value.to_string(),
             PropValue::Slot(instance) => {
                 let Some(component) = self.module.components.get(instance.component) else {
-                    return format!("{name}={{null}}");
+                    return "null".to_owned();
                 };
                 self.file.component(component);
                 let props: Vec<String> = instance
@@ -852,10 +1003,118 @@ impl Emitter<'_> {
                     element.push_str(&prop);
                 }
                 element.push_str(" />");
-                format!("{name}={{{element}}}")
+                element
             }
         }
     }
+}
+
+/// The value every member shares, or each member's own, picked by `member`.
+fn choose(options: &[String]) -> String {
+    match options {
+        [first, rest @ ..] if rest.iter().all(|option| option == first) => first.clone(),
+        _ => format!("([{}] as const)[member]", options.join(", ")),
+    }
+}
+
+/// A JSX attribute from one string per member, absent where a member has
+/// none.
+fn attribute(name: &str, values: &[Option<String>]) -> Option<String> {
+    match values {
+        [] => None,
+        [first, rest @ ..] if rest.iter().all(|value| value == first) => first
+            .as_ref()
+            .map(|value| format!("{name}={}", attribute_string(value))),
+        _ => {
+            let options: Vec<String> = values
+                .iter()
+                .map(|value| {
+                    value
+                        .as_deref()
+                        .map_or_else(|| "undefined".to_owned(), quote)
+                })
+                .collect();
+            Some(format!("{name}={{{}}}", choose(&options)))
+        }
+    }
+}
+
+/// A JSX attribute from one JavaScript expression per member.
+fn expression_attribute(name: &str, values: &[Option<String>]) -> Option<String> {
+    match values {
+        [] => None,
+        [first, rest @ ..] if rest.iter().all(|value| value == first) => {
+            first.as_ref().map(|value| format!("{name}={{{value}}}"))
+        }
+        _ => {
+            let options: Vec<String> = values
+                .iter()
+                .map(|value| value.clone().unwrap_or_else(|| "undefined".to_owned()))
+                .collect();
+            Some(format!("{name}={{{}}}", choose(&options)))
+        }
+    }
+}
+
+/// The attributes of one path of an SVG, from that path in every member.
+fn path_attributes(column: &[&SvgPath]) -> Vec<String> {
+    let values = |value: &dyn Fn(&SvgPath) -> Option<String>| -> Vec<Option<String>> {
+        column.iter().map(|path| value(path)).collect()
+    };
+    let mut attributes = Vec::new();
+    attributes.extend(attribute("d", &values(&|path| Some(path.d.clone()))));
+    attributes.extend(attribute("fill", &values(&|path| path.fill.clone())));
+    attributes.extend(attribute(
+        "fillRule",
+        &values(&|path| (path.fill.is_some() && path.even_odd).then(|| "evenodd".to_owned())),
+    ));
+    attributes.extend(attribute(
+        "stroke",
+        &values(&|path| path.stroke.as_ref().map(|stroke| stroke.color.clone())),
+    ));
+    attributes.extend(expression_attribute(
+        "strokeWidth",
+        &values(&|path| {
+            path.stroke
+                .as_ref()
+                .map(|stroke| fanta_format::number(stroke.width))
+        }),
+    ));
+    attributes.extend(attribute(
+        "strokeLinecap",
+        &values(&|path| {
+            path.stroke
+                .as_ref()
+                .filter(|stroke| stroke.cap != "butt")
+                .map(|stroke| stroke.cap.to_owned())
+        }),
+    ));
+    attributes.extend(attribute(
+        "strokeLinejoin",
+        &values(&|path| {
+            path.stroke
+                .as_ref()
+                .filter(|stroke| stroke.join != "miter")
+                .map(|stroke| stroke.join.to_owned())
+        }),
+    ));
+    attributes.extend(attribute(
+        "strokeDasharray",
+        &values(&|path| {
+            path.stroke
+                .as_ref()
+                .filter(|stroke| !stroke.dash.is_empty())
+                .map(|stroke| {
+                    stroke
+                        .dash
+                        .iter()
+                        .map(|value| fanta_format::number(*value))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+        }),
+    ));
+    attributes
 }
 
 enum ClassValue {

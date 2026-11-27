@@ -18,11 +18,11 @@ export function Icon({
         viewBox="0.49 0 19.02 18.09"
         fill="none"
         aria-hidden="true"
-        className="absolute left-[2.49px] top-[2px] w-[19.02px] h-[18.09px] overflow-visible"
+        className="absolute left-[2.49px] top-[2px] w-[19.02px] h-[18.09px] text-theme-ink overflow-visible"
       >
         <path
           d="M 10 0 L 12.938926261462367 5.954915028125263 L 19.510565162951536 6.9098300562505255 L 14.755282581475768 11.545084971874736 L 15.877852522924732 18.090169943749473 L 10 15 L 4.12214747707527 18.090169943749473 L 5.244717418524233 11.545084971874738 L 0.4894348370484636 6.909830056250527 L 7.061073738537633 5.954915028125264 Z"
-          fill="var(--theme-ink)"
+          fill="currentColor"
           fillRule="evenodd"
         />
       </svg>

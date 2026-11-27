@@ -2,12 +2,19 @@ import { cva } from "class-variance-authority";
 import type { ComponentPropsWithoutRef } from "react";
 import { cn } from "../../../lib/cn";
 
-const fantaIds: Record<string, readonly string[] | undefined> = {
-  "Size=Small, State=Default": ["n_00000000000000000000000006", "n_00000000000000000000000007"],
-  "Size=Small, State=Hover": ["n_00000000000000000000000008", "n_00000000000000000000000009"],
-  "Size=Large, State=Default": ["n_0000000000000000000000000A", "n_0000000000000000000000000B"],
-  "Size=Large, State=Hover": ["n_0000000000000000000000000C", "n_0000000000000000000000000D"],
+const fantaMembers: Record<string, number | undefined> = {
+  "Size=Small, State=Default": 0,
+  "Size=Small, State=Hover": 1,
+  "Size=Large, State=Default": 2,
+  "Size=Large, State=Hover": 3,
 };
+
+const fantaIds = [
+  ["n_00000000000000000000000006", "n_00000000000000000000000007"],
+  ["n_00000000000000000000000008", "n_00000000000000000000000009"],
+  ["n_0000000000000000000000000A", "n_0000000000000000000000000B"],
+  ["n_0000000000000000000000000C", "n_0000000000000000000000000D"],
+];
 
 const rootStyles = cva("flex gap-x-[8px] justify-center items-center w-fit h-fit rounded-theme-radius overflow-hidden", {
   variants: {
@@ -35,7 +42,8 @@ export function Button({
   className,
   ...props
 }: ButtonProps) {
-  const ids = fantaIds[`Size=${size}, State=${state}`] ?? fantaIds["Size=Small, State=Default"] ?? [];
+  const member = fantaMembers["Size=" + size + ", State=" + state] ?? 0;
+  const ids = fantaIds[member] ?? [];
   return (
     <button
       type="button"

@@ -10,7 +10,7 @@ export function Badge({
   className,
   ...props
 }: BadgeProps) {
-  switch (`Kind=${kind}`) {
+  switch ("Kind=" + kind) {
     case "Kind=Warning":
       return (
         <div
@@ -23,11 +23,11 @@ export function Badge({
             viewBox="0 0 8 8"
             fill="none"
             aria-hidden="true"
-            className="shrink-0 w-[8px] h-[8px] overflow-visible"
+            className="shrink-0 w-[8px] h-[8px] text-[#B45309] overflow-visible"
           >
             <path
               d="M 0 4 C 0 1.7908610006768266 1.7908610006768266 0 4 0 C 6.209138999323173 0 8 1.7908610006768266 8 4 C 8 6.209138999323173 6.209138999323173 8 4 8 C 1.7908610006768266 8 0 6.209138999323173 0 4 Z"
-              fill="#B45309"
+              fill="currentColor"
             />
           </svg>
           <p

@@ -12,7 +12,7 @@
         "web/src/components/atoms/Button/Button.tsx",
         "web/src/components/atoms/Button/index.ts"
       ],
-      "hash": "a89498444860da985659e1820b8653b80a1bd17e55a14de067da83e95381494e"
+      "hash": "fbb68fff79e28dcc486bddb20f348f8c3d3ff4961410253565b26edde5f412b0"
     },
     {
       "name": "Icon",
@@ -23,7 +23,7 @@
         "web/src/components/atoms/Icon/Icon.tsx",
         "web/src/components/atoms/Icon/index.ts"
       ],
-      "hash": "26cf4f1ba402635fd8a2585626df20c8dfd22c9b25758e0ba8d4270b1b049a90"
+      "hash": "450240b0f2ef0696b9bc1d6bc740636fec1e4f88f3fe7d17fcead667d491e246"
     },
     {
       "name": "Check",
@@ -34,7 +34,7 @@
         "web/src/components/atoms/Check/Check.tsx",
         "web/src/components/atoms/Check/index.ts"
       ],
-      "hash": "ea12390ab49adc0c76aa958a88bfdf0086873bf77923baf224f2a3a48012388e"
+      "hash": "e7ec16bfc7ccbfb3c46c723fa667a692e4196cd24f75273aa1a6f027fe1a3b4d"
     },
     {
       "name": "Card",
@@ -78,7 +78,7 @@
         "web/src/components/atoms/Badge/Badge.tsx",
         "web/src/components/atoms/Badge/index.ts"
       ],
-      "hash": "2817abecd253f9089d3a07d8dc776d279e8136542e37b0136ed80c49ff52dce1"
+      "hash": "f73f4fd944c7d54bcdd76ddcdf8c268e922ead23ac9e04856902da5d2178277a"
     }
   ],
   "screens": [
@@ -127,16 +127,16 @@
     "web/src/app/routes.ts": "f2cf6a0af722c3cdfe71cefbae84ceb610dd83459805106050d08251ec50f744",
     "web/src/assets/hero.png": "96a89aedaa591e812929132e8b23f8baf3920cedf38f9d2d5c86fc81b9dc862e",
     "web/src/components/atoms/Badge/Badge.stories.tsx": "b2b469fc098bbadfa877edfc001adeb9bf5c9c6c99e78fe09e55ffbc5ebda43a",
-    "web/src/components/atoms/Badge/Badge.tsx": "6812f859000618bf79719d93cc59bead66924a71997324274d678eab3b2921bd",
+    "web/src/components/atoms/Badge/Badge.tsx": "3283dd4e921f5e7916112f910ccebef92f4fd7bade53c0b2355937f6d93e6529",
     "web/src/components/atoms/Badge/index.ts": "86848a8356755e24fdfdff3d542b1555613c14b715132c8e7f1928600605bce9",
     "web/src/components/atoms/Button/Button.stories.tsx": "20b383071a84cb414adedba8fd1403561184559d3f62ccf24ff26f041982d2cb",
-    "web/src/components/atoms/Button/Button.tsx": "2a3be7e80c801d3fa872364aa2bd808c09d6a19e3bc154e0eecdfd1d81748d2a",
+    "web/src/components/atoms/Button/Button.tsx": "15e7ceb6b87cb9bfcee8d2daf5ca4879b117ae6b207abdcc22d3bd63cb29a902",
     "web/src/components/atoms/Button/index.ts": "3723c99ca55b2c62a17d407edfa668c85856888d2a37368bb04b43b2c91c2a1d",
     "web/src/components/atoms/Check/Check.stories.tsx": "dd912f980caec6661991fe5138fa34291bb6c340e6860460afea9e6ad7f89cba",
-    "web/src/components/atoms/Check/Check.tsx": "9001e81820d8caa75c8010b914c633bcf9859c322ad5aaa20e62500a538aed25",
+    "web/src/components/atoms/Check/Check.tsx": "b48b3f3132b9a58bb5168190f1d4fe40e77550b67eb1c92cb27e8cb8274e6340",
     "web/src/components/atoms/Check/index.ts": "f659dd919496eeac33b2d11b23a266b678224fffe4a03b1605bd04edfb33dfb5",
     "web/src/components/atoms/Icon/Icon.stories.tsx": "0d199dbf535a14dbf6fdc0a277eb53cd60983a9c2a245084ab44a238bcf4b694",
-    "web/src/components/atoms/Icon/Icon.tsx": "a72e54a4713ac3bc8ddc0f53e76458cb35e9cbfecaf8b966caf6fb71d00083b9",
+    "web/src/components/atoms/Icon/Icon.tsx": "dd24d28ca30985f8326481726570c421c9c9fbef97a5c0d3ce27e0205b1fe39a",
     "web/src/components/atoms/Icon/index.ts": "8e3e6c888a72b672b0db7f52a6199ba8afb9c150cabecb6001143ed5a06009d6",
     "web/src/components/molecules/Card/Card.stories.tsx": "30023f58fd98e5763fe223ce2493c9b9b771cbe2cfa2b9c526b6bdeb95ed1278",
     "web/src/components/molecules/Card/Card.tsx": "7b2bd8a4252f45026b3327fdf20425c7117e091ad452b328f05807ca27bddbf0",
