@@ -74,6 +74,9 @@ pub(crate) struct CodeComponent {
     /// The root is a `<button>`.
     pub interactive: bool,
     pub stories: Vec<Story>,
+    /// Navigate-on-click reactions inside the component, which every screen
+    /// that renders it inherits.
+    pub links: Vec<(NodeId, String)>,
 }
 
 impl CodeComponent {
@@ -663,12 +666,54 @@ pub(crate) fn build(
     }
     let mut screens = Vec::new();
     for index in 0..builder.screens.len() {
-        screens.push(builder.screen(index));
+        let mut screen = builder.screen(index);
+        let mut inherited = Vec::new();
+        component_links(
+            &screen.root,
+            &components,
+            &mut BTreeSet::new(),
+            &mut inherited,
+        );
+        for link in inherited {
+            if !screen.links.contains(&link) {
+                screen.links.push(link);
+            }
+        }
+        screens.push(screen);
     }
     CodeModule {
         components,
         screens,
         assets: builder.files,
+    }
+}
+
+/// The links of every component `node` renders, through nested instances and
+/// slot fills, each component once.
+fn component_links(
+    node: &CodeNode,
+    components: &[CodeComponent],
+    seen: &mut BTreeSet<usize>,
+    links: &mut Vec<(NodeId, String)>,
+) {
+    if let Element::Instance(instance) = &node.element {
+        let slots = instance.props.iter().filter_map(|(_, value)| match value {
+            PropValue::Slot(slot) => Some(slot.component),
+            _ => None,
+        });
+        for index in std::iter::once(instance.component).chain(slots) {
+            if seen.insert(index)
+                && let Some(component) = components.get(index)
+            {
+                links.extend(component.links.iter().cloned());
+                for member in &component.members {
+                    component_links(&member.root, components, seen, links);
+                }
+            }
+        }
+    }
+    for child in &node.children {
+        component_links(child, components, seen, links);
     }
 }
 
@@ -1168,6 +1213,7 @@ impl Builder<'_> {
             Some(last) if !last.is_empty() => last.to_owned(),
             _ => self.entries[index].name.clone(),
         };
+        self.links.clear();
         let mut members = Vec::new();
         for (member_index, member) in self.entries[index].members.clone().into_iter().enumerate() {
             let Some(root_id) = self.doc.components.def(member).map(|def| def.root) else {
@@ -1201,6 +1247,16 @@ impl Builder<'_> {
                 root,
             });
         }
+        // shortcut: a variant member's elements carry that member's ids, which
+        // a screen shows only for the member its instance picks, so links
+        // inside variant sets are not inherited; follow the picked member when
+        // a design needs it.
+        let links = std::mem::take(&mut self.links);
+        let links = if members.len() == 1 {
+            links
+        } else {
+            Vec::new()
+        };
         let entry = &self.entries[index];
         let default_member = entry.default_member.min(members.len().saturating_sub(1));
         let aligned = members.iter().all(|member| {
@@ -1229,6 +1285,7 @@ impl Builder<'_> {
             aligned,
             interactive,
             stories: Vec::new(),
+            links,
         };
         if !aligned {
             self.findings.push(Finding::new(

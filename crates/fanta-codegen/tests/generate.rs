@@ -1367,7 +1367,18 @@ fn screens_link_their_routes() {
         .expect("the Home screen");
     assert_eq!(screen.route, "/");
     assert!(screen.links.iter().all(|link| link.to == "/about"));
-    assert_eq!(screen.links.len(), 2);
+    assert_eq!(screen.links.len(), 3, "two of its own and the header's");
+    // The header's link is inside the component, so the flow test clicks the
+    // element the component renders.
+    let header = file(
+        &generation,
+        "web/src/components/organisms/Header/Header.tsx",
+    );
+    let inherited = &screen.links[2].node;
+    assert!(
+        header.contains(&format!("data-fanta-id=\"{inherited}\"")),
+        "{header}"
+    );
 }
 
 /// R13 (A9) and the findings that explain what code cannot match.

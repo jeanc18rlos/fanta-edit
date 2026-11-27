@@ -1,0 +1,85 @@
+name: Design system
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Builds Storybook and the screens, then compares every story with its
+  # golden, runs axe on every story and clicks through the prototype's flows.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Install Chromium for Playwright
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Build and test
+        run: npm test
+
+      - name: Upload the difference images
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: golden-differences
+          path: |
+            web/test-results
+            web/playwright-report
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Uploads Storybook to Chromatic for review, only when the repository has a
+  # CHROMATIC_PROJECT_TOKEN secret; without one every step skips.
+  chromatic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
+    steps:
+      - name: Skip without a Chromatic token
+        if: ${{ env.CHROMATIC_PROJECT_TOKEN == '' }}
+        run: echo "CHROMATIC_PROJECT_TOKEN is not set, so nothing is uploaded."
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: ${{ env.CHROMATIC_PROJECT_TOKEN != '' }}
+        with:
+          persist-credentials: false
+          # Chromatic finds each build's baseline in the git history.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: ${{ env.CHROMATIC_PROJECT_TOKEN != '' }}
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        if: ${{ env.CHROMATIC_PROJECT_TOKEN != '' }}
+        run: npm ci
+
+      - name: Build Storybook
+        if: ${{ env.CHROMATIC_PROJECT_TOKEN != '' }}
+        run: npm run build-storybook
+
+      - uses: chromaui/action@0a7067e5ffc663a631b14db505d8a94b26e1bf2f # v18
+        if: ${{ env.CHROMATIC_PROJECT_TOKEN != '' }}
+        with:
+          workingDir: web
+          storybookBuildDir: storybook-static

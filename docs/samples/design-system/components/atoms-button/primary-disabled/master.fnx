@@ -1,0 +1,11 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function Variant_Primary__State_Disabled() {
+  return (
+    <Frame auto_layout={{"child_layout": true, "counter_align": "center", "counter_sizing": "hug", "counter_spacing": 0.0, "flow_reverse": false, "mode": "horizontal", "padding": [12.0, 16.0, 12.0, 16.0], "primary_align": "center", "primary_sizing": "hug", "reverse_z": false, "spacing": 8.0, "wrap": false}} background={{"color": fnxColor("#FFFFFF"), "kind": "solid"}} bindings={{"corner_radius": "$Theme/radius/md", "fill_color": "$Theme/border"}} blend_mode="normal" clip_size={[75.8388671875, 45.0]} corner_radius={10.0} id="00000000000000000000000HJT" name="Variant=Primary, State=Disabled" opacity={1.0} scrollable={false} x={-780.0} y={0.0}>
+      <Text align="left" auto_resize="width_and_height" bindings={{"fill_color": "$Theme/muted", "text_style": "$Theme/label"}} blend_mode="normal" content="Button" id="00000000000000000000000HJV" local_size={[43.8388671875, 21.0]} name="Label" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.5, "size_px": 14.0, "weight": 500}} vertical_align="top" x={16.0} y={12.0} />
+    </Frame>
+  );
+}

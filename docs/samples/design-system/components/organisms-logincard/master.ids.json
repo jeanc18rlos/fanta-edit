@@ -1,0 +1,38 @@
+{
+  "ids": [
+    {
+      "id": "00000000000000000000000HKG",
+      "index": 15.0,
+      "name": "Organisms/LoginCard",
+      "tag": "Frame"
+    },
+    {
+      "id": "00000000000000000000000HKH",
+      "index": 1.0,
+      "name": "Title",
+      "parent_index": 0,
+      "tag": "Text"
+    },
+    {
+      "id": "00000000000000000000000HKJ",
+      "index": 2.0,
+      "name": "Email",
+      "parent_index": 0,
+      "tag": "Instance"
+    },
+    {
+      "id": "00000000000000000000000HKK",
+      "index": 3.0,
+      "name": "Password",
+      "parent_index": 0,
+      "tag": "Instance"
+    },
+    {
+      "id": "00000000000000000000000HKM",
+      "index": 4.0,
+      "name": "Submit",
+      "parent_index": 0,
+      "tag": "Instance"
+    }
+  ]
+}

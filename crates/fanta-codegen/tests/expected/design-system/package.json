@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "workspaces": [
+    "web"
+  ],
+  "scripts": {
+    "test": "npm test --workspaces",
+    "storybook": "npm run storybook --workspace=web",
+    "build-storybook": "npm run build-storybook --workspaces"
+  }
+}

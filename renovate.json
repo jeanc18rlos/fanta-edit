@@ -12,7 +12,7 @@
   "timezone": "America/New_York",
   "schedule": ["after 3pm on Wednesday"],
   "prFooter": "Release Notes:\n\n- N/A",
-  "ignorePaths": ["**/node_modules/**"],
+  "ignorePaths": ["**/node_modules/**", "crates/fanta-codegen/tests/expected/**"],
   "packageRules": [
     {
       "description": "Group wasmtime crates together.",

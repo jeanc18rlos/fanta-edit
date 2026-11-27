@@ -30,6 +30,66 @@ pub const STORIES_FILE: &str = "web/tests/stories.json";
 /// Where the caller writes each golden, as `<story id>.png`.
 pub const GOLDENS_DIR: &str = "goldens";
 
+/// The npm workspace around the generated web code (ADR 0036): scripts,
+/// the Vite, Storybook and Playwright configuration, the golden,
+/// accessibility and flow tests, and the CI workflow with its Chromatic job.
+const HARNESS: [(&str, &str); 16] = [
+    ("package.json", include_str!("../assets/package.json")),
+    (".gitignore", include_str!("../assets/gitignore")),
+    ("README.md", include_str!("../assets/README.md")),
+    (
+        ".github/workflows/design-system.yml",
+        include_str!("../assets/.github/workflows/design-system.yml"),
+    ),
+    (
+        "web/package.json",
+        include_str!("../assets/web/package.json"),
+    ),
+    ("web/index.html", include_str!("../assets/web/index.html")),
+    (
+        "web/vite.config.ts",
+        include_str!("../assets/web/vite.config.ts"),
+    ),
+    (
+        "web/tsconfig.json",
+        include_str!("../assets/web/tsconfig.json"),
+    ),
+    (
+        "web/src/main.tsx",
+        include_str!("../assets/web/src/main.tsx"),
+    ),
+    (
+        "web/src/styles.css",
+        include_str!("../assets/web/src/styles.css"),
+    ),
+    (
+        "web/.storybook/main.ts",
+        include_str!("../assets/web/.storybook/main.ts"),
+    ),
+    (
+        "web/.storybook/preview.tsx",
+        include_str!("../assets/web/.storybook/preview.tsx"),
+    ),
+    (
+        "web/playwright.config.ts",
+        include_str!("../assets/web/playwright.config.ts"),
+    ),
+    (
+        "web/tests/golden.spec.ts",
+        include_str!("../assets/web/tests/golden.spec.ts"),
+    ),
+    (
+        "web/tests/a11y.spec.ts",
+        include_str!("../assets/web/tests/a11y.spec.ts"),
+    ),
+    (
+        "web/tests/flows.spec.ts",
+        include_str!("../assets/web/tests/flows.spec.ts"),
+    ),
+];
+/// The web package's name in the templates, replaced by one after the project.
+const TEMPLATE_PACKAGE: &str = "design-system-web";
+
 /// A node the target cannot express, drawn by the engine into an image.
 pub const RASTERIZED: &str = "paint.rasterized";
 /// A property the generated code draws differently from the canvas, or drops.
@@ -215,6 +275,16 @@ pub fn generate(
     files.insert("theme/tokens.json".to_owned(), theme.tokens_json(doc)?);
     if options.targets.contains(&Target::Web) {
         react::emit(&module, &theme, &mut files, &mut findings);
+        let package = format!(
+            "{}-web",
+            fanta_format::slugify(&options.project_name, "design-system")
+        );
+        for (path, template) in HARNESS {
+            files.insert(
+                path.to_owned(),
+                template.replace(TEMPLATE_PACKAGE, &package).into_bytes(),
+            );
+        }
     }
 
     let mut frames = Vec::new();

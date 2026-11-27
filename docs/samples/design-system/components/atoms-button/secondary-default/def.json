@@ -1,0 +1,35 @@
+{
+  "id": "00000000000000000000000GPH",
+  "name": "Variant=Secondary, State=Default",
+  "props": [
+    {
+      "bindings": [
+        {
+          "path": [
+            "00000000000000000000000HJX"
+          ],
+          "prop": {
+            "prop": "text_content"
+          }
+        }
+      ],
+      "default": {
+        "kind": "string",
+        "value": "Button"
+      },
+      "id": "00000000000000000000000GSG",
+      "kind": {
+        "kind": "text"
+      },
+      "name": "Label"
+    }
+  ],
+  "root": "00000000000000000000000HJW",
+  "variant_of": {
+    "axis_values": {
+      "State": "Default",
+      "Variant": "Secondary"
+    },
+    "set": "00000000000000000000000GPC"
+  }
+}

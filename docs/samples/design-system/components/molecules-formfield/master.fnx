@@ -1,0 +1,13 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function Molecules_FormField() {
+  return (
+    <Frame auto_layout={{"child_layout": true, "counter_align": "start", "counter_sizing": "fixed", "counter_spacing": 0.0, "flow_reverse": false, "mode": "vertical", "padding": [0.0, 0.0, 0.0, 0.0], "primary_align": "start", "primary_sizing": "hug", "reverse_z": false, "spacing": 6.0, "wrap": false}} background={{"color": fnxColor("#FFFFFF"), "kind": "solid"}} bindings={{"fill_color": "$Theme/surface"}} blend_mode="normal" clip_size={[294.0, 98.0]} id="00000000000000000000000HKC" name="Molecules/FormField" opacity={1.0} scrollable={false} x={-1200.0} y={340.0}>
+      <Text align="left" auto_resize="width_and_height" bindings={{"fill_color": "$Theme/on-surface", "text_style": "$Theme/label"}} blend_mode="normal" content="Email" id="00000000000000000000000HKD" local_size={[35.8818359375, 21.0]} name="Label" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.5, "size_px": 14.0, "weight": 500}} vertical_align="top" x={0.0} y={0.0} />
+      <Instance blend_mode="normal" component="State=Default" id="00000000000000000000000HKE" local_size={[294.0, 44.0]} name="Input" opacity={1.0} x={0.0} y={27.0} />
+      <Text align="left" auto_resize="width_and_height" bindings={{"fill_color": "$Theme/muted", "text_style": "$Theme/label"}} blend_mode="normal" content="We never share your email." id="00000000000000000000000HKF" local_size={[181.5556640625, 21.0]} name="Hint" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.5, "size_px": 14.0, "weight": 500}} vertical_align="top" x={0.0} y={77.0} />
+    </Frame>
+  );
+}

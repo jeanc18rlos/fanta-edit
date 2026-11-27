@@ -1,0 +1,11 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function Atoms_Badge() {
+  return (
+    <Frame auto_layout={{"child_layout": true, "counter_align": "start", "counter_sizing": "hug", "counter_spacing": 0.0, "flow_reverse": false, "mode": "horizontal", "padding": [2.0, 10.0, 2.0, 10.0], "primary_align": "start", "primary_sizing": "hug", "reverse_z": false, "spacing": 4.0, "wrap": false}} background={{"color": fnxColor("#FFFFFF"), "kind": "solid"}} bindings={{"corner_radius": "$Theme/radius/sm", "fill_color": "$Theme/primary"}} blend_mode="normal" clip_size={[50.1875, 25.0]} corner_radius={6.0} id="00000000000000000000000HKA" name="Atoms/Badge" opacity={1.0} scrollable={false} x={-1200.0} y={280.0}>
+      <Text align="left" auto_resize="width_and_height" bindings={{"fill_color": "$Theme/on-primary", "text_style": "$Theme/label"}} blend_mode="normal" content="New" id="00000000000000000000000HKB" local_size={[30.1875, 21.0]} name="Text" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.5, "size_px": 14.0, "weight": 500}} vertical_align="top" x={10.0} y={2.0} />
+    </Frame>
+  );
+}

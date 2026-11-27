@@ -1,0 +1,11 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function State_Focused() {
+  return (
+    <Frame auto_layout={{"child_layout": true, "counter_align": "center", "counter_sizing": "hug", "counter_spacing": 0.0, "flow_reverse": false, "mode": "horizontal", "padding": [10.0, 12.0, 10.0, 12.0], "primary_align": "start", "primary_sizing": "fixed", "reverse_z": false, "spacing": 8.0, "wrap": false}} background={{"color": fnxColor("#FFFFFF"), "kind": "solid"}} bindings={{"corner_radius": "$Theme/radius/sm", "fill_color": "$Theme/surface", "stroke_color": "$Theme/primary"}} blend_mode="normal" clip_size={[294.0, 44.0]} corner_radius={6.0} id="00000000000000000000000HK6" name="State=Focused" opacity={1.0} scrollable={false} strokes={[{"align": "inside", "cap": "butt", "dash": [], "join": "miter", "miter_limit": 4.0, "paint": {"color": fnxColor("#D1D5DB"), "kind": "solid"}, "width": 2.0}]} x={-880.0} y={200.0}>
+      <Text align="left" auto_resize="width_and_height" bindings={{"fill_color": "$Theme/muted", "text_style": "$Theme/body"}} blend_mode="normal" content="you@example.com" id="00000000000000000000000HK7" local_size={[144.25, 24.0]} name="Placeholder" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.5, "size_px": 16.0, "weight": 400}} vertical_align="top" x={12.0} y={10.0} />
+    </Frame>
+  );
+}

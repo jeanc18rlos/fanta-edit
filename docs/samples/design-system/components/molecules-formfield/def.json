@@ -1,0 +1,49 @@
+{
+  "id": "00000000000000000000000GQM",
+  "name": "Molecules/FormField",
+  "props": [
+    {
+      "bindings": [
+        {
+          "path": [
+            "00000000000000000000000HKD"
+          ],
+          "prop": {
+            "prop": "text_content"
+          }
+        }
+      ],
+      "default": {
+        "kind": "string",
+        "value": "Email"
+      },
+      "id": "00000000000000000000000GTE",
+      "kind": {
+        "kind": "text"
+      },
+      "name": "Label"
+    },
+    {
+      "bindings": [
+        {
+          "path": [
+            "00000000000000000000000HKF"
+          ],
+          "prop": {
+            "prop": "text_content"
+          }
+        }
+      ],
+      "default": {
+        "kind": "string",
+        "value": "We never share your email."
+      },
+      "id": "00000000000000000000000GTF",
+      "kind": {
+        "kind": "text"
+      },
+      "name": "Hint"
+    }
+  ],
+  "root": "00000000000000000000000HKC"
+}

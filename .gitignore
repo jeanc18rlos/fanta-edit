@@ -31,9 +31,12 @@
 /crates/project_panel/benches/linux_repo_snapshot.txt
 /dev.fanta.Fanta*.json
 /inno/
-/node_modules/
+node_modules/
 /plugins/bin
-/script/node_modules
+# Storybook and Playwright output of npm workspaces (spec 0017).
+storybook-static/
+test-results/
+playwright-report/
 /snap
 /fanta.xcworkspace
 DerivedData/
