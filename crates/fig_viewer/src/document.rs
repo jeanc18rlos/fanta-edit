@@ -7733,18 +7733,14 @@ mod tests {
         );
         assert!(!item.read_with(cx, |item, _| item.external_change_pending));
 
-        let source = directory
-            .path()
-            .join(
-                &fanta_format::WorkspaceSession::open(directory.path())
-                    .expect("current layout")
-                    .artifacts
-                    .get(&fanta_format::ArtifactId::Page(page))
-                    .expect("page source")
-                    .design_dir,
-            )
-            .join("page.fnx");
-        std::fs::write(&source, "<Frame broken").expect("malformed external source");
+        // A page whose source does not parse is left out and the rest opens
+        // (spec 0015 R13); a project file outside every design still fails
+        // the read.
+        std::fs::write(
+            directory.path().join("doc").join("variables.json"),
+            "{ broken",
+        )
+        .expect("malformed external project file");
         assert!(
             item.update(cx, |item, cx| item.reload_from_disk(cx))
                 .await

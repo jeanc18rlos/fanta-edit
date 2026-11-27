@@ -1,6 +1,7 @@
 [
   {
-    "code": "load.failed",
+    "code": "design.unavailable",
+    "file": "pages/home",
     "severity": "error"
   }
 ]

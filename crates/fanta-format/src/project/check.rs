@@ -19,10 +19,10 @@ use super::diagnostic::{
     SourceDiagnostic, SourceSeverity,
 };
 use super::layout::{
-    ASSETS_DIR, COMPONENTS_DIR, DOC_DIR, FANTA_JSON, MASTER_FNX, PAGE_FNX, PAGES_DIR,
+    ASSETS_DIR, COMPONENTS_DIR, DEF_JSON, DOC_DIR, FANTA_JSON, MASTER_FNX, PAGE_FNX, PAGES_DIR,
     ProjectManifest, STORAGE_WEB, json_key,
 };
-use super::read::read_project_tree_with_warnings;
+use super::read::{read_project_tree_with_source_identities, without_project_path};
 use super::web::{DESIGN_CSS, asset_hrefs, web_project_files};
 use super::web_read::first_attributes;
 
@@ -41,8 +41,8 @@ pub fn check_project(dir: &Path) -> Result<Vec<SourceDiagnostic>> {
     let mut findings = Vec::new();
     let files = source_files(dir)?;
     let web = web_storage(dir);
-    // Design SVG text by name, to say where a node's element is.
-    let mut svgs = BTreeMap::new();
+    // Design SVG and FNX text by name, to say where a node's element is.
+    let mut sources = BTreeMap::new();
     for (name, path) in &files {
         // Assets and anything else that is not text have nothing to parse.
         let Ok(text) = fs::read_to_string(path) else {
@@ -52,8 +52,8 @@ pub fn check_project(dir: &Path) -> Result<Vec<SourceDiagnostic>> {
         if name == ASSET_INDEX {
             check_asset_index(dir, &text, &mut findings);
         }
-        if name.ends_with(".svg") {
-            svgs.insert(name.clone(), text);
+        if name.ends_with(".svg") || name.ends_with(".fnx") {
+            sources.insert(name.clone(), text);
         }
     }
     check_design_records(dir, &files, web, &mut findings);
@@ -61,25 +61,34 @@ pub fn check_project(dir: &Path) -> Result<Vec<SourceDiagnostic>> {
     let broken = findings
         .iter()
         .any(|finding| finding.severity == SourceSeverity::Error);
-    match read_project_tree_with_warnings(dir) {
-        Ok((doc, assets, warnings)) => {
-            // After a file error the loader's own reports are its echoes
+    // The editor's load: a design that does not parse or decode is left out
+    // and the rest opens (spec 0015 A9).
+    match read_project_tree_with_source_identities(dir) {
+        Ok((doc, assets, evidence)) => {
+            // After a file error the loader's other reports are its echoes
             // (a conflict marker read as a declaration), so they would only
-            // bury the cause.
-            if !broken {
-                findings.extend(warnings);
-            }
-            check_references(&doc, &assets, &svgs, &mut findings)?;
+            // bury the cause. Which designs it left out is not an echo.
+            findings.extend(
+                evidence
+                    .warnings
+                    .into_iter()
+                    .filter(|finding| !broken || finding.code == DESIGN_UNAVAILABLE),
+            );
+            let left_out = left_out_components(&evidence.unavailable);
+            check_references(&doc, &assets, &sources, &left_out, &mut findings)?;
             // Only web storage has a projection on disk to compare with.
             if !broken && web {
-                check_projection(dir, &doc, &assets, &svgs, &mut findings)?;
+                check_projection(dir, &doc, &assets, &sources, &mut findings)?;
             }
         }
         // A load that fails after a file error is that error's consequence.
         Err(_) if broken => {}
         Err(error) => findings.push(SourceDiagnostic::error(
             LOAD_FAILED,
-            format!("the project does not load: {error}"),
+            format!(
+                "the project does not load: {}",
+                without_project_path(dir, &error.to_string())
+            ),
         )),
     }
 
@@ -143,7 +152,12 @@ pub(crate) fn unparsable_designs(dir: &Path) -> Result<(BTreeSet<PathBuf>, Vec<S
         };
         let mut found = Vec::new();
         check_file(&name, &text, &mut found);
-        found.retain(|finding| finding.code.starts_with("parse."));
+        // The loader refuses FNX source that repeats an explicit id; it reads
+        // past a repeated SVG id.
+        found.retain(|finding| {
+            finding.code.starts_with("parse.")
+                || (finding.code == ID_DUPLICATE && name.ends_with(".fnx"))
+        });
         let (Some(design), Some((design_name, file))) = (path.parent(), name.rsplit_once('/'))
         else {
             continue;
@@ -488,11 +502,24 @@ fn check_design_records(
     }
 }
 
+/// The ids of the components the load left out, in the bare form `def.json`
+/// holds. Their instances are not of a missing component: `design.unavailable`
+/// already says why they do not resolve.
+fn left_out_components(unavailable: &BTreeSet<PathBuf>) -> BTreeSet<String> {
+    unavailable
+        .iter()
+        .filter_map(|design| fs::read_to_string(design.join(DEF_JSON)).ok())
+        .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter_map(|def| Some(def.get("id")?.as_str()?.to_owned()))
+        .collect()
+}
+
 /// Instances of components and paints of assets the project does not hold.
 fn check_references(
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
-    svgs: &BTreeMap<String, String>,
+    sources: &BTreeMap<String, String>,
+    left_out: &BTreeSet<String>,
     findings: &mut Vec<SourceDiagnostic>,
 ) -> Result<()> {
     let held: Vec<String> = assets.keys().map(json_key).collect::<Result<_>>()?;
@@ -508,6 +535,7 @@ fn check_references(
         if let NodeData::Instance(instance) = &node.data
             && !doc.components.defs.contains_key(&instance.component)
             && !doc.components.sets.contains_key(&instance.component)
+            && !left_out.contains(&json_key(&instance.component)?)
         {
             findings.push(locate_node(
                 SourceDiagnostic::error(
@@ -518,8 +546,9 @@ fn check_references(
                     ),
                 )
                 .for_node(&display),
-                svgs,
-            ));
+                id,
+                sources,
+            )?);
         }
         let mut painted = Vec::new();
         image_assets(&serde_json::to_value(node)?, &mut painted);
@@ -534,8 +563,9 @@ fn check_references(
                         ),
                     )
                     .for_node(&display),
-                    svgs,
-                ));
+                    id,
+                    sources,
+                )?);
             }
         }
     }
@@ -573,7 +603,7 @@ fn check_projection(
     dir: &Path,
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
-    svgs: &BTreeMap<String, String>,
+    sources: &BTreeMap<String, String>,
     findings: &mut Vec<SourceDiagnostic>,
 ) -> Result<()> {
     let projection = web_project_files(doc, &asset_hrefs(assets), None, &[])?;
@@ -595,7 +625,7 @@ fn check_projection(
             );
             continue;
         }
-        let Some(on_disk) = svgs.get(&name) else {
+        let Some(on_disk) = sources.get(&name) else {
             continue;
         };
         let expected = String::from_utf8_lossy(bytes);
@@ -633,18 +663,22 @@ fn element_ids(svg: &str) -> impl Iterator<Item = &str> {
         .filter_map(|rest| rest.split('"').next())
 }
 
-/// Point a finding about a node at its element, in whichever design draws it.
-fn locate_node(finding: SourceDiagnostic, svgs: &BTreeMap<String, String>) -> SourceDiagnostic {
-    let Some(id) = finding.node_id.clone() else {
-        return finding;
-    };
-    let needle = format!("id=\"{id}\"");
-    for (name, text) in svgs {
-        if let Some(offset) = text.find(&needle) {
-            return finding.in_file(name.clone()).at_offset(text, offset);
+/// Point a finding about a node at its element, in whichever design draws
+/// it: an SVG names the node by its prefixed id, FNX source by the bare one.
+fn locate_node(
+    finding: SourceDiagnostic,
+    node: NodeId,
+    sources: &BTreeMap<String, String>,
+) -> Result<SourceDiagnostic> {
+    let in_svg = format!("id=\"{node}\"");
+    let in_fnx = format!("id=\"{}\"", json_key(&node)?);
+    for (name, text) in sources {
+        let needle = if name.ends_with(".fnx") { &in_fnx } else { &in_svg };
+        if let Some(offset) = text.find(needle.as_str()) {
+            return Ok(finding.in_file(name.clone()).at_offset(text, offset));
         }
     }
-    finding
+    Ok(finding)
 }
 
 #[cfg(test)]

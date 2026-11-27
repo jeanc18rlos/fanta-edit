@@ -222,8 +222,13 @@ fn the_command_exits_0_clean_1_on_errors_and_2_outside_a_project() {
     let conflict = run(&corpus_dir().join("merge-conflict"));
     assert_eq!(conflict.status.code(), Some(1));
     let findings: Value = serde_json::from_slice(&conflict.stdout).unwrap();
-    assert_eq!(findings[0]["code"], "parse.conflict_marker");
-    assert_eq!(findings[0]["file"], "pages/home/page.css");
+    let marker = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "parse.conflict_marker")
+        .unwrap();
+    assert_eq!(marker["file"], "pages/home/page.css");
     assert_eq!(run(&corpus_dir()).status.code(), Some(2));
 }
 
@@ -236,7 +241,7 @@ const CASES: &[Case] = &[
     ("deleted-page-svg", &["manifest.file_missing"], |dir| {
         fs::remove_file(dir.join("pages/home/page.svg")).unwrap();
     }),
-    ("deleted-records", &["manifest.file_missing"], |dir| {
+    ("deleted-records", &["design.unavailable", "manifest.file_missing"], |dir| {
         fs::remove_file(dir.join("pages/home/nodes.json")).unwrap();
     }),
     ("renamed-id", &["id.not_a_node", "record.no_element"], |dir| {
@@ -291,7 +296,7 @@ const CASES: &[Case] = &[
             )
         });
     }),
-    ("merge-conflict", &["parse.conflict_marker"], |dir| {
+    ("merge-conflict", &["design.unavailable", "parse.conflict_marker"], |dir| {
         edit(dir, "pages/home/page.css", |css| {
             let ours = "  fill: var(--theme-surface, #FFFFFF);";
             css.replace(
@@ -310,11 +315,11 @@ const CASES: &[Case] = &[
         &["record.missing", "record.missing", "ref.missing_component"],
         |dir| fs::remove_dir_all(dir.join("components/chip")).unwrap(),
     ),
-    ("missing-asset", &["ref.missing_asset"], |dir| {
+    ("missing-asset", &["ref.missing_asset", "ref.missing_asset"], |dir| {
         fs::remove_dir_all(dir.join("assets/images")).unwrap();
     }),
     ("fnx-pristine", &[], |_| {}),
-    ("fnx-merge-conflict", &["parse.conflict_marker"], |dir| {
+    ("fnx-merge-conflict", &["design.unavailable", "parse.conflict_marker"], |dir| {
         edit(dir, "pages/home/page.fnx", |fnx| {
             let ours = line_named(&fnx, "Card").to_owned();
             let theirs = ours.replace("name=\"Card\"", "name=\"Card (theirs)\"");
@@ -324,7 +329,7 @@ const CASES: &[Case] = &[
             )
         });
     }),
-    ("fnx-syntax-error", &["parse.fnx"], |dir| {
+    ("fnx-syntax-error", &["design.unavailable", "parse.fnx"], |dir| {
         edit(dir, "pages/home/page.fnx", |fnx| {
             fnx.replace("name=\"Card\"", "name=Card")
         });
@@ -338,10 +343,10 @@ const CASES: &[Case] = &[
     }),
     (
         "fnx-deleted-component",
-        &["load.failed"],
+        &["design.unavailable"],
         |dir| fs::remove_dir_all(dir.join("components/chip")).unwrap(),
     ),
-    ("fnx-missing-asset", &["ref.missing_asset"], |dir| {
+    ("fnx-missing-asset", &["ref.missing_asset", "ref.missing_asset"], |dir| {
         fs::remove_dir_all(dir.join("assets/images")).unwrap();
     }),
 ];
@@ -447,18 +452,25 @@ fn files_in(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
+/// The files of each design folder.
+fn files_of(root: &Path, designs: &[&str]) -> Vec<BTreeMap<PathBuf, Vec<u8>>> {
+    designs.iter().map(|design| files_in(&root.join(design))).collect()
+}
+
 /// Spec 0009 R11, A10 at the format layer: a design with a file that does
 /// not parse is left out of the opened document, a save leaves its folder
-/// byte-identical, and repairing the file brings the design back.
+/// byte-identical, and repairing the file brings the design back. The
+/// Components page holds the chip's master, which is left out with it.
 #[test]
 fn a_design_that_does_not_parse_is_left_out_and_survives_a_save() {
-    for (broken, design, pages_left) in [
-        ("pages/home/page.svg", "pages/home", 1),
-        ("pages/home/page.css", "pages/home", 1),
-        ("pages/home/nodes.json", "pages/home", 1),
-        ("pages/home/page.json", "pages/home", 1),
-        ("components/chip/master.svg", "components/chip", 2),
-        ("components/chip/def.json", "components/chip", 2),
+    for (broken, designs, pages_left) in [
+        ("pages/home/page.svg", &["pages/home"][..], 1),
+        ("pages/home/page.css", &["pages/home"][..], 1),
+        ("pages/home/nodes.json", &["pages/home"][..], 1),
+        ("pages/home/page.json", &["pages/home"][..], 1),
+        ("components/chip/master.svg", &["components/chip"][..], 2),
+        ("components/chip/def.json", &["components/chip"][..], 2),
+        ("pages/components/page.css", &["pages/components", "components/chip"][..], 1),
     ] {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
@@ -469,7 +481,7 @@ fn a_design_that_does_not_parse_is_left_out_and_survives_a_save() {
             format!("<<<<<<< HEAD\n{original}=======\n>>>>>>> theirs\n"),
         )
         .unwrap();
-        let hostile = files_in(&root.join(design));
+        let hostile = files_of(&root, designs);
 
         let (doc, assets, session) =
             fanta_format::WorkspaceSession::open_project_document(&root)
@@ -481,18 +493,15 @@ fn a_design_that_does_not_parse_is_left_out_and_survives_a_save() {
             .filter(|finding| finding.severity == fanta_format::SourceSeverity::Error)
             .map(|finding| (finding.code, finding.file.as_deref().unwrap_or_default()))
             .collect();
-        assert_eq!(
-            found,
-            [
-                ("parse.conflict_marker", broken),
-                (fanta_format::DESIGN_UNAVAILABLE, design)
-            ],
-            "{broken}"
-        );
+        let expected: Vec<_> = [("parse.conflict_marker", broken)]
+            .into_iter()
+            .chain(designs.iter().map(|design| (fanta_format::DESIGN_UNAVAILABLE, *design)))
+            .collect();
+        assert_eq!(found, expected, "{broken}");
 
         fanta_format::write_web_project_tree(&root, &doc, &assets, None, &session.open_warnings)
             .unwrap_or_else(|error| panic!("{broken}: {error}"));
-        assert_eq!(files_in(&root.join(design)), hostile, "{broken}: the save touched the design");
+        assert_eq!(files_of(&root, designs), hostile, "{broken}: the save touched the design");
 
         fs::write(root.join(broken), original).unwrap();
         let (repaired, _, session) =
@@ -583,7 +592,8 @@ fn the_fnx_sample_is_clean() {
 }
 
 /// Spec 0015 R15: an FNX design that lost its source is reported by the file
-/// it lost.
+/// it lost, and the instance of it on the home page is not a missing
+/// component.
 #[test]
 fn a_deleted_fnx_source_is_the_file_reported_missing() {
     let scratch = tempfile::tempdir().unwrap();
@@ -591,11 +601,14 @@ fn a_deleted_fnx_source_is_the_file_reported_missing() {
     fs::remove_file(scratch.path().join("components/chip/master.fnx")).unwrap();
     assert_eq!(
         summary(&fanta_format::check_project(scratch.path()).unwrap()),
-        json!([{
-            "code": "manifest.file_missing",
-            "file": "components/chip/master.fnx",
-            "severity": "error",
-        }])
+        json!([
+            {"code": "design.unavailable", "file": "components/chip", "severity": "error"},
+            {
+                "code": "manifest.file_missing",
+                "file": "components/chip/master.fnx",
+                "severity": "error",
+            },
+        ])
     );
 }
 
@@ -704,20 +717,29 @@ fn an_fnx_design_that_does_not_parse_or_decode_is_left_out_and_survives_a_save()
         let line = line_named(original, "Chip background");
         original.replace(line, &line.replace("opacity={1.0}", "opacity={\"high\"}"))
     };
+    let bad_root_value: fn(&str) -> String =
+        |original| original.replacen("opacity={1.0}", "opacity={\"high\"}", 1);
+    let retagged_root: fn(&str) -> String =
+        |original| original.replacen("<Frame ", "<Rect width={10.0} height={10.0} ", 1);
     let parse_error = ["parse.conflict_marker", UNAVAILABLE];
     // A component whose `def.json` does not parse has no name either, so the
     // page that names it (`component="Chip"`) does not decode and is left
     // out too.
     let nameless = ["parse.conflict_marker", UNAVAILABLE, UNAVAILABLE];
-    for (broken, damage, design, codes, pages_left) in [
-        ("pages/home/page.fnx", conflict, "pages/home", &parse_error[..], 1),
-        ("pages/home/page.fnx", unquoted, "pages/home", &["parse.fnx", UNAVAILABLE][..], 1),
-        ("pages/home/page.fnx", unknown_tag, "pages/home", &[UNAVAILABLE][..], 1),
-        ("pages/home/page.fnx", bad_value, "pages/home", &[UNAVAILABLE][..], 1),
-        ("pages/home/page.json", conflict, "pages/home", &parse_error[..], 1),
-        ("components/chip/master.fnx", conflict, "components/chip", &parse_error[..], 2),
-        ("components/chip/master.fnx", bad_master_value, "components/chip", &[UNAVAILABLE][..], 2),
-        ("components/chip/def.json", conflict, "components/chip", &nameless[..], 1),
+    // The Components page holds the chip's master, which is left out with it.
+    let hosting = ["pages/components", "components/chip"];
+    for (broken, damage, designs, codes, pages_left, defs_left) in [
+        ("pages/home/page.fnx", conflict, &["pages/home"][..], &parse_error[..], 1, 1),
+        ("pages/home/page.fnx", unquoted, &["pages/home"][..], &["parse.fnx", UNAVAILABLE][..], 1, 1),
+        ("pages/home/page.fnx", unknown_tag, &["pages/home"][..], &[UNAVAILABLE][..], 1, 1),
+        ("pages/home/page.fnx", bad_value, &["pages/home"][..], &[UNAVAILABLE][..], 1, 1),
+        ("pages/home/page.json", conflict, &["pages/home"][..], &parse_error[..], 1, 1),
+        ("components/chip/master.fnx", conflict, &["components/chip"][..], &parse_error[..], 2, 0),
+        ("components/chip/master.fnx", bad_master_value, &["components/chip"][..], &[UNAVAILABLE][..], 2, 0),
+        ("components/chip/def.json", conflict, &["components/chip", "pages/home"][..], &nameless[..], 1, 0),
+        ("pages/components/page.fnx", conflict, &hosting[..], &["parse.conflict_marker", UNAVAILABLE, UNAVAILABLE][..], 1, 0),
+        ("pages/components/page.fnx", bad_root_value, &hosting[..], &[UNAVAILABLE, UNAVAILABLE][..], 1, 0),
+        ("pages/components/page.fnx", retagged_root, &hosting[..], &[UNAVAILABLE, UNAVAILABLE][..], 1, 0),
     ] {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
@@ -726,17 +748,13 @@ fn an_fnx_design_that_does_not_parse_or_decode_is_left_out_and_survives_a_save()
         let damaged = damage(&original);
         assert_ne!(damaged, original, "{broken}: the damage changed nothing");
         fs::write(root.join(broken), damaged).unwrap();
-        let hostile = files_in(&root.join(design));
+        let hostile = files_of(&root, designs);
 
         let (doc, assets, session) =
             fanta_format::WorkspaceSession::open_project_document(&root)
                 .unwrap_or_else(|error| panic!("{broken}: {error}"));
         assert_eq!(doc.pages().len(), pages_left, "{broken}");
-        assert_eq!(
-            doc.components.defs.len(),
-            usize::from(!design.starts_with("components")),
-            "{broken}"
-        );
+        assert_eq!(doc.components.defs.len(), defs_left, "{broken}");
         let errors: Vec<_> = session
             .open_warnings
             .iter()
@@ -747,10 +765,19 @@ fn an_fnx_design_that_does_not_parse_or_decode_is_left_out_and_survives_a_save()
             codes,
             "{broken}: {errors:#?}"
         );
+        for design in designs {
+            assert!(
+                errors.iter().any(|finding| {
+                    finding.code == UNAVAILABLE && finding.file.as_deref() == Some(*design)
+                }),
+                "{broken}: {design}: {errors:#?}"
+            );
+        }
+        // Findings are written into the project: they name files relative to
+        // it, never by where this checkout happens to be.
+        let location = scratch.path().to_string_lossy().into_owned();
         assert!(
-            errors
-                .iter()
-                .any(|finding| finding.code == UNAVAILABLE && finding.file.as_deref() == Some(design)),
+            errors.iter().all(|finding| !finding.message.contains(&location)),
             "{broken}: {errors:#?}"
         );
 
@@ -761,7 +788,7 @@ fn an_fnx_design_that_does_not_parse_or_decode_is_left_out_and_survives_a_save()
             &session.open_warnings,
         )
         .unwrap_or_else(|error| panic!("{broken}: {error}"));
-        assert_eq!(files_in(&root.join(design)), hostile, "{broken}: the save touched the design");
+        assert_eq!(files_of(&root, designs), hostile, "{broken}: the save touched the design");
 
         fs::write(root.join(broken), original).unwrap();
         let (repaired, _, session) =
@@ -825,6 +852,133 @@ fn an_fnx_save_without_the_load_findings_still_keeps_an_unparsable_design() {
     );
     fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
     assert_eq!(files_in(&root.join("pages/home")), hostile);
+}
+
+/// Paste the card's explicit id onto the label in the home page's FNX.
+fn give_the_label_the_card_id(root: &Path) {
+    edit(root, "pages/home/page.fnx", |fnx| {
+        let (card, label) = (line_named(&fnx, "Card"), line_named(&fnx, "Label"));
+        let (card_id, label_id) = (node_id_in(card), node_id_in(label));
+        fnx.replace(label, &label.replace(&label_id.0.to_string(), &card_id.0.to_string()))
+    });
+}
+
+/// The decode-failure twins of
+/// `an_fnx_save_without_the_load_findings_still_keeps_an_unparsable_design`:
+/// a page whose FNX parses but does not decode is left out of the load, and a
+/// save without the load's findings keeps it, through either writer.
+#[test]
+fn a_save_without_the_load_findings_keeps_an_fnx_design_that_does_not_decode() {
+    let damages: [(&str, fn(&Path)); 3] = [
+        ("a value of the wrong type", |root| {
+            edit(root, "pages/home/page.fnx", |fnx| {
+                let label = line_named(&fnx, "Label");
+                fnx.replace(label, &label.replace("opacity={1.0}", "opacity={\"high\"}"))
+            });
+        }),
+        ("a component nothing defines", |root| {
+            fs::remove_dir_all(root.join("components/chip")).unwrap();
+        }),
+        ("an explicit id on two elements", give_the_label_the_card_id),
+    ];
+    for (damage, apply) in damages {
+        for web_writer in [false, true] {
+            let scratch = tempfile::tempdir().unwrap();
+            let root = scratch.path().canonicalize().unwrap();
+            copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+            apply(&root);
+            let hostile = files_in(&root.join("pages/home"));
+            let (doc, assets, session) =
+                fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+            assert_eq!(doc.pages().len(), 1, "{damage}");
+            assert!(
+                session.open_warnings.iter().any(|finding| {
+                    finding.code == fanta_format::DESIGN_UNAVAILABLE
+                        && finding.file.as_deref() == Some("pages/home")
+                }),
+                "{damage}: {:#?}",
+                session.open_warnings
+            );
+
+            let saved = if web_writer {
+                fanta_format::write_web_project_tree(&root, &doc, &assets, None, &[]).map(|_| ())
+            } else {
+                fanta_format::write_legacy_project_tree(&root, &doc, &assets).map(|_| ())
+            };
+            saved.unwrap_or_else(|error| panic!("{damage}: {error}"));
+            assert_eq!(files_in(&root.join("pages/home")), hostile, "{damage}");
+        }
+    }
+}
+
+/// A repeated explicit id fails the FNX load, so a session that only indexes
+/// the project also carries the finding that keeps the page.
+#[test]
+fn a_session_reports_an_fnx_page_that_repeats_an_explicit_id() {
+    let scratch = tempfile::tempdir().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), scratch.path());
+    give_the_label_the_card_id(scratch.path());
+    let session = fanta_format::WorkspaceSession::open(scratch.path()).unwrap();
+    let found: Vec<_> = session
+        .open_warnings
+        .iter()
+        .map(|finding| (finding.code, finding.file.as_deref().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("id.duplicate", "pages/home/page.fnx"),
+            (fanta_format::DESIGN_UNAVAILABLE, "pages/home"),
+        ]
+    );
+}
+
+/// `report.json` is part of the project: a design left out because its source
+/// does not decode is reported by its project-relative file, not by where
+/// this checkout happens to be.
+#[test]
+fn a_report_names_a_design_that_does_not_decode_by_its_project_path() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    fs::remove_dir_all(root.join("components/chip")).unwrap();
+    let (doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    fanta_format::write_web_project_tree(&root, &doc, &assets, None, &session.open_warnings)
+        .unwrap();
+    let report = fs::read_to_string(root.join("report.json")).unwrap();
+    assert!(report.contains("pages/home/page.fnx: parse error: unknown component"), "{report}");
+    assert!(!report.contains(&*scratch.path().to_string_lossy()), "{report}");
+}
+
+/// Spec 0015 A9 (R13, R15): the check loads the project as the editor does.
+/// A component whose FNX does not decode is `design.unavailable`, its
+/// instance is not a missing component, and the rest is still checked: the
+/// photo on the home page paints an asset whose file is gone.
+#[test]
+fn the_check_reports_a_design_that_does_not_decode_and_checks_the_rest() {
+    let scratch = tempfile::tempdir().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), scratch.path());
+    edit(scratch.path(), "components/chip/master.fnx", |fnx| {
+        let background = line_named(&fnx, "Chip background");
+        fnx.replace(background, &background.replace("opacity={1.0}", "opacity={\"high\"}"))
+    });
+    fs::remove_dir_all(scratch.path().join("assets/images")).unwrap();
+    let findings = fanta_format::check_project(scratch.path()).unwrap();
+    assert_eq!(
+        summary(&findings),
+        json!([
+            {"code": "ref.missing_asset", "file": "assets/index.json", "line": 4, "severity": "error"},
+            {"code": "design.unavailable", "file": "components/chip", "severity": "error"},
+            {"code": "ref.missing_asset", "file": "pages/home/page.fnx", "line": 11, "severity": "error"},
+        ]),
+        "{findings:#?}"
+    );
+    let location = scratch.path().to_string_lossy().into_owned();
+    assert!(
+        findings.iter().all(|finding| !finding.message.contains(&location)),
+        "{findings:#?}"
+    );
 }
 
 /// The FNX twin of

@@ -1,6 +1,10 @@
 [
   {
     "code": "ref.missing_asset",
+    "severity": "error"
+  },
+  {
+    "code": "ref.missing_asset",
     "file": "assets/index.json",
     "line": 4,
     "severity": "error"

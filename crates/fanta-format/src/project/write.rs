@@ -120,6 +120,16 @@ where
     result
 }
 
+/// Run `read` on `dir` while this thread holds the project lock as its
+/// writer, so the reader does not wait for the lock it would take.
+#[cfg(feature = "native")]
+fn read_while_writing<T>(dir: &Path, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    let key = project_lock_key(dir);
+    let marked = HELD_PROJECT_READ_LOCKS.with(|held| held.borrow_mut().insert(key.clone()));
+    let _scope = marked.then(|| ProjectReadScope(key));
+    read()
+}
+
 /// What one [`write_project_tree`] call actually changed on disk. Paths are
 /// relative to the project directory; both lists are sorted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -509,17 +519,34 @@ pub(crate) fn sync_project_files(
         plan_write(dir, relative, bytes, &mut writes)?;
     }
     let mut removals = stale_managed_files(dir, &keep)?;
-    if !removals.is_empty() {
-        // A design that does not parse now is kept whoever the caller is: a
+    removals.retain(|removal| {
+        !unavailable
+            .iter()
+            .any(|design| removal.relative.starts_with(design))
+    });
+    // Orphans under `pages/_loose` belong to no design.
+    let loose = Path::new(PAGES_DIR).join(LOOSE_DIR);
+    let in_a_design = |removal: &PlannedRemoval| {
+        (removal.relative.starts_with(PAGES_DIR) || removal.relative.starts_with(COMPONENTS_DIR))
+            && !removal.relative.starts_with(&loose)
+    };
+    if removals.iter().any(in_a_design) {
+        // A design the load leaves out is kept whoever the caller is: a
         // session opened after the load does not always carry its findings.
-        let (broken, _) = super::check::unparsable_designs(dir)?;
-        removals.retain(|removal| {
-            let absolute = dir.join(&removal.relative);
-            !unavailable
-                .iter()
-                .any(|design| removal.relative.starts_with(design))
-                && !broken.iter().any(|design| absolute.starts_with(design))
-        });
+        match read_while_writing(dir, || super::read::designs_left_out(dir)) {
+            Ok(left_out) => removals.retain(|removal| {
+                let absolute = dir.join(&removal.relative);
+                !left_out.iter().any(|design| absolute.starts_with(design))
+            }),
+            // Which designs read cannot be told, so none is removed.
+            Err(error) => {
+                tracing::warn!(
+                    target: "fanta::format",
+                    "keeping every stale design file: the project on disk does not load ({error})"
+                );
+                removals.retain(|removal| !in_a_design(removal));
+            }
+        }
     }
     if let Some(expected_disk) = expected_disk {
         if let Some(untracked) = removals

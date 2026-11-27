@@ -4,5 +4,11 @@
     "file": "assets/index.json",
     "line": 4,
     "severity": "error"
+  },
+  {
+    "code": "ref.missing_asset",
+    "file": "pages/home/page.fnx",
+    "line": 11,
+    "severity": "error"
   }
 ]

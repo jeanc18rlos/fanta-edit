@@ -107,17 +107,8 @@ pub(crate) fn read_project_tree_with_source_identities(
     dir: &Path,
 ) -> Result<(Doc, BTreeMap<AssetId, Vec<u8>>, LoadedProjectEvidence)> {
     super::layout::with_project_read_lock(dir, || {
-        #[cfg(feature = "native")]
-        let (unavailable, parse_findings) = super::check::unparsable_designs(dir)?;
-        #[cfg(not(feature = "native"))]
-        let (unavailable, parse_findings) = (BTreeSet::new(), Vec::new());
-        let mut collecting = Collecting {
-            unavailable,
-            ..Collecting::default()
-        };
-        // Each pass leaves out at least one more design or returns, so this
-        // ends after at most one pass per design.
-        loop {
+        let (mut collecting, parse_findings) = Collecting::after_parse_check(dir)?;
+        let ((doc, assets), mut evidence) = read_collecting(&mut collecting, |collecting| {
             let mut evidence = LoadedProjectEvidence {
                 warnings: parse_findings.clone(),
                 ..LoadedProjectEvidence::default()
@@ -130,24 +121,61 @@ pub(crate) fn read_project_tree_with_source_identities(
                 Some(&mut evidence.sources),
                 Some(&mut evidence.files),
                 Some(&mut evidence.warnings),
-                Some(&mut collecting),
-            );
-            match read {
-                Ok((doc, assets)) => {
-                    evidence.warnings.extend(collecting.findings(dir));
-                    evidence.pages = doc.pages().to_vec();
-                    evidence.unavailable = collecting.unavailable;
-                    return Ok((doc, assets, evidence));
-                }
-                Err(error) => match collecting.undecoded.take() {
-                    Some((design, reason)) if !collecting.unavailable.contains(&design) => {
-                        collecting.leave_out(design, reason);
-                    }
-                    _ => return Err(error),
-                },
-            }
-        }
+                Some(collecting),
+            )?;
+            Ok((read, evidence))
+        })?;
+        evidence.warnings.extend(collecting.findings(dir));
+        evidence.pages = doc.pages().to_vec();
+        evidence.unavailable = collecting.unavailable;
+        Ok((doc, assets, evidence))
     })
+}
+
+/// The design directories the collecting load leaves out of the project at
+/// `dir` as it is on disk now, for a save that must not remove their files
+/// whoever called it (spec 0009 R11). Assets are not read: no asset problem
+/// leaves a design out. The caller holds the project lock.
+#[cfg(feature = "native")]
+pub(crate) fn designs_left_out(dir: &Path) -> Result<BTreeSet<PathBuf>> {
+    let (mut collecting, _) = Collecting::after_parse_check(dir)?;
+    collecting.skip_assets = true;
+    read_collecting(&mut collecting, |collecting| {
+        read_project_tree_with_source_override_locked(
+            &TreeSource::Dir,
+            dir,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(collecting),
+        )
+    })?;
+    Ok(collecting.unavailable)
+}
+
+/// Run `read` until it succeeds, leaving out each time the designs the
+/// failed pass could trace its failure to.
+fn read_collecting<T>(
+    collecting: &mut Collecting,
+    mut read: impl FnMut(&mut Collecting) -> Result<T>,
+) -> Result<T> {
+    // Each pass leaves out at least one more design or returns, so this
+    // ends after at most one pass per design.
+    loop {
+        let error = match read(collecting) {
+            Ok(read) => return Ok(read),
+            Err(error) => error,
+        };
+        let mut left_out_more = false;
+        for (design, reason) in std::mem::take(&mut collecting.undecoded) {
+            left_out_more |= collecting.leave_out(design, reason);
+        }
+        if !left_out_more {
+            return Err(error);
+        }
+    }
 }
 
 /// The collecting load's record (spec 0009 R11): which designs to leave out
@@ -155,7 +183,7 @@ pub(crate) fn read_project_tree_with_source_identities(
 #[derive(Default)]
 pub(crate) struct Collecting {
     /// Design directories to skip: those with a file that does not parse,
-    /// then those whose source this load could not decode.
+    /// then those this load could not decode or place.
     unavailable: BTreeSet<PathBuf>,
     /// The designs the load left out, with the reason.
     left_out: Vec<(PathBuf, String)>,
@@ -163,14 +191,37 @@ pub(crate) struct Collecting {
     /// node the document does not decode can be traced to its design.
     owners: BTreeMap<String, usize>,
     designs: Vec<PathBuf>,
-    /// The design of the node that failed the document decode.
-    undecoded: Option<(PathBuf, String)>,
+    /// The designs the failed pass traced its failure to, with the reason.
+    undecoded: Vec<(PathBuf, String)>,
+    skip_assets: bool,
 }
 
 impl Collecting {
-    fn leave_out(&mut self, design: PathBuf, reason: String) {
-        self.unavailable.insert(design.clone());
-        self.left_out.push((design, reason));
+    /// Start from the designs holding a file that does not parse, with the
+    /// findings that say so.
+    #[cfg_attr(
+        not(feature = "native"),
+        expect(unused_variables, reason = "only the native check reads the files")
+    )]
+    fn after_parse_check(dir: &Path) -> Result<(Self, Vec<SourceDiagnostic>)> {
+        #[cfg(feature = "native")]
+        let (unavailable, findings) = super::check::unparsable_designs(dir)?;
+        #[cfg(not(feature = "native"))]
+        let (unavailable, findings) = (BTreeSet::new(), Vec::new());
+        let collecting = Self {
+            unavailable,
+            ..Self::default()
+        };
+        Ok((collecting, findings))
+    }
+
+    /// Whether `design` was not left out before.
+    fn leave_out(&mut self, design: PathBuf, reason: String) -> bool {
+        let new = self.unavailable.insert(design.clone());
+        if new {
+            self.left_out.push((design, reason));
+        }
+        new
     }
 
     fn own(&mut self, design: &Path, nodes: &Map<String, Value>) {
@@ -201,6 +252,30 @@ impl Collecting {
         self.designs.get(index).cloned()
     }
 
+    /// The designs holding a node whose parent the load did not read: a
+    /// component master placed in a page or master that was left out.
+    fn unplaced(&self, doc: &Doc) -> Vec<(PathBuf, String)> {
+        let mut found = Vec::new();
+        for (key, index) in &self.owners {
+            let Ok(id) = id_from_key::<NodeId>(key) else {
+                continue;
+            };
+            let Some(parent) = doc.scene.get(id).and_then(|node| node.parent) else {
+                continue;
+            };
+            if doc.scene.contains(parent) {
+                continue;
+            }
+            if let Some(design) = self.designs.get(*index) {
+                found.push((
+                    design.clone(),
+                    format!("its parent node {parent} is in a page or component that is not loaded"),
+                ));
+            }
+        }
+        found
+    }
+
     fn findings(&self, dir: &Path) -> Vec<SourceDiagnostic> {
         self.left_out
             .iter()
@@ -210,16 +285,32 @@ impl Collecting {
                     .unwrap_or(design)
                     .to_string_lossy()
                     .replace('\\', "/");
+                let reason = without_project_path(dir, reason);
                 SourceDiagnostic::error(
                     super::diagnostic::DESIGN_UNAVAILABLE,
                     format!(
-                        "{name} is not loaded because its source does not decode ({reason}); saving leaves its files as they are"
+                        "{name} is not loaded because {reason}; saving leaves its files as they are"
                     ),
                 )
                 .in_file(name)
             })
             .collect()
     }
+}
+
+fn does_not_decode(error: impl std::fmt::Display) -> String {
+    format!("its source does not decode ({error})")
+}
+
+/// `text` without the project's own location: the reader's errors name files
+/// by absolute path, and findings are written into the project (`report.json`)
+/// and shared with it.
+pub(crate) fn without_project_path(dir: &Path, text: &str) -> String {
+    if dir.as_os_str().is_empty() {
+        return text.to_owned();
+    }
+    text.replace(&dir.join("").display().to_string(), "")
+        .replace(&format!("{}: ", dir.display()), "")
 }
 
 /// Add one design's nodes to the scene map. A later source overwrites both a
@@ -629,13 +720,20 @@ fn read_project_tree_with_source_override_locked(
     if manifest.schema_version < SCHEMA_VERSION {
         value = migrate(value, manifest.schema_version, SCHEMA_VERSION)?;
     }
-    let assets = read_assets(
-        source,
-        dir,
-        json_override,
-        loaded_files,
-        if collecting.is_some() { warnings } else { None },
-    )?;
+    let assets = if collecting
+        .as_deref()
+        .is_some_and(|collecting| collecting.skip_assets)
+    {
+        BTreeMap::new()
+    } else {
+        read_assets(
+            source,
+            dir,
+            json_override,
+            loaded_files,
+            if collecting.is_some() { warnings } else { None },
+        )?
+    };
     fanta_doc::prepare_doc_json(&mut value)
         .map_err(|error| FormatError::InvalidProjectTree(format!("{}: {error}", dir.display())))?;
     // Consume the assembled values so geometry JSON is released as typed
@@ -644,10 +742,10 @@ fn read_project_tree_with_source_override_locked(
     let mut doc = match serde_path_to_error::deserialize::<_, Doc>(value) {
         Ok(doc) => doc,
         Err(error) => {
-            if let Some(collecting) = collecting
+            if let Some(collecting) = collecting.as_deref_mut()
                 && let Some(design) = collecting.owner(&error)
             {
-                collecting.undecoded = Some((design, error.to_string()));
+                collecting.undecoded.push((design, does_not_decode(&error)));
             }
             return Err(FormatError::InvalidProjectTree(format!(
                 "{}: {error}",
@@ -656,13 +754,17 @@ fn read_project_tree_with_source_override_locked(
         }
     };
     doc.scene.rebuild_child_index();
-    doc.scene.validate().map_err(|error| {
-        FormatError::InvalidProjectTree(format!(
+    if let Err(error) = doc.scene.validate() {
+        if let Some(collecting) = collecting {
+            let unplaced = collecting.unplaced(&doc);
+            collecting.undecoded.extend(unplaced);
+        }
+        return Err(FormatError::InvalidProjectTree(format!(
             "{}: {}",
             dir.display(),
             fanta_doc::DocLoadError::InvalidScene(error)
-        ))
-    })?;
+        )));
+    }
     doc.pending_layout = pending_layout;
     Ok((doc, assets))
 }
@@ -799,7 +901,7 @@ fn read_pages(
             let (order, design) = match (read, collecting.as_deref_mut()) {
                 (Ok(read), _) => read,
                 (Err(error), Some(collecting)) => {
-                    collecting.leave_out(candidate.entry, error.to_string());
+                    collecting.leave_out(candidate.entry, does_not_decode(error));
                     continue;
                 }
                 (Err(error), None) => return Err(error),
@@ -1243,7 +1345,7 @@ fn add_component_master(
         }
         (Ok(design), None) => merge_design_nodes(nodes, pending_layout, design),
         (Err(error), Some(collecting)) => {
-            collecting.leave_out(entry.to_path_buf(), error.to_string());
+            collecting.leave_out(entry.to_path_buf(), does_not_decode(error));
             Ok(())
         }
         (Err(error), None) => Err(error),

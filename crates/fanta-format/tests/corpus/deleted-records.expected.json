@@ -1,5 +1,10 @@
 [
   {
+    "code": "design.unavailable",
+    "file": "pages/home",
+    "severity": "error"
+  },
+  {
     "code": "manifest.file_missing",
     "file": "pages/home/nodes.json",
     "severity": "error"
