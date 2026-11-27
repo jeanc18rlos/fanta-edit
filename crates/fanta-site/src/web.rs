@@ -2,34 +2,37 @@
 //! The projection and writer live in `fanta-format`
 //! (`write_web_project_tree`); the renderer-derived data comes from the
 //! shared `ProjectRenderSource` in `fanta-headless`, the same one every
-//! save path uses (R10).
+//! save path uses (R10). The web files are an export, so they are written
+//! outside the project tree (spec 0015 R14).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use fanta_format::{WebReport, write_web_project_tree};
+use fanta_format::{ProjectManifest, WebReport, write_web_project_tree};
 use fanta_headless::HeadlessProject;
 use fanta_headless::export::ProjectRenderSource;
 
-/// Project `project` into `output` (default `<project>/web`). The output must
-/// be missing, empty, or a previous web projection; anything else is refused
-/// rather than overwritten. An image, video or sound a design links by path
-/// is stored in the output's `assets/`, as every save into a folder without
-/// the file does; another linked file is not exported.
-pub fn export_web(project: &Path, output: Option<&Path>) -> Result<WebReport> {
+/// The project folder that may hold exports: the seeded `.gitignore` ignores
+/// it, so an export there leaves the project's history clean.
+const EXPORTS_DIRECTORY: &str = "exports";
+
+/// Project `project` into `output`, which must lie outside the project or
+/// under its `exports/` folder. The output must be missing, empty, or a
+/// previous web export; a project or any other folder is refused rather than
+/// overwritten. An image, video or sound a design links by path is stored in
+/// the output's `assets/`, as every save into a folder without the file does;
+/// another linked file is not exported.
+pub fn export_web(project: &Path, output: &Path) -> Result<WebReport> {
     let opened = HeadlessProject::open(project)
         .with_context(|| format!("opening Fanta project at {}", project.display()))?;
-    let output = output
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| opened.root().join("web"));
-    check_output(&output)?;
-    fs::create_dir_all(&output).with_context(|| format!("creating {}", output.display()))?;
+    check_output(opened.root(), output)?;
+    fs::create_dir_all(output).with_context(|| format!("creating {}", output.display()))?;
 
     let doc = opened.doc();
     let render = ProjectRenderSource::new(doc, opened.document().asset_resolver());
     let (_, report) = write_web_project_tree(
-        &output,
+        output,
         doc,
         opened.document().raw_assets(),
         Some(&render),
@@ -38,22 +41,75 @@ pub fn export_web(project: &Path, output: Option<&Path>) -> Result<WebReport> {
     Ok(report)
 }
 
-/// The output may be new, empty, or a previous projection, recognized by its
-/// report file — never an unrelated folder.
-fn check_output(output: &Path) -> Result<()> {
-    match fs::read_dir(output) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("reading {}", output.display())),
-        Ok(mut entries) => {
-            if entries.next().is_some() && !output.join("report.json").is_file() {
-                bail!(
-                    "{} is not empty and not a previous web projection; refusing to overwrite it",
-                    output.display()
-                );
+fn check_output(project_root: &Path, output: &Path) -> Result<()> {
+    let resolved = resolve(output)?;
+    if resolved.starts_with(project_root)
+        && !resolved.starts_with(project_root.join(EXPORTS_DIRECTORY))
+    {
+        bail!(
+            "{} is inside the project at {}; export to a folder outside it or under its {EXPORTS_DIRECTORY}/ folder",
+            output.display(),
+            project_root.display()
+        );
+    }
+    let mut entries = match fs::read_dir(output) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", output.display())),
+        Ok(entries) => entries,
+    };
+    if entries.next().is_none() {
+        return Ok(());
+    }
+    let manifest = match fs::read(output.join("fanta.json")) {
+        Ok(manifest) => manifest,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
+            "{} is not empty and not a previous web export; refusing to overwrite it",
+            output.display()
+        ),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading {}/fanta.json", output.display()));
+        }
+    };
+    // An export marks itself as web storage. Any other folder with a manifest
+    // is a project, and writing an export over it would prune its sources.
+    if !serde_json::from_slice::<ProjectManifest>(&manifest)
+        .is_ok_and(|manifest| manifest.storage.as_deref() == Some("web"))
+    {
+        bail!(
+            "{} is a Fanta project, not a web export; refusing to overwrite it",
+            output.display()
+        );
+    }
+    Ok(())
+}
+
+/// `path` made absolute with the links in its existing part resolved, so an
+/// output that does not exist yet still compares with the canonical project
+/// root, and a link cannot smuggle it into the project.
+fn resolve(path: &Path) -> Result<PathBuf> {
+    let absolute =
+        std::path::absolute(path).with_context(|| format!("resolving {}", path.display()))?;
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
             }
-            Ok(())
+            Component::CurDir => {}
+            component => {
+                resolved.push(component);
+                match resolved.canonicalize() {
+                    Ok(canonical) => resolved = canonical,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("resolving {}", resolved.display()));
+                    }
+                }
+            }
         }
     }
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -158,17 +214,26 @@ mod tests {
         (directory, card_id)
     }
 
+    /// The fixture exported into a folder of its own, outside the project.
+    fn export_fixture() -> (tempfile::TempDir, tempfile::TempDir, NodeId) {
+        let (project, card) = write_fixture_project();
+        let output = tempfile::tempdir().expect("output directory");
+        export_web(project.path(), output.path()).expect("export");
+        (project, output, card)
+    }
+
     /// A1 and A3 (T1 scope): the full web-format file set appears (R1), with
     /// no FNX, no FSS and no wasm, and a second export over the first is
     /// byte-identical (R5).
     #[test]
     fn exports_the_file_set_deterministically() {
         let (project, _) = write_fixture_project();
-        let report = export_web(project.path(), None).expect("export");
+        let scratch = tempfile::tempdir().expect("output directory");
+        let output = scratch.path();
+        let report = export_web(project.path(), output).expect("export");
         assert_eq!(report.pages.len(), 2);
         assert!(report.pages.iter().all(|page| page.error.is_none()));
 
-        let output = project.path().join("web");
         for file in [
             "fanta.json",
             "index.html",
@@ -212,7 +277,7 @@ mod tests {
             "design.css imports each page stylesheet:\n{aggregator}"
         );
         let mut snapshot = BTreeMap::new();
-        for entry in walk(&output) {
+        for entry in walk(output) {
             snapshot.insert(entry.clone(), fs::read(&entry).expect("read"));
         }
         assert!(
@@ -223,7 +288,7 @@ mod tests {
             "the projection must not ship WebAssembly or FNX sources"
         );
 
-        let second = export_web(project.path(), None).expect("re-export");
+        let second = export_web(project.path(), output).expect("re-export");
         assert_eq!(second.pages.len(), 2);
         for (path, bytes) in &snapshot {
             assert_eq!(
@@ -238,10 +303,9 @@ mod tests {
     /// A2 (T1 scope): the id map names every node with its display-form id.
     #[test]
     fn page_map_lists_nodes_by_display_id() {
-        let (project, card) = write_fixture_project();
-        export_web(project.path(), None).expect("export");
+        let (_project, output, card) = export_fixture();
         let map: serde_json::Value = serde_json::from_slice(
-            &fs::read(project.path().join("web/pages/home/map.json")).expect("map"),
+            &fs::read(output.path().join("pages/home/map.json")).expect("map"),
         )
         .expect("parse");
         let id = card.to_string();
@@ -256,10 +320,9 @@ mod tests {
     /// the persisted (bare ULID) id form.
     #[test]
     fn nodes_json_holds_full_records_by_persisted_id() {
-        let (project, card) = write_fixture_project();
-        export_web(project.path(), None).expect("export");
+        let (_project, output, card) = export_fixture();
         let nodes: serde_json::Value = serde_json::from_slice(
-            &fs::read(project.path().join("web/pages/home/nodes.json")).expect("nodes"),
+            &fs::read(output.path().join("pages/home/nodes.json")).expect("nodes"),
         )
         .expect("parse");
         let bare = serde_json::to_value(card).expect("key");
@@ -274,9 +337,8 @@ mod tests {
     /// A5: every mode appears as a class and the default mode fills `:root`.
     #[test]
     fn tokens_css_carries_modes_as_classes() {
-        let (project, _) = write_fixture_project();
-        export_web(project.path(), None).expect("export");
-        let css = fs::read_to_string(project.path().join("web/tokens.css")).expect("css");
+        let (_project, output, _) = export_fixture();
+        let css = fs::read_to_string(output.path().join("tokens.css")).expect("css");
         assert!(css.contains(".theme--light {"), "missing light scope in:\n{css}");
         assert!(css.contains(".theme--dark {"), "missing dark scope in:\n{css}");
         assert!(
@@ -328,13 +390,13 @@ mod tests {
 
         let scratch = tempfile::tempdir().expect("output");
         let output = scratch.path().join("site");
-        export_web(project.path(), Some(&output)).expect("export");
+        export_web(project.path(), &output).expect("export");
         let victim = scratch.path().join("victim");
         fs::create_dir_all(&victim).expect("victim folder");
         fs::write(victim.join("photo.png"), b"not the export's").expect("victim file");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&victim, output.join("images")).expect("planted link");
-        export_web(project.path(), Some(&output)).expect("export over the planted link");
+        export_web(project.path(), &output).expect("export over the planted link");
 
         assert_eq!(
             fs::read(victim.join("photo.png")).expect("victim file"),
@@ -365,18 +427,106 @@ mod tests {
         }
     }
 
+    /// Spec 0015 R14: the web files never land among the project's sources,
+    /// however the output path names the project; its git-ignored exports/
+    /// folder is the one place inside it an export may go.
     #[test]
-    fn refuses_an_unrelated_output_directory() {
+    fn refuses_an_output_inside_the_project_except_its_exports_folder() {
         let (project, _) = write_fixture_project();
-        let output = project.path().join("not-a-projection");
-        fs::create_dir(&output).expect("dir");
-        fs::write(output.join("keep.txt"), "user file").expect("file");
-        let error = export_web(project.path(), Some(&output)).expect_err("must refuse");
+        let outside = tempfile::tempdir().expect("outside directory");
+        let project_name = project.path().file_name().expect("project folder name");
+        let mut inside = vec![
+            project.path().to_path_buf(),
+            project.path().join("web"),
+            project.path().join("pages").join("web"),
+            outside.path().join("..").join(project_name).join("web"),
+        ];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(project.path(), outside.path().join("link"))
+                .expect("link to the project");
+            inside.push(outside.path().join("link").join("web"));
+        }
+        for output in &inside {
+            let error = export_web(project.path(), output).expect_err("must refuse");
+            assert!(
+                error.to_string().contains("is inside the project"),
+                "{}: {error:#}",
+                output.display()
+            );
+        }
+        assert!(!project.path().join("web").exists());
+        assert!(!project.path().join("pages").join("web").exists());
+
+        let exports = project.path().join("exports").join("web");
+        export_web(project.path(), &exports).expect("export into exports/");
+        assert!(exports.join("index.html").is_file());
+    }
+
+    /// The export prunes what it did not write, so it must never write over a
+    /// project (a manifest without web storage) or an unrelated folder.
+    #[test]
+    fn refuses_to_overwrite_a_project_or_an_unrelated_folder() {
+        let (project, _) = write_fixture_project();
+        let other = tempfile::tempdir().expect("other project");
+        fanta_format::scaffold_project_tree(other.path()).expect("scaffold a project");
+        let manifest = fs::read(other.path().join("fanta.json")).expect("manifest");
+        let error = export_web(project.path(), other.path()).expect_err("must refuse");
+        assert!(
+            error.to_string().contains("is a Fanta project"),
+            "{error:#}"
+        );
+        assert_eq!(
+            fs::read(other.path().join("fanta.json")).expect("kept"),
+            manifest
+        );
+        assert!(!other.path().join("index.html").exists());
+
+        let unrelated = tempfile::tempdir().expect("unrelated folder");
+        fs::write(unrelated.path().join("keep.txt"), "user file").expect("file");
+        let error = export_web(project.path(), unrelated.path()).expect_err("must refuse");
         assert!(error.to_string().contains("refusing"), "{error:#}");
         assert_eq!(
-            fs::read_to_string(output.join("keep.txt")).expect("kept"),
+            fs::read_to_string(unrelated.path().join("keep.txt")).expect("kept"),
             "user file"
         );
+    }
+
+    /// Spec 0015 A10: exporting a git project, beside it or into its
+    /// git-ignored exports/ folder, leaves `git status` clean.
+    #[test]
+    fn exporting_leaves_the_project_git_status_clean() {
+        let (project, _) = write_fixture_project();
+        git(project.path(), &["init", "--quiet"]);
+        git(project.path(), &["add", "--all"]);
+        git(project.path(), &["commit", "--quiet", "-m", "Fixture"]);
+        let outside = tempfile::tempdir().expect("output directory");
+        export_web(project.path(), outside.path()).expect("export beside the project");
+        export_web(project.path(), &project.path().join("exports").join("web"))
+            .expect("export into exports/");
+        assert_eq!(git(project.path(), &["status", "--porcelain"]), "");
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a test may block on the git command it runs"
+    )]
+    fn git(directory: &Path, arguments: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(directory)
+            .args(["-c", "user.name=Fanta"])
+            .args(["-c", "user.email=fanta@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(arguments)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("git prints UTF-8")
     }
 
     fn walk(directory: &Path) -> Vec<PathBuf> {
