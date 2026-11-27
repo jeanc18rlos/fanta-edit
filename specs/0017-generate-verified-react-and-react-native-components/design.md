@@ -18,9 +18,10 @@ The JavaScript and configuration templates are assets of `fanta-codegen`
 `fanta_codegen::generate(doc, assets, options, render) -> Generation` returns
 `files: BTreeMap<String, Vec<u8>>`, `goldens: Vec<GoldenRequest>` (story id,
 node id, modes, scale) and the manifest. `render` is
-`Option<&dyn fanta_format::project::WebRenderSource>`, the trait
-`fanta-headless` already implements, for raster fallbacks and boolean
-outlines. Nothing here renders goldens.
+`Option<&dyn fanta_format::WebRenderSource>` (re-exported at the crate root;
+the `project` module is private), the trait `fanta-headless` already
+implements, for raster fallbacks and boolean outlines. Nothing here renders
+goldens.
 
 The IR is built once from the settled document and both emitters read it:
 
@@ -75,6 +76,8 @@ pin on a frame becomes its mode class.
     src/components/<level>/<Name>/{<Name>.tsx,<Name>.stories.tsx,index.ts}
     src/screens/<Screen>/{<Screen>.tsx,<Screen>.stories.tsx}
     src/app/{App.tsx,routes.ts} src/main.tsx src/index.ts src/lib/cn.ts
+    src/lib/golden-frame.tsx  the story decorator: the golden's box and offset
+    src/assets/               copied images and engine rasters
     .storybook/{main.ts,preview.tsx}
     tests/{golden,a11y,flows}.spec.ts tests/stories.json playwright.config.ts
   native/                 Expo (pinned SDK), NativeWind 4, expo-router,
@@ -84,13 +87,19 @@ pin on a frame becomes its mode class.
     .storybook/ tests/ playwright.config.ts
 ```
 
-Story ids are computed by the generator with Storybook's sanitising rule
-(`title` like `Atoms/Button`, export name like `StateHover`), so
-`goldens/<story-id>.png` and `tests/stories.json` (story id, golden, width,
-height, offset) need no Storybook run. Each story renders inside a fixed box
-of the golden's size with the node at the golden's offset (shadows and
-strokes outside the node's bounds included). Interaction variants are
-rendered with their explicit prop, so the golden test needs no pointer.
+Story ids are computed by the generator with Storybook's rule,
+`toId(title, storyNameFromExport(export))`: the export name is start-cased
+before both parts are sanitised, so `Atoms/Button` and `StateHover` give
+`atoms-button--state-hover`. `goldens/<story-id>.png` and `tests/stories.json`
+(story id, golden, width, height, offset) therefore need no Storybook run.
+Each story renders inside a fixed box of the golden's size with the node at
+the golden's offset (shadows and strokes outside the node's bounds
+included): `src/lib/golden-frame.tsx` reads the box from `stories.json`, so
+the CLI can correct sizes from the rendered goldens without touching the
+stories. Interaction variants are rendered with their explicit prop, so the
+golden test needs no pointer. A story per mode of each collection the
+component or screen uses (other than the one `:root` carries) applies the
+mode class; a root that pins a collection's mode gets none for it.
 
 ### Tests in the package
 
@@ -159,12 +168,18 @@ The `web` job in Check runs it on Ubuntu.
 
 ## Interfaces and data
 
-- `fanta_codegen::generate(&Doc, &RawAssets, &Options, Option<&dyn WebRenderSource>) -> Generation`
-- `Options { targets, project_name }`
+- `fanta_codegen::generate(&Doc, &BTreeMap<AssetId, Vec<u8>>, &Options, Option<&dyn WebRenderSource>) -> anyhow::Result<Generation>`
+- `Options { targets, project_name }`; `Target::Native` is refused until T4.
 - Manifest `fanta-codegen.json`: `{ "format": "fanta-codegen", "version": 1,
   "project": …, "components": [{ "name", "level", "design": "n_…", "files",
-  "hash" }], "screens": [...], "files": { path: sha256 }, "findings": [...] }`
-- Story parameters: `parameters.fanta = { node: "n_…", golden: "<id>.png" }`
+  "hash" }], "screens": [{ "name", "design", "route", "files", "hash",
+  "links": [{ "node": "n_…", "to": "/route" }] }], "files": { path: sha256 },
+  "findings": [{ "node"?, "code", "message" }] }`. The links are the screen's
+  navigate-on-click reactions, for `flows.spec.ts`. Finding codes are the
+  `fanta_codegen` constants (`paint.rasterized`, `a11y.contrast`, …), not
+  project diagnostics.
+- Story parameters: `parameters.fanta = { node: "n_…", golden: "<id>.png",
+  modes?: ["<collection>--<mode>"] }`
 
 ## Alternatives
 

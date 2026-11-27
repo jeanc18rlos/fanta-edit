@@ -4400,6 +4400,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fanta-codegen"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fanta-doc",
+ "fanta-format",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "fanta-design-ops"
 version = "0.1.0"
 dependencies = [

@@ -1840,7 +1840,9 @@ fn unsupported_kind(data: &NodeData) -> &'static str {
     }
 }
 
-pub(crate) fn css_blend_mode(mode: BlendMode) -> Option<&'static str> {
+/// The CSS `mix-blend-mode` keyword for `mode`, or `None` for the modes CSS
+/// does not have (linear burn, hard mix, …).
+pub fn css_blend_mode(mode: BlendMode) -> Option<&'static str> {
     Some(match mode {
         BlendMode::Multiply => "multiply",
         BlendMode::Screen => "screen",
@@ -1861,7 +1863,8 @@ pub(crate) fn css_blend_mode(mode: BlendMode) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn css_color(color: Color) -> String {
+/// `#RRGGBB` for an opaque color, `rgba(…)` otherwise.
+pub fn css_color(color: Color) -> String {
     if color.a == 255 {
         color.to_hex()
     } else {
@@ -1893,7 +1896,7 @@ fn xml_escape(text: &str) -> String {
 }
 
 /// Shortest-round-trip float formatting; deterministic across platforms.
-pub(crate) fn number(value: f64) -> String {
+pub fn number(value: f64) -> String {
     format!("{value}")
 }
 

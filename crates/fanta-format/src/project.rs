@@ -71,7 +71,7 @@ mod web_read;
 mod write;
 
 pub use fanta_fnx::canonicalize_legacy_source;
-pub use layout::ProjectManifest;
+pub use layout::{ProjectManifest, slugify};
 #[cfg(feature = "native")]
 pub use layout::{ensure_project_editor_support, is_project_dir, scaffold_project_tree};
 pub use media::{FormatCapabilities, asset_id_for_bytes};
@@ -108,8 +108,8 @@ pub use session::{
 pub use snapshot::{export_fant_snapshot, import_fant_snapshot};
 pub use read::read_project_files;
 pub use web::{
-    WebDesignReport, WebProjection, WebRaster, WebReport, WebRenderSource,
-    emit_web_project_tree, web_project_files,
+    WebDesignReport, WebProjection, WebRaster, WebReport, WebRenderSource, css_blend_mode,
+    css_color, emit_web_project_tree, number, web_project_files,
 };
 #[cfg(feature = "native")]
 pub use web::write_web_project_tree;

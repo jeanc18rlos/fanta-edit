@@ -51,7 +51,7 @@ flowchart TD
 | Model | Engine | Domain | `fanta-doc` | The design document: scene graph, operations and undo, components, variables, layout, motion and prototype data. |
 | Design-op vocabulary | Engine | Inbound port contract | `fanta-design-ops` | The ops, queries and comment drafts that agents and the cloud send, shared by the editor and the headless engine. |
 | Interaction | Engine | Domain services | `fanta-canvas`, `fanta-tools` | Pure logic over the model: viewport math, hit testing, snapping and tool state machines. |
-| Source and import | Engine | Driven adapters | `fanta-bundle`, `fanta-fig-interop`, `fanta-fnx`, `fanta-format` | The FNX source codec, the project directory format, runtime bundles and .fig import. |
+| Source and import | Engine | Driven adapters | `fanta-bundle`, `fanta-codegen`, `fanta-fig-interop`, `fanta-fnx`, `fanta-format` | The FNX source codec, the project directory format, runtime bundles, .fig import and the React code generator. |
 | Rendering | Engine | Driven adapters | `fanta-render`, `fanta-text` | Text layout and the renderer, both on Skia. |
 | Playback | Engine | Domain services over the renderer | `fanta-present` | Prototype and motion playback over an immutable document. |
 | Application | Engine | Use cases | `fanta-api`, `fanta-headless` | Open, edit, settle, render and save a project without the app, and the programmatic design API over it. |
@@ -81,6 +81,7 @@ flowchart TD
     end
     subgraph layer_persistence["Source and import"]
       crate_fanta_bundle["fanta-bundle"]
+      crate_fanta_codegen["fanta-codegen"]
       crate_fanta_fig_interop["fanta-fig-interop"]
       crate_fanta_fnx["fanta-fnx"]
       crate_fanta_format["fanta-format"]
@@ -129,6 +130,7 @@ flowchart TD
   crate_fanta_api --> crate_fanta_tools
   crate_fanta_bundle --> crate_fanta_doc
   crate_fanta_canvas --> crate_fanta_doc
+  crate_fanta_codegen --> crate_fanta_format
   crate_fanta_fig_interop --> crate_fanta_doc
   crate_fanta_format --> crate_fanta_bundle
   crate_fanta_format --> crate_fanta_fnx
@@ -174,14 +176,15 @@ flowchart TD
 
 | Crate | Layer | Description | Depends on | Used by |
 | --- | --- | --- | --- | --- |
-| [`fanta-doc`](../../crates/fanta-doc) | Model | Polymorphic scene graph, CanvasNode enum, undo/redo, selection. Renderer-agnostic. | — | `fanta-api`, `fanta-bundle`, `fanta-canvas`, `fanta-fig-interop`, `fanta-format`, `fanta-headless`, `fanta-mcp`, `fanta-present`, `fanta-render`, `fanta-runtime`, `fanta-site`, `fanta-text`, `fanta-tools`, `fanta-wasm-engine`, `fanta-worker`, `fig_viewer` |
+| [`fanta-doc`](../../crates/fanta-doc) | Model | Polymorphic scene graph, CanvasNode enum, undo/redo, selection. Renderer-agnostic. | — | `fanta-api`, `fanta-bundle`, `fanta-canvas`, `fanta-codegen`, `fanta-fig-interop`, `fanta-format`, `fanta-headless`, `fanta-mcp`, `fanta-present`, `fanta-render`, `fanta-runtime`, `fanta-site`, `fanta-text`, `fanta-tools`, `fanta-wasm-engine`, `fanta-worker`, `fig_viewer` |
 | [`fanta-design-ops`](../../crates/fanta-design-ops) | Design-op vocabulary | The design ops, queries and comment drafts agents edit Fanta designs with, shared by the editor and the headless engine. | — | `design_surface`, `fanta-api`, `fanta-headless`, `fanta-mcp`, `fanta-wasm-engine`, `fanta-worker` |
 | [`fanta-canvas`](../../crates/fanta-canvas) | Interaction | Viewport (pan/zoom), hit testing, snapping, alignment, distribution. | `fanta-doc` | `fanta-api`, `fanta-headless`, `fanta-present`, `fanta-render`, `fanta-runtime`, `fanta-tools`, `fig_viewer` |
 | [`fanta-tools`](../../crates/fanta-tools) | Interaction | Tool state machines — select, marquee, pen, rect, ellipse, line, text, hand. | `fanta-canvas`, `fanta-doc` | `fanta-api`, `fig_viewer` |
 | [`fanta-bundle`](../../crates/fanta-bundle) | Source and import | Runtime bundles: the parser-free program format fanta-runtime loads, written by fanta-compile and fanta-site. | `fanta-doc` | `fanta-format`, `fanta-runtime` |
+| [`fanta-codegen`](../../crates/fanta-codegen) | Source and import | Generates React components, screens, Storybook stories and a Tailwind theme from a Fanta document (spec 0017). | `fanta-doc`, `fanta-format` | — |
 | [`fanta-fig-interop`](../../crates/fanta-fig-interop) | Source and import | .fig (Figma) import: Kiwi binary codec, .fig container framing, and node mapping into fanta-doc. | `fanta-doc` | `fig_viewer` |
 | [`fanta-fnx`](../../crates/fanta-fnx) | Source and import | The .fnx design-as-source language: lossless React/JSX-style text <-> the doc's per-node JSON projection, with an id sidecar. | — | `fanta-format`, `fanta-headless`, `fig_viewer` |
-| [`fanta-format`](../../crates/fanta-format) | Source and import | .fant zip container (JSON doc + content-addressed assets), git-native .fnx project tree, schema migrations. | `fanta-bundle`, `fanta-doc`, `fanta-fnx` | `fanta-api`, `fanta-headless`, `fanta-mcp`, `fanta-site`, `fanta-wasm-engine`, `fig_viewer`; inherited shell: `workspace` |
+| [`fanta-format`](../../crates/fanta-format) | Source and import | .fant zip container (JSON doc + content-addressed assets), git-native .fnx project tree, schema migrations. | `fanta-bundle`, `fanta-doc`, `fanta-fnx` | `fanta-api`, `fanta-codegen`, `fanta-headless`, `fanta-mcp`, `fanta-site`, `fanta-wasm-engine`, `fig_viewer`; inherited shell: `workspace` |
 | [`fanta-render`](../../crates/fanta-render) | Rendering | Skia raster backend: scene walk, effects, instance/image caches; renders to an owned CPU surface or an externally owned Skia canvas. | `fanta-canvas`, `fanta-doc`, `fanta-text` | `fanta-headless`, `fanta-present`, `fanta-runtime`, `fanta-site`, `fig_viewer` |
 | [`fanta-text`](../../crates/fanta-text) | Rendering | Rich text model + Skia paragraph layout + font resolution (bundled faces, metric-compatible substitution, optional Google Fonts fetch). | `fanta-doc` | `fanta-render`, `fanta-runtime`, `fanta-site`, `fig_viewer` |
 | [`fanta-present`](../../crates/fanta-present) | Playback | Prototype-playback runtime: plays imported Figma prototypes (trigger dispatch, actions, transitions) over an immutable Doc via the Skia renderer. | `fanta-canvas`, `fanta-doc`, `fanta-render` | `fanta-runtime`, `fig_viewer` |
