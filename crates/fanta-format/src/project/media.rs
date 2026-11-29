@@ -261,10 +261,28 @@ pub(crate) fn linked_asset_id(path: &str, bytes: &[u8]) -> AssetId {
     compute_asset_id(&salted).0
 }
 
-/// Whether `bytes` are an image, an SVG, a video or a sound: the only linked
-/// files a save copies into `assets/` and an export publishes.
-pub(crate) fn is_linkable_media(bytes: &[u8]) -> bool {
-    matches!(sniff_media(bytes).0, "images" | "svg" | "video" | "audio")
+/// Whether the file a link names by `path` and that holds `bytes` is an
+/// image, an SVG, a video or a sound: the only linked files a save copies into
+/// `assets/` and an export publishes. Its extension must name the family its
+/// content sniffs as, because some text sniffs as media: a UTF-16 file starts
+/// with the bytes of an MP3 frame header.
+pub(crate) fn is_linkable_media(path: &str, bytes: &[u8]) -> bool {
+    let family = sniff_media(bytes).0;
+    matches!(family, "images" | "svg" | "video" | "audio") && extension_family(path) == Some(family)
+}
+
+/// The media family, as [`sniff_media`] names it, of a file named `path`.
+fn extension_family(path: &str) -> Option<&'static str> {
+    let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" => "images",
+        "svg" => "svg",
+        // MP4, QuickTime and Matroska files sniff as video whatever they hold.
+        "mp4" | "m4v" | "m4a" | "mov" | "qt" | "webm" | "mkv" => "video",
+        // ADTS AAC frames sniff as MP3 ones.
+        "mp3" | "aac" | "wav" | "ogg" | "oga" | "opus" | "flac" => "audio",
+        _ => return None,
+    })
 }
 
 /// The library kind of a linked file, from its leading bytes.
@@ -691,6 +709,52 @@ mod tests {
         ];
         for (bytes, expected) in cases {
             assert_eq!(sniff_media(bytes), *expected, "bytes: {bytes:?}");
+        }
+    }
+
+    /// Spec 0015 R3: a linked file loads only when its name and its content
+    /// agree that it is media. Windows PowerShell writes `echo KEY=… > .env`
+    /// as UTF-16 with a byte order mark, which sniffs as an MP3 frame.
+    #[test]
+    fn a_linked_file_is_media_only_when_its_name_and_content_agree() {
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n....";
+        let jpeg: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00];
+        let mp3: &[u8] = &[0xFF, 0xFB, 0x90, 0x00];
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(
+                "API_KEY=secret\r\n"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes),
+            )
+            .collect();
+        assert_eq!(sniff_media(&utf16), ("audio", "mp3"));
+        let media: &[(&str, &[u8])] = &[
+            ("images/photo.png", png),
+            ("images/PHOTO.JPEG", jpeg),
+            ("images/photo.png", jpeg),
+            (".hidden/photo.png", png),
+            ("sounds/beep.mp3", mp3),
+            ("sounds/voice.aac", &[0xFF, 0xF1, 0x50, 0x80]),
+            ("images/logo.svg", b"<svg xmlns='x'></svg>"),
+            ("clips/intro.mov", b"\x00\x00\x00\x14ftypqt  ...."),
+        ];
+        for (path, bytes) in media {
+            assert!(is_linkable_media(path, bytes), "{path}");
+        }
+        let not_media: &[(&str, &[u8])] = &[
+            (".env", &utf16),
+            (".env.local", &utf16),
+            ("notes.txt", &utf16),
+            ("images/photo.png", &utf16),
+            (".env", b"API_KEY=secret\n"),
+            (".git/config", b"[core]\n"),
+            ("images/photo", png),
+            ("fonts/Brand.ttf", &[0x00, 0x01, 0x00, 0x00, 0x00]),
+            ("images/photo.png", b"not an image"),
+        ];
+        for (path, bytes) in not_media {
+            assert!(!is_linkable_media(path, bytes), "{path}");
         }
     }
 }

@@ -4,7 +4,7 @@
 use crate::buffer::TextBuffer;
 use crate::font_resolver::{
     FontCoverageError, FontGenerationObserver, FontRegistration, FontRegistrationError,
-    FontResolver, font_style,
+    FontResolver, ProjectFonts, font_style,
 };
 use crate::layout::align::Align;
 use crate::layout::text_layout::TextLayout;
@@ -87,7 +87,18 @@ impl LayoutEngine {
     /// requested family, else the Source substitute for a proprietary family,
     /// else the right generic-class system face — with system glyph fallback.
     pub fn new() -> Self {
-        let resolver = FontResolver::new();
+        Self::with_resolver(FontResolver::new())
+    }
+
+    /// [`new`](Self::new), with the faces of one project's `fonts/` folder,
+    /// read by [`ProjectFonts::read`], where other engines have the fonts open
+    /// projects registered: only this engine's text uses them, and it never
+    /// takes another project's (spec 0015 Q3).
+    pub fn with_project_fonts(fonts: &ProjectFonts) -> Self {
+        Self::with_resolver(FontResolver::with_project_fonts(fonts))
+    }
+
+    fn with_resolver(resolver: FontResolver) -> Self {
         let font_mgr = FontMgr::default();
         let mut fonts = FontCollection::new();
         // Resolver's asset provider: probed before the system manager, but only

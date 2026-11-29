@@ -1594,14 +1594,12 @@ pub(crate) fn with_absent_links_stored<'a>(
         .asset_library
         .iter()
         .filter(|(id, asset)| {
-            asset
-                .path
-                .as_deref()
-                .and_then(super::media::linked_path)
-                .is_some_and(|relative| !holds_file(dir, &relative))
-                && assets
-                    .get(id)
-                    .is_some_and(|bytes| super::media::is_linkable_media(bytes))
+            asset.path.as_deref().is_some_and(|path| {
+                super::media::linked_path(path).is_some_and(|relative| !holds_file(dir, &relative))
+                    && assets
+                        .get(id)
+                        .is_some_and(|bytes| super::media::is_linkable_media(path, bytes))
+            })
         })
         .map(|(id, _)| *id)
         .collect();

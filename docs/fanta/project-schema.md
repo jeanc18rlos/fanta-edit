@@ -91,7 +91,7 @@ added, and an existing code never changes meaning.
 
 | Code | Meaning |
 | --- | --- |
-| `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded; a file linked by path that is not an image, video or sound (such as `.env` or `.git/config`), which is never loaded, so no save, copy or export holds it; or, when the editor or the engine opens the project, an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are, even when the file is repaired before the save |
+| `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded; a file linked by path that is not an image, video or sound by both its extension and its content (such as `.env` or `.git/config`), which is never loaded, so no save, copy or export holds it; or, when the editor or the engine opens the project, an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are, even when the file is repaired before the save |
 | `asset.unindexed` | A file in `assets/` named by an asset id that `assets/index.json` does not list (warning). It is loaded, and the next save lists it |
 | `edit.not_kept` | In a web-storage project, a hand edit to a node's SVG or CSS could not be applied, or sits where the loader does not read (an inline `style`); the next save does not keep it |
 | `edit.selector_outside_dialect` | In a web-storage project, a CSS rule's selector is not a single node id; the next save does not keep the rule |
@@ -151,9 +151,11 @@ is never copied into `assets/` or listed in the index. A save into a folder
 that does not hold the file (Save As, a new project, an import, the web
 export) stores a linked image, video or sound in that folder's `assets/`
 and names it by ID instead. A linked file that is not an image, video or
-sound, such as `.env`, is not loaded, so no save, copy or export holds it;
-what counts is the file's content, so an image in a dot-folder loads like
-any other. A path that leaves the project is refused and never read, and a
+sound, such as `.env`, is not loaded, so no save, copy or export holds it.
+Its extension must be one for the kind of media its content is, such as
+`.png`, `.jpg`, `.svg`, `.mp4`, `.mov`, `.webm`, `.mp3`, `.wav`, `.ogg` or
+`.flac`, because some text starts like media: a UTF-16 file starts like an
+MP3. An image in a dot-folder loads like any other. A path that leaves the project is refused and never read, and a
 linked file that is gone keeps a placeholder until it is back.
 
 ## Editing and recovery

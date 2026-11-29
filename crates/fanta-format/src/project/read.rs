@@ -2055,10 +2055,10 @@ pub(super) struct LinkedMedia {
 /// read the file, give it the id its path and content mint, and record the
 /// path in the asset library, from which a save writes the link back
 /// (ADR 0033). A path that leaves the project is never read, and a file
-/// that cannot be read, or is not an image, video or sound, keeps a
-/// placeholder id made from its path, so the link survives a save. Each is a
-/// finding; none fails the load. Without `read_files` every link gets its
-/// placeholder.
+/// that cannot be read, or is not an image, video or sound by both its
+/// extension and its content, keeps a placeholder id made from its path, so
+/// the link survives a save. Each is a finding; none fails the load. Without
+/// `read_files` every link gets its placeholder.
 fn resolve_linked_media(
     source: &TreeSource<'_>,
     dir: &Path,
@@ -2115,7 +2115,7 @@ fn resolve_linked_media(
         let id = match read {
             // Only media loads: any other file a design names, such as `.env`
             // or `.git/config`, must never reach a copy or an export.
-            Ok(Some(bytes)) if is_linkable_media(&bytes) => {
+            Ok(Some(bytes)) if is_linkable_media(value, &bytes) => {
                 let id = linked_asset_id(value, &bytes);
                 linked.bytes.entry(id).or_insert(bytes);
                 linked.files.extend(relative);
@@ -2134,7 +2134,7 @@ fn resolve_linked_media(
                             (Some(file), Ok(Some(_))) => SourceDiagnostic::error(
                                 ASSET_DAMAGED,
                                 format!(
-                                    "{label} links {file}, which is not an image, video or sound; it is not loaded, and the node shows a placeholder"
+                                    "{label} links {file}, which is not an image, video or sound file with a matching extension; it is not loaded, and the node shows a placeholder"
                                 ),
                             )
                             .in_file(file),

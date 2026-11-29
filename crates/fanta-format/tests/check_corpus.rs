@@ -1416,33 +1416,62 @@ fn asset_paths_that_leave_the_project_are_refused_and_never_read() {
 /// beside its designs, and an `asset` may name them. They are not images,
 /// video or sound, so their bytes are never loaded, which keeps them out of
 /// every save, copy and export; each is a finding on its node, and a save
-/// keeps the link as written. What counts is the content, not the name: an
-/// image in a dot-folder loads like any other linked image.
+/// keeps the link as written. A linked file must be media by its extension
+/// and by its content: Windows PowerShell writes `.env` as UTF-16 with a byte
+/// order mark, whose first bytes are those of an MP3 frame. An image in a
+/// dot-folder loads like any other linked image.
 #[test]
 fn linked_files_that_are_not_media_are_never_loaded() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap();
     copy_tree(&corpus_dir().join("fnx-pristine"), &root);
-    let secrets: [(&str, &str, &[u8]); 2] = [
-        ("Env", ".env", b"API_KEY=never loaded\n"),
+    let wide: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(
+            "API_KEY=never loaded\r\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        )
+        .collect();
+    let secrets: [(&str, &[u8]); 3] = [
+        (".env", &wide),
+        (".env.example", b"API_KEY=never loaded\n"),
         (
-            "Git",
             ".git/config",
             b"[remote \"origin\"]\n\turl = https://token@example.invalid/repo.git\n",
+        ),
+    ];
+    let links = [
+        (
+            "Env",
+            r#"<Image asset=".env" name="Env" x={0} y={0} width={64} height={48} />"#,
+            ".env",
+        ),
+        (
+            "Sound",
+            r#"<Audio asset=".env" name="Sound" x={0} y={0} width={64} height={16} time_range_us={[0, 1000000]} />"#,
+            ".env",
+        ),
+        (
+            "Example",
+            r#"<Image asset=".env.example" name="Example" x={0} y={0} width={64} height={48} />"#,
+            ".env.example",
+        ),
+        (
+            "Git",
+            r#"<Image asset=".git/config" name="Git" x={0} y={0} width={64} height={48} />"#,
+            ".git/config",
         ),
     ];
     let photo = b"\x89PNG\r\n\x1a\nin a dot-folder".to_vec();
     fs::create_dir_all(root.join(".git")).unwrap();
     fs::create_dir_all(root.join(".hidden")).unwrap();
     fs::write(root.join(".hidden/photo.png"), &photo).unwrap();
-    for (name, path, bytes) in secrets {
+    for (path, bytes) in secrets {
         fs::write(root.join(path), bytes).unwrap();
-        add_to_home(
-            &root,
-            &format!(
-                r#"<Image asset="{path}" name="{name}" x={{0}} y={{0}} width={{64}} height={{48}} />"#
-            ),
-        );
+    }
+    for (_, element, _) in links {
+        add_to_home(&root, element);
     }
     add_to_home(
         &root,
@@ -1451,13 +1480,15 @@ fn linked_files_that_are_not_media_are_never_loaded() {
 
     let (doc, assets, session) =
         fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
-    for (name, path, bytes) in secrets {
+    for (path, bytes) in secrets {
         assert!(
             !assets.values().any(|loaded| loaded == bytes),
             "{path} is loaded as an asset"
         );
+    }
+    for (name, _, path) in links {
         let [id] = named(&doc, name)[..] else {
-            panic!("{name}: one image");
+            panic!("{name}: one node");
         };
         let display = id.to_string();
         let findings: Vec<_> = session
@@ -1477,7 +1508,7 @@ fn linked_files_that_are_not_media_are_never_loaded() {
     assert_eq!(assets.get(&image.asset), Some(&photo));
     assert_eq!(
         session.open_warnings.len(),
-        secrets.len(),
+        links.len(),
         "{:#?}",
         session.open_warnings
     );
@@ -1486,15 +1517,51 @@ fn linked_files_that_are_not_media_are_never_loaded() {
     fanta_format::write_project_tree_with_warnings(&root, &doc, &assets, &session.open_warnings)
         .unwrap();
     let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
-    for (_, path, bytes) in secrets {
+    for (_, _, path) in links {
         assert!(
             source.contains(&format!("asset=\"{path}\"")),
             "{path}: {source}"
         );
+    }
+    for (path, bytes) in secrets {
         assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
     }
     assert!(source.contains("asset=\".hidden/photo.png\""), "{source}");
     assert_eq!(files_in(&root.join("assets")), stored);
+
+    // Save As and the web export store an absent linked image in their own
+    // `assets/`; no other linked file reaches them.
+    let copies = tempfile::tempdir().unwrap();
+    let saved_as = copies.path().join("saved-as");
+    let web = copies.path().join("web");
+    fanta_format::write_project_tree_with_warnings(
+        &saved_as,
+        &doc,
+        &assets,
+        &session.open_warnings,
+    )
+    .unwrap();
+    fanta_format::write_web_project_tree(&web, &doc, &assets, None, &session.open_warnings)
+        .unwrap();
+    for copy in [&saved_as, &web] {
+        let written = files_in(copy);
+        for (file, bytes) in &written {
+            for (path, secret) in secrets {
+                assert!(
+                    !bytes.windows(secret.len()).any(|window| window == secret),
+                    "{} holds {path}",
+                    file.display()
+                );
+            }
+        }
+        assert!(
+            written.iter().any(
+                |(file, bytes)| file.starts_with(copy.join("assets/images")) && *bytes == photo
+            ),
+            "{} lacks the dot-folder image",
+            copy.display()
+        );
+    }
 }
 
 /// Spec 0015 A3 (R5, R6): a hash-named file the index does not list loads

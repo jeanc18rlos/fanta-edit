@@ -129,13 +129,14 @@ position in the editor's page list, which `inspect` reports and
 because the run stops there. Review prompts mention `fonts.missing` and
 `fonts.substituted`, since renders use the substitutes.
 
-The engine opens a project without the fonts in its `fonts/` folder (spec
-0015 Q3): two runs can overlap on one instance, and a registered font would
-reach the other run's text. Text in a family only the project provides
-renders in a substitute and is listed in `fonts.missing` and
-`fonts.substituted`, and each file in `fonts/` adds a warning such as
-`fonts/Brand.ttf is not used: this engine opens projects without their
-fonts.` Loading them needs fonts kept per run first.
+The engine sets a run's text in the fonts of the project's `fonts/` folder,
+as the editor does (spec 0015 R7): renders use them, and so do the text and
+auto-layout sizes a run solves, which reach the files and `ops` a
+`changeset` returns. It keeps them to the run instead of registering them
+for the process: two runs can overlap on one instance, and neither run's
+text uses the other's fonts (spec 0015 Q3). A file in `fonts/` that is not
+used adds a warning such as `fonts/Brand.ttf is not used: it is not a font
+file Fanta can read.`
 
 #### Errors
 
@@ -168,7 +169,7 @@ engine produce the same document.
 
 ```rust
 HeadlessProject::open(root) -> Result<HeadlessProject>
-HeadlessProject::open_without_project_fonts(root) -> Result<HeadlessProject>
+HeadlessProject::open_with_private_fonts(root) -> Result<(HeadlessProject, TextRenderContext)>
     .doc() -> &Doc
     .document() -> &HeadlessDocument
     .document_mut() -> &mut HeadlessDocument

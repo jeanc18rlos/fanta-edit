@@ -8,7 +8,9 @@
 //! text with its own resolver: each resolver rebuilds its copy of the
 //! registered faces when they changed, before it next resolves a family. A
 //! project's faces leave the registry when the [`ProjectFonts`] its opening
-//! returned drops.
+//! returned drops. A host with projects from different callers open at once
+//! reads each project's fonts for an engine of its own instead
+//! ([`ProjectFonts::read`]), which the registry never reaches.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -108,8 +110,9 @@ pub struct ProjectFontReport {
     pub unused: Vec<(String, String)>,
 }
 
-/// The fonts of an open project, registered for text laid out anywhere in
-/// this process until this value drops.
+/// The fonts of an open project: registered for text laid out anywhere in
+/// this process until this value drops ([`register_project_fonts`]), or read
+/// for the text of one layout engine ([`ProjectFonts::read`]).
 #[must_use = "the project's fonts are unregistered when this value drops"]
 #[derive(Debug)]
 pub struct ProjectFonts {
@@ -117,35 +120,51 @@ pub struct ProjectFonts {
     pub report: ProjectFontReport,
     /// The registration this value removes when it drops.
     registration: Option<u64>,
+    /// The faces [`ProjectFonts::read`] read, which no registration holds.
+    faces: Vec<Typeface>,
 }
 
 impl ProjectFonts {
-    /// The fonts of the project at `root` left unregistered: every file
-    /// [`register_project_fonts`] would read is listed as unused with
-    /// `reason`, and none is read. For a host that has projects from
-    /// different people open at once, whose text a registration would reach.
-    pub fn unregistered(root: &Path, reason: &str) -> Self {
+    /// The fonts of the project at `root`, read as [`register_project_fonts`]
+    /// reads them but not registered: only text laid out by an engine built
+    /// from them ([`crate::LayoutEngine::with_project_fonts`]) uses them. For
+    /// a host with projects from different callers open at once, where a
+    /// registration would reach the other projects' text (spec 0015 Q3).
+    pub fn read(root: &Path) -> Self {
         let mut report = ProjectFontReport::default();
-        match root.canonicalize() {
-            Ok(root) => {
-                for path in project_font_files(&root, &mut report) {
+        let mut faces = Vec::new();
+        if let Some((_, decoded)) = read_project_fonts(root, &mut report) {
+            for (file, _, typefaces) in decoded {
+                for typeface in typefaces {
                     report
-                        .unused
-                        .push((project_path(&root, &path), reason.to_owned()));
+                        .families
+                        .entry(typeface.family_name())
+                        .or_insert_with(|| file.clone());
+                    faces.push(typeface);
                 }
             }
-            Err(error) => report.unused.push(("fonts".to_owned(), error.to_string())),
         }
         Self {
             report,
             registration: None,
+            faces,
         }
+    }
+
+    pub(super) fn faces(&self) -> &[Typeface] {
+        &self.faces
     }
 }
 
 impl Drop for ProjectFonts {
     fn drop(&mut self) {
         let Some(id) = self.registration else {
+            if !self.faces.is_empty() {
+                self.faces.clear();
+                // A glyph cache entry holds its typeface, and with it the font
+                // file's bytes, until the cache is purged.
+                skia_safe::graphics::purge_font_cache();
+            }
             return;
         };
         let mut registry = lock_registry();
@@ -272,28 +291,13 @@ impl Registry {
 /// registration.
 pub fn register_project_fonts(root: &Path) -> ProjectFonts {
     let mut report = ProjectFontReport::default();
-    let root = match root.canonicalize() {
-        Ok(root) => root,
-        Err(error) => {
-            report.unused.push(("fonts".to_owned(), error.to_string()));
-            return ProjectFonts {
-                report,
-                registration: None,
-            };
-        }
+    let Some((root, decoded)) = read_project_fonts(root, &mut report) else {
+        return ProjectFonts {
+            report,
+            registration: None,
+            faces: Vec::new(),
+        };
     };
-    let files = project_font_files(&root, &mut report);
-    let mut decoded = Vec::new();
-    if !files.is_empty() {
-        let mgr = FontMgr::default();
-        for path in files {
-            let file = project_path(&root, &path);
-            match read_project_font(&root, &path, &mgr) {
-                Ok((bytes, faces)) => decoded.push((file, bytes, faces)),
-                Err(reason) => report.unused.push((file, reason)),
-            }
-        }
-    }
 
     let mut registry = lock_registry();
     let mut faces = Vec::new();
@@ -356,7 +360,38 @@ pub fn register_project_fonts(root: &Path) -> ProjectFonts {
     ProjectFonts {
         report,
         registration: Some(id),
+        faces: Vec::new(),
     }
+}
+
+/// The canonical `root`, and the project path, bytes and faces of each font
+/// file in its `fonts/` folder that decodes, in path order. Each file or
+/// folder that is not used goes into `report`, and so does a `root` that
+/// cannot be resolved, which gives `None`.
+fn read_project_fonts(
+    root: &Path,
+    report: &mut ProjectFontReport,
+) -> Option<(PathBuf, Vec<(String, Data, Vec<Typeface>)>)> {
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) => {
+            report.unused.push(("fonts".to_owned(), error.to_string()));
+            return None;
+        }
+    };
+    let files = project_font_files(&root, report);
+    let mut decoded = Vec::new();
+    if !files.is_empty() {
+        let mgr = FontMgr::default();
+        for path in files {
+            let file = project_path(&root, &path);
+            match read_project_font(&root, &path, &mgr) {
+                Ok((bytes, faces)) => decoded.push((file, bytes, faces)),
+                Err(reason) => report.unused.push((file, reason)),
+            }
+        }
+    }
+    Some((root, decoded))
 }
 
 /// Why a linked folder in `fonts/`, or a linked `fonts`, is not used.

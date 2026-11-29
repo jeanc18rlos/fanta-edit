@@ -190,11 +190,12 @@ Storage:
   when the run ends, so a run never sees the fonts of a finished run; but two
   runs on one instance at the same time (at most two) would share fonts like
   two open projects, and one caller's font file could then draw another
-  caller's text. So the worker opens projects without their fonts
-  (`HeadlessProject::open_without_project_fonts`): their text renders in a
-  substitute, and each file in `fonts/` is a `font.substituted` warning in
-  the response. R7 holds for the editor and the headless engine; the worker
-  can load project fonts again once registration is per project or per run.
+  caller's text. So the worker keeps each run's project fonts to that run
+  (`HeadlessProject::open_with_private_fonts`): the run lays its text out in
+  a text context built from its own `fonts/` folder, registers nothing for
+  the process and takes no face another project registered. Its renders and
+  the text sizes a changeset saves use the project's fonts, as the editor's
+  do.
 - **Q4.** Should shared styles be written as `.fss` text, which the portable
   source compiler already reads, instead of `doc/styles.json`? Draft: no
   change.

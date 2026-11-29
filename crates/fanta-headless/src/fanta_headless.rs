@@ -146,7 +146,7 @@ pub struct HeadlessProject {
     warnings: Vec<fanta_format::SourceDiagnostic>,
     snapshots: bool,
     /// The project's `fonts/` folder, registered until the project drops,
-    /// unless the host opened it without its fonts.
+    /// unless the host keeps them to a text context of its own.
     _fonts: fanta_render::ProjectFonts,
 }
 
@@ -173,20 +173,31 @@ impl HeadlessProject {
     /// The fonts in its `fonts/` folder are registered for text laid out
     /// anywhere in this process while it is open (spec 0015 R7).
     pub fn open(root: &Path) -> Result<Self> {
-        Self::open_with_fonts(root, true)
+        Self::open_with_fonts(root, fanta_render::register_project_fonts)
     }
 
-    /// [`open`](Self::open) without registering the project's fonts: its text
-    /// renders in installed, bundled or substitute faces, and each file in
-    /// `fonts/` is a `font.substituted` warning that says so. For a host with
-    /// projects from different callers open at once, such as the cloud
-    /// engine, where one project's registered fonts would reach the others'
-    /// text (spec 0015 Q3).
-    pub fn open_without_project_fonts(root: &Path) -> Result<Self> {
-        Self::open_with_fonts(root, false)
+    /// [`open`](Self::open), with the fonts in the project's `fonts/` folder
+    /// kept to the returned text context instead of registered for the
+    /// process: text laid out inside [`TextRenderContext::with`] uses them,
+    /// and no other text does. For a host with projects from different
+    /// callers open at once, such as the cloud engine, so that one project's
+    /// fonts never reach another's text (spec 0015 Q3). Edit, render and save
+    /// the project inside the context, or its text is measured without them.
+    ///
+    /// [`TextRenderContext::with`]: fanta_render::TextRenderContext::with
+    pub fn open_with_private_fonts(root: &Path) -> Result<(Self, fanta_render::TextRenderContext)> {
+        let fonts = fanta_render::ProjectFonts::read(root);
+        let text = fanta_render::TextRenderContext::new(
+            fanta_render::LayoutEngine::with_project_fonts(&fonts),
+        );
+        let project = text.with(|| Self::open_with_fonts(root, |_| fonts))?;
+        Ok((project, text))
     }
 
-    fn open_with_fonts(root: &Path, project_fonts: bool) -> Result<Self> {
+    fn open_with_fonts(
+        root: &Path,
+        project_fonts: impl FnOnce(&Path) -> fanta_render::ProjectFonts,
+    ) -> Result<Self> {
         let root = root
             .canonicalize()
             .with_context(|| format!("resolving {}", root.display()))?;
@@ -199,14 +210,7 @@ impl HeadlessProject {
         let default_page_root = pages::default_page_root(&doc, &visible_page_roots);
         let mut warnings = session.open_warnings.clone();
         // Before the layout solve below measures text, so it uses them.
-        let (fonts, font_findings) = if project_fonts {
-            register_project_fonts(&root)
-        } else {
-            with_font_findings(fanta_render::ProjectFonts::unregistered(
-                &root,
-                "this engine opens projects without their fonts",
-            ))
-        };
+        let (fonts, font_findings) = with_font_findings(project_fonts(&root));
         warnings.extend(font_findings);
         let pending_layout_output_nodes = layout::solve_pending(&mut doc).unwrap_or_else(|error| {
             warnings.push(fanta_format::SourceDiagnostic::warning(
