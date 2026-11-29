@@ -84,9 +84,10 @@ FANTA_SITE_PASSWORD='a long passphrase' node serve.mjs
 ## 3. Export verified code
 
 **Design › Export Code…** writes the design open on the canvas, unsaved
-edits included, into `<project>/exports/code/`. It writes the React package
-for the web. `fanta-codegen` writes a saved project's React Native package
-too (`--target` is `all` unless you pass `web` or `native`):
+edits included, into `<project>/exports/code/`: the React package for the
+web and the React Native package with Expo. From the command line,
+`fanta-codegen` writes a saved project's packages (`--target` is `all`
+unless you pass `web` or `native`):
 
 ```sh
 cargo run --locked -p fanta-site --bin fanta-codegen -- \
@@ -170,9 +171,6 @@ The Mac App Store build has no terminal.
   its fonts are not embedded yet.
 - Windows is unverified: the app compiles there, but neither export nor the
   generated workspace has been run on it.
-- The app's Export Code writes the web package only. Generate React Native
-  with `fanta-codegen` into a folder other than `exports/code/`: the next
-  Export Code there would remove the React Native package's generated files.
 - The exports do not read the project's `fonts/` yet (spec 0015 R9): a
   family only the project provides is substituted, and the notice or the
   command's output says so. On the command line, pass `--font-dir` with fonts

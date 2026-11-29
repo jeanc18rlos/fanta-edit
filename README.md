@@ -102,7 +102,7 @@ The current source, not yet the Public Alpha build, takes a design further.
 and its motion and asks visitors for a password. **Design › Export Code…**
 writes React components with a theme from the design's variables, Storybook
 stories and tests that compare the code with the engine's render of every
-story; `fanta-codegen` adds a React Native app with Expo. Both are exports
+story, and the same as a React Native app with Expo. Both are exports
 written into the project's git-ignored `exports/`: the FNX stays the source.
 Run the generated code in the app's terminal (**View › Terminal**). See
 [From design to code](docs/fanta/design-to-code.md).

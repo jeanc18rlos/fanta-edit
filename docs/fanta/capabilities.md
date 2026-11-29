@@ -684,14 +684,15 @@ open on the canvas, unsaved edits included, into the project's git-ignored
 every page, plays the prototype and its motion, and asks visitors for a
 password on Vercel, Cloudflare Pages, Netlify (adapters not yet deployed) or
 a local preview; until spec 0016 Q1 is decided it needs a `fanta-runtime`
-build named by `FANTA_RUNTIME_DIR`. Export Code writes a React package: a
-Tailwind theme from the design's variables and modes, components by atomic
-level, screens, Storybook stories, the engine's golden render of every story
-and tests that compare the code with those renders. Its notice's **Open in
-Terminal** opens a shell in `exports/code/`. `fanta-codegen` also writes the
-React Native package with Expo. A rerun keeps the files edited since the
-last one. See [from design to code](design-to-code.md). Mounted app tests
-cover both actions; no installed build has run them.
+build named by `FANTA_RUNTIME_DIR`. Export Code writes a React package for
+the web and a React Native package with Expo: a Tailwind theme from the
+design's variables and modes, components by atomic level, screens, Storybook
+stories, the engine's golden render of every story and tests that compare
+the code with those renders. Its notice's **Open in Terminal** opens a shell
+in `exports/code/`. `fanta-codegen` writes the same from the command line. A
+rerun keeps the files edited since the last one. See
+[from design to code](design-to-code.md). Mounted app tests cover both
+actions; no installed build has run them.
 
 The built-in designer can inspect/edit the canvas, use project `fanta.md`
 instructions, prepare design assets, follow source edits and report agent
