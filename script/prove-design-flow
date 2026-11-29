@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 
 # Proves spec 0017's flow on docs/samples/design-system: generates its React
-# code and engine goldens with fanta-codegen, installs the generated npm
-# workspace, builds Storybook and the screens, and runs the golden,
-# accessibility and flow tests. Check's `web` job runs it (ADR 0036).
+# and React Native code and engine goldens with fanta-codegen, installs the
+# generated npm workspace, then per package builds the screens (the Expo app's
+# web export for React Native) and the Storybook and runs the golden,
+# accessibility and (web) flow tests. Check's `web` job runs it (ADR 0036).
 #
 # Usage: script/prove-design-flow [--out DIR]
 #   --out DIR  generate into DIR, which must be empty or a previous generation
@@ -23,7 +24,7 @@ while [[ $# -gt 0 ]]; do
         shift 2
         ;;
     -h | --help)
-        sed -n '3,10p' "$0"
+        sed -n '3,11p' "$0"
         exit 0
         ;;
     *)
@@ -37,6 +38,7 @@ if [[ -z "$output" ]]; then
 fi
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
+export EXPO_NO_TELEMETRY=1
 
 timings=()
 step_started=$SECONDS
@@ -55,7 +57,7 @@ cargo build --locked -p fanta-site --bins
 done_step "build the Rust binaries"
 
 step "Generating $sample into $output"
-cargo run --locked -q -p fanta-site --bin fanta-codegen -- "$sample" "$output" --offline
+cargo run --locked -q -p fanta-site --bin fanta-codegen -- "$sample" "$output" --target all --offline
 done_step "generate the code and goldens"
 
 cd "$output"
@@ -73,15 +75,22 @@ else
 fi
 done_step "install Chromium"
 
-step "Building Storybook and the screens, then running the tests"
-npm test
-done_step "npm test (build, golden, accessibility and flow tests)"
+step "Web: building the screens and Storybook, then running the tests"
+npm test --workspace=web
+done_step "web: build, golden, accessibility and flow tests"
+
+step "React Native: exporting the Expo app for the web and building Storybook, then running the tests"
+npm test --workspace=native
+[[ -f native/dist/index.html ]] || { echo "error: the Expo web export wrote no native/dist/index.html" >&2; exit 1; }
+done_step "native: typecheck, Expo web export, react-native-web Storybook, golden and accessibility tests"
 
 stories="$(node -p 'require("./web/tests/stories.json").length')"
+native_stories="$(node -p 'require("./native/tests/stories.json").length')"
 links="$(node -p 'require("./fanta-codegen.json").screens.reduce((count, screen) => count + screen.links.length, 0)')"
 echo
 echo "Design flow proven in $output"
-echo "  $stories stories: each matched its golden and passed axe"
-echo "  $links navigation links clicked through"
+echo "  $stories web stories and $native_stories React Native stories (rendered by react-native-web): each matched its golden and passed axe"
+echo "  $links navigation links clicked through on the web"
+echo "  the Expo app exported for the web to native/dist"
 printf '%s\n' "${timings[@]}"
 echo "$(printf '%5ss' "$SECONDS")  total"

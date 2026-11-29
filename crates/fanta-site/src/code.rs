@@ -11,7 +11,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail};
 use fanta_codegen::{
     Finding, FontFace, GOLDENS_DIR, GoldenRequest, MANIFEST_FILE, MANIFEST_FORMAT, Manifest,
-    Options, STORIES_FILE, StoryFrame, Target, sha256_hex,
+    NATIVE_STORIES_FILE, Options, STORIES_FILE, StoryFrame, Target, sha256_hex,
 };
 use fanta_doc::Doc;
 use fanta_format::runtime::RuntimeFont;
@@ -121,9 +121,12 @@ pub fn export_code(
         Ok((generation, goldens))
     })?;
 
-    if let Some(stories) = generation.files.get_mut(STORIES_FILE) {
-        let mut frames: Vec<StoryFrame> =
-            serde_json::from_slice(stories).context("reading the generated stories.json")?;
+    for path in [STORIES_FILE, NATIVE_STORIES_FILE] {
+        let Some(stories) = generation.files.get_mut(path) else {
+            continue;
+        };
+        let mut frames: Vec<StoryFrame> = serde_json::from_slice(stories)
+            .with_context(|| format!("reading the generated {path}"))?;
         for frame in &mut frames {
             if let Some(golden) = goldens.get(&frame.id) {
                 frame.width = golden.width;
@@ -131,7 +134,7 @@ pub fn export_code(
                 frame.offset = golden.offset;
             }
         }
-        *stories = serde_json::to_vec_pretty(&frames).context("writing stories.json")?;
+        *stories = serde_json::to_vec_pretty(&frames).with_context(|| format!("writing {path}"))?;
         stories.push(b'\n');
     }
     let rendered = goldens.len();
@@ -256,6 +259,7 @@ fn previous_generation(output: &Path) -> Result<Option<Manifest>> {
 fn follows_design(path: &str) -> bool {
     path == MANIFEST_FILE
         || path == STORIES_FILE
+        || path == NATIVE_STORIES_FILE
         || path.ends_with(".stories.tsx")
         || path
             .strip_prefix(GOLDENS_DIR)
@@ -550,7 +554,8 @@ mod tests {
 
     const CHIP: ComponentId = ComponentId::from_u128(9000);
     const CHIP_ROOT: NodeId = NodeId::from_u128(3);
-    const WEB: [Target; 1] = [Target::Web];
+    /// What the CLI generates by default.
+    const TARGETS: [Target; 2] = [Target::Web, Target::Native];
 
     fn create(
         doc: &mut Doc,
@@ -703,7 +708,7 @@ mod tests {
         export_project_code(
             project,
             output,
-            &BTreeSet::from(WEB),
+            &BTreeSet::from(TARGETS),
             &SiteOptions::default(),
         )
     }
@@ -800,6 +805,11 @@ mod tests {
                 .keys()
                 .filter(|path| path.starts_with("goldens"))
                 .count()
+        );
+        assert_eq!(
+            files[Path::new(STORIES_FILE)],
+            files[Path::new(NATIVE_STORIES_FILE)],
+            "both packages' stories take the goldens' boxes"
         );
         let manifest: Manifest = serde_json::from_slice(&files[Path::new(MANIFEST_FILE)])?;
         let recorded: BTreeSet<&str> = manifest.files.keys().map(String::as_str).collect();

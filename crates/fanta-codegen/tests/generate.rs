@@ -6,19 +6,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fanta_codegen::{
-    APPROXIMATED, CONTRAST, FontFace, Generation, INSTANCE_INLINED, Options, RASTERIZED,
-    TARGET_SIZE, Target, VARIANT_SWITCH, generate,
+    APPROXIMATED, CONTRAST, FontFace, Generation, INSTANCE_INLINED, NATIVE_STORIES_FILE, Options,
+    RASTERIZED, STORIES_FILE, TARGET_SIZE, Target, VARIANT_SWITCH, generate,
 };
 use fanta_doc::{
     Action, AssetId, AutoLayout, AxisSizing, BitmapNode, BlendMode, BoundProp, Bounds, CanvasNode,
     Color, ComponentDef, ComponentId, ComponentPropDef, ComponentPropFormatter, ComponentPropId,
     ComponentPropKind, ComponentSet, ComponentSetMembership, ConstraintH, ConstraintV, Constraints,
-    CounterAlign, Doc, EditingRules, Fill, Gradient, GradientStop, GroupNode, ImageFitMode,
-    InstanceNode, LayoutChild, LayoutMode, Mode, ModeId, NodeData, NodeId, Operation, Override,
-    OverrideValue, PathData, Placeholder, PrimaryAlign, ProjectAsset, ProjectAssetKind,
-    PropBindingTarget, Reaction, ReactionId, Shadow, ShadowKind, Stroke, StrokeAlign,
-    TextAutoResize, TextNode, TextPathNode, TextStyle, Transform2D, Trigger, VarValue, Variable,
-    VariableCollection, VariableCollectionId, VariableId, VariableType, VariantAxis, VectorNode,
+    CounterAlign, Doc, EditingRules, Fill, Gradient, GradientStop, GridCell, GridLayout, GridTrack,
+    GroupNode, ImageFitMode, InstanceNode, LayoutChild, LayoutMode, Mode, ModeId, NodeData, NodeId,
+    Operation, Override, OverrideValue, PathData, Placeholder, PrimaryAlign, ProjectAsset,
+    ProjectAssetKind, PropBindingTarget, Reaction, ReactionId, Shadow, ShadowKind, Stroke,
+    StrokeAlign, TextAutoResize, TextNode, TextPathNode, TextStyle, Transform2D, Trigger, VarValue,
+    Variable, VariableCollection, VariableCollectionId, VariableId, VariableType, VariantAxis,
+    VectorNode,
 };
 use fanta_format::{WebRaster, WebRenderSource};
 
@@ -1146,7 +1147,7 @@ fn design_system() -> Doc {
 
 fn options() -> Options {
     Options {
-        targets: BTreeSet::from([Target::Web]),
+        targets: BTreeSet::from([Target::Web, Target::Native]),
         project_name: "Design System".into(),
         fonts: Vec::new(),
     }
@@ -1588,16 +1589,6 @@ fn supplied_fonts_are_copied_and_declared() {
     );
 }
 
-/// The React Native target is spec 0017 T4.
-#[test]
-fn native_is_refused_until_it_exists() {
-    let options = Options {
-        targets: BTreeSet::from([Target::Native]),
-        ..options()
-    };
-    assert!(generate(&design_system(), &assets(), &options, None).is_err());
-}
-
 /// ADR 0036: the workspace installs with `npm ci`, which refuses a lockfile
 /// out of step with the manifests, so the lockfile names the generated
 /// packages and locks every version they pin.
@@ -1611,34 +1602,314 @@ fn the_lockfile_locks_the_pinned_versions() {
     let json = |path: &str| -> serde_json::Value {
         serde_json::from_str(file(&generation, path)).expect("a JSON file")
     };
-    let (root, web, lock) = (
-        json("package.json"),
-        json("web/package.json"),
-        json("package-lock.json"),
-    );
-    assert_eq!(web["name"], "acme-app-web");
+    let (root, lock) = (json("package.json"), json("package-lock.json"));
     assert_eq!(lock["name"], root["name"]);
     let packages = &lock["packages"];
     assert_eq!(packages[""]["name"], root["name"]);
     assert_eq!(packages[""]["workspaces"], root["workspaces"]);
-    assert_eq!(packages["web"]["name"], web["name"]);
-    assert_eq!(packages["node_modules/acme-app-web"]["resolved"], "web");
-    for group in ["dependencies", "devDependencies"] {
-        assert_eq!(packages["web"][group], web[group], "{group}");
-        let pins = web[group].as_object().expect("pinned versions");
-        assert!(!pins.is_empty(), "{group}");
-        for (name, version) in pins {
-            // npm hoists a dependency unless another version is in the way.
-            let locked = packages
-                .get(format!("web/node_modules/{name}").as_str())
-                .or_else(|| packages.get(format!("node_modules/{name}").as_str()));
-            assert_eq!(
-                locked.map(|entry| &entry["version"]),
-                Some(version),
-                "{name}"
-            );
+    for (folder, name) in [("web", "acme-app-web"), ("native", "acme-app-native")] {
+        let package = json(&format!("{folder}/package.json"));
+        assert_eq!(package["name"], name);
+        assert_eq!(packages[folder]["name"], name);
+        assert_eq!(
+            packages[format!("node_modules/{name}").as_str()]["resolved"],
+            folder
+        );
+        for group in ["dependencies", "devDependencies"] {
+            assert_eq!(packages[folder][group], package[group], "{folder} {group}");
+            let pins = package[group].as_object().expect("pinned versions");
+            assert!(!pins.is_empty(), "{folder} {group}");
+            for (dependency, version) in pins {
+                // npm hoists a dependency unless another version is in the way.
+                let locked = packages
+                    .get(format!("{folder}/node_modules/{dependency}").as_str())
+                    .or_else(|| packages.get(format!("node_modules/{dependency}").as_str()));
+                assert_eq!(
+                    locked.map(|entry| &entry["version"]),
+                    Some(version),
+                    "{folder}: {dependency}"
+                );
+            }
         }
     }
+}
+
+/// A workspace with one package lists only it. The lockfile of both still
+/// installs it: `npm ci` skips a package the workspace does not have.
+#[test]
+fn a_single_target_workspace_lists_its_package() {
+    for (target, kept, left_out) in [
+        (Target::Web, "web", "native"),
+        (Target::Native, "native", "web"),
+    ] {
+        let options = Options {
+            targets: BTreeSet::from([target]),
+            ..options()
+        };
+        let generation = generate(&design_system(), &assets(), &options, None).expect("generate");
+        let root: serde_json::Value =
+            serde_json::from_str(file(&generation, "package.json")).expect("a JSON file");
+        assert_eq!(root["workspaces"], serde_json::json!([kept]));
+        assert_eq!(
+            root["scripts"]["storybook"],
+            format!("npm run storybook --workspace={kept}")
+        );
+        let prefix = |folder: &str| format!("{folder}/");
+        assert!(
+            generation
+                .files
+                .keys()
+                .any(|path| path.starts_with(&prefix(kept)))
+        );
+        assert!(
+            !generation
+                .files
+                .keys()
+                .any(|path| path.starts_with(&prefix(left_out))),
+            "nothing under {left_out}/"
+        );
+        assert!(generation.files.contains_key("package-lock.json"));
+    }
+}
+
+/// R16 (T4): the React Native package has the web package's components and
+/// screens as React Native elements: pressables with a role, test ids, links
+/// that push Expo Router routes, a route per screen, and NativeWind's
+/// stylesheet with the theme's variables and mode classes.
+#[test]
+fn native_code_uses_react_native_elements() {
+    let generation = generate(&design_system(), &assets(), &options(), None).expect("generate");
+    let button = file(&generation, "native/src/components/atoms/Button/Button.tsx");
+    for expected in [
+        "import { Pressable, Text } from \"react-native\";",
+        "ComponentPropsWithoutRef<typeof Pressable>",
+        "<Pressable\n      role=\"button\"\n      testID={ids[0]}\n      {...props}",
+        "<Text\n        testID={ids[1]}",
+    ] {
+        assert!(button.contains(expected), "{expected} in {button}");
+    }
+    assert!(!button.contains("data-fanta-id"), "{button}");
+    let home = file(&generation, "native/src/screens/Home/Home.tsx");
+    assert!(
+        home.contains("import { router } from \"expo-router\";"),
+        "{home}"
+    );
+    assert!(
+        home.contains("onPress={() => router.push(\"/about\")}"),
+        "{home}"
+    );
+    let header = file(
+        &generation,
+        "native/src/components/organisms/Header/Header.tsx",
+    );
+    assert!(
+        header.contains("role=\"button\"") && header.contains("onPress="),
+        "a clickable text presses: {header}"
+    );
+    assert_eq!(
+        file(&generation, "native/app/index.tsx"),
+        "import { Home } from \"../src/screens/Home/Home\";\n\nexport default Home;\n"
+    );
+    assert_eq!(
+        file(&generation, "native/app/about.tsx"),
+        "import { About } from \"../src/screens/About/About\";\n\nexport default About;\n"
+    );
+    let icon = file(&generation, "native/src/components/atoms/Icon/Icon.tsx");
+    assert!(
+        icon.contains("import { Path, Svg } from \"../../../lib/svg\";"),
+        "{icon}"
+    );
+    let about = file(&generation, "native/src/screens/About/About.tsx");
+    for expected in [
+        "source={heroImage}",
+        "resizeMode=\"cover\"",
+        "role=\"img\"",
+        "aria-label=\"Hero\"",
+    ] {
+        assert!(about.contains(expected), "{expected} in {about}");
+    }
+    let css = file(&generation, "native/global.css");
+    assert!(
+        css.starts_with("@tailwind base;\n@tailwind components;\n@tailwind utilities;\n"),
+        "{css}"
+    );
+    assert!(css.contains(".theme--dark {"), "{css}");
+    assert!(css.contains("--theme-body-line-height: 1.5em;"), "{css}");
+    assert!(!css.contains("@font-face"), "{css}");
+    assert!(
+        file(&generation, "theme/tokens.css").contains("--theme-body-line-height: 1.5;"),
+        "the web keeps the unitless line height"
+    );
+    let stories = file(
+        &generation,
+        "native/src/components/atoms/Button/Button.stories.tsx",
+    );
+    assert!(
+        stories.starts_with(
+            "import type { Meta, StoryObj } from \"@storybook/react-native-web-vite\";"
+        ),
+        "{stories}"
+    );
+    assert_eq!(
+        generation.files[NATIVE_STORIES_FILE],
+        generation.files[STORIES_FILE]
+    );
+    let entry = generation
+        .manifest
+        .components
+        .iter()
+        .find(|component| component.name == "Button")
+        .expect("the Button component");
+    for path in [
+        "web/src/components/atoms/Button/Button.tsx",
+        "native/src/components/atoms/Button/Button.tsx",
+    ] {
+        assert!(entry.files.iter().any(|file| file == path), "{entry:?}");
+    }
+}
+
+/// The React Native fallbacks (spec 0017 design and R7): what NativeWind
+/// cannot draw, here a blend mode and a gradient, is the engine's image on
+/// React Native, with a finding, while the web keeps its classes. A clickable
+/// image stays a named pressable that navigates.
+#[test]
+fn native_draws_what_nativewind_cannot_as_images() {
+    let mut doc = design_system();
+    let screen = |name: &str| {
+        doc.scene
+            .roots()
+            .iter()
+            .flat_map(|root| doc.scene.descendants_of(*root))
+            .find(|id| doc.scene.get(*id).is_some_and(|node| node.name == name))
+            .expect("a screen")
+    };
+    let (about, home) = (screen("About"), screen("Home"));
+    let mut node = CanvasNode::new(NodeData::Group(GroupNode {
+        clip_size: Some([100.0, 20.0]),
+        background: Some(Fill::solid(Color::BLACK)),
+        ..GroupNode::default()
+    }));
+    node.id = NodeId::from_u128(9100);
+    node.name = "Shade".into();
+    node.blend_mode = BlendMode::Multiply;
+    node.reactions.push(click(home, 9101));
+    node.parent = Some(about);
+    node.index = doc.scene.next_child_index(Some(about));
+    doc.apply(Operation::create_node(node))
+        .expect("add the blended layer");
+
+    let generation = generate(&doc, &assets(), &options(), Some(&StubRender)).expect("generate");
+    let web = file(&generation, "web/src/screens/About/About.tsx");
+    assert!(web.contains("mix-blend-multiply"), "{web}");
+    assert!(web.contains("linear-gradient"), "{web}");
+    assert!(
+        !generation
+            .files
+            .contains_key("web/src/assets/raster-shade.png")
+    );
+    assert!(
+        web.contains("type=\"button\"\n        aria-label=\"Shade\""),
+        "{web}"
+    );
+    let native = file(&generation, "native/src/screens/About/About.tsx");
+    assert!(!native.contains("mix-blend"), "{native}");
+    assert!(
+        native.contains("<Pressable\n        role=\"button\"\n        aria-label=\"Shade\""),
+        "{native}"
+    );
+    assert!(
+        native.contains("onPress={() => router.push(\"/\")}"),
+        "{native}"
+    );
+    assert!(!native.contains("linear-gradient"), "{native}");
+    assert!(
+        native.contains("import rasterShadeImage from \"../../assets/raster-shade.png\";"),
+        "{native}"
+    );
+    assert!(
+        generation
+            .files
+            .contains_key("native/src/assets/raster-shade.png")
+    );
+    let shade = NodeId::from_u128(9100).to_string();
+    assert!(
+        generation
+            .findings
+            .iter()
+            .any(|finding| finding.code == RASTERIZED
+                && finding.node.as_deref() == Some(shade.as_str())
+                && finding.message.starts_with("On React Native")),
+        "{:#?}",
+        generation.findings
+    );
+}
+
+/// React Native has no grid: on React Native a grid frame is a column of flex
+/// rows with each child in its row, while the web keeps CSS grid.
+#[test]
+fn native_grids_become_rows_of_flex_boxes() {
+    let mut design = Design::new();
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let tiles = design.frame(
+        Some(home),
+        "Tiles",
+        GroupNode {
+            clip_size: Some([108.0, 58.0]),
+            auto_layout: Some(AutoLayout {
+                mode: LayoutMode::Grid,
+                ..AutoLayout::default()
+            }),
+            grid: Some(GridLayout {
+                columns: vec![GridTrack::Fixed { size: 50.0 }; 2],
+                rows: vec![GridTrack::Fixed { size: 25.0 }; 2],
+                column_gap: 8.0,
+                row_gap: 8.0,
+            }),
+            ..GroupNode::default()
+        },
+        |_| {},
+    );
+    for (index, (column, row)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+        design.frame(
+            Some(tiles),
+            &format!("Tile {index}"),
+            GroupNode {
+                clip_size: Some([50.0, 25.0]),
+                background: Some(Fill::solid(Color::BLACK)),
+                ..GroupNode::default()
+            },
+            |node| {
+                node.layout_child = Some(LayoutChild {
+                    grid: Some(GridCell {
+                        column,
+                        row,
+                        ..GridCell::default()
+                    }),
+                    ..LayoutChild::default()
+                })
+            },
+        );
+    }
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+    let web = file(&generation, "web/src/screens/Home/Home.tsx");
+    assert!(web.contains("grid grid-cols-[50px_50px]"), "{web}");
+    let native = file(&generation, "native/src/screens/Home/Home.tsx");
+    assert!(!native.contains("grid"), "{native}");
+    assert!(native.contains("flex-col gap-y-[8px]"), "{native}");
+    assert_eq!(
+        native.matches("flex-row gap-x-[8px]").count(),
+        2,
+        "two rows: {native}"
+    );
+    assert!(
+        !generation
+            .findings
+            .iter()
+            .any(|finding| finding.message.contains("rows of flex boxes")),
+        "a full grid of single cells keeps its layout: {:#?}",
+        generation.findings
+    );
 }
 
 fn quoted(text: &str) -> String {

@@ -9,9 +9,11 @@ matches it.
 ```sh
 npm ci               # the exact versions package-lock.json pins, as CI installs
 npx playwright install chromium
-npm run storybook    # browse every component and screen
-npm test             # build, then the golden, accessibility and flow tests
-npm run dev --workspace=web   # the screens as an app, with their navigation
+npm test             # every package: build, then the golden, accessibility and flow tests
+npm run storybook --workspace=web      # browse every component and screen
+npm run dev --workspace=web            # the screens as a web app, with their navigation
+npm run storybook --workspace=native   # the React Native components, in a browser
+npx expo start       # in native/: the screens as an Expo app on a phone or simulator
 ```
 
 ## What is here
@@ -19,13 +21,17 @@ npm run dev --workspace=web   # the screens as an app, with their navigation
 - `theme/`: a CSS custom property per design variable (`tokens.css`, with a
   class per mode such as `.theme--dark`), the Tailwind theme that names them
   (`tailwind.theme.cjs`) and the font files the text uses.
-- `web/src/components/<atoms|molecules|organisms|templates>/`: one folder per
-  component, with its stories. Variant axes and component properties are
-  typed props, and every component takes `className`.
-- `web/src/screens/`: one component per screen; `web/src/app/` routes the
-  prototype's navigation between them.
+- `web/`: React with Tailwind 4, built with Vite.
+- `native/`: React Native with Expo and NativeWind (Tailwind 3), one route per
+  screen in `native/app/`. `native/global.css` carries the theme's variables
+  and mode classes for NativeWind.
+- `<package>/src/components/<atoms|molecules|organisms|templates>/`: one
+  folder per component, with its stories. Variant axes and component
+  properties are typed props, and every component takes `className`.
+- `<package>/src/screens/`: one component per screen; the prototype's
+  navigation links them (`web/src/app/`, and Expo Router in `native/app/`).
 - `goldens/`: the design engine's render of every story, the expected images
-  of the golden tests.
+  of the golden tests of both packages.
 - `fanta-codegen.json`: what was generated from which design node, with a hash
   per file and the design-time findings (contrast, touch targets, what the
   code draws differently).
@@ -34,20 +40,24 @@ Application code imports the components from the package index:
 
 ```tsx
 import { Button } from "design-system-web";
+import { Button as NativeButton } from "design-system-native";
 ```
 
 ## Tests
 
-`npm test` builds Storybook and the screens, then runs three suites with
-Playwright in Chromium:
+`npm test` builds each package's Storybook and screens, then runs Playwright
+in Chromium:
 
 - `golden.spec.ts` compares every story with its golden. A failure names the
-  story and writes the difference image to `web/test-results/`. The tolerance
-  is in `web/playwright.config.ts`.
+  story and writes the difference image to `<package>/test-results/`. The
+  tolerance is in each package's `playwright.config.ts`.
 - `a11y.spec.ts` runs axe on every story and fails on serious and critical
   violations, naming the rule.
-- `flows.spec.ts` clicks every link of the prototype and expects the screen it
-  opens.
+- `web/tests/flows.spec.ts` clicks every link of the prototype and expects the
+  screen it opens.
+
+The React Native tests are a browser rendering of the React Native code:
+Storybook draws it with react-native-web, not on a device.
 
 ## Regenerate
 
@@ -58,5 +68,7 @@ stories and `fanta-codegen.json` always follow the design.
 ## Chromatic
 
 `.github/workflows/design-system.yml` runs the tests on every pull request.
-Add a `CHROMATIC_PROJECT_TOKEN` repository secret to also upload Storybook to
-Chromatic for review; without it the upload is skipped.
+Each Storybook needs its own Chromatic project, since both have the same story
+ids: add a `CHROMATIC_PROJECT_TOKEN` repository secret to upload the web one
+and a `CHROMATIC_NATIVE_PROJECT_TOKEN` for the React Native one. Without a
+token the upload is skipped.

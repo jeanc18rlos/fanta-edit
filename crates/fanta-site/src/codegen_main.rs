@@ -7,9 +7,9 @@ use fanta_codegen::{GOLDENS_DIR, MANIFEST_FILE, Target};
 use fanta_site::code::Changes;
 use fanta_site::{FontSource, SiteOptions};
 
-/// Generate a React design system from a Fanta project: a Tailwind theme from
-/// its variables, components by atomic level, screens, Storybook stories, and
-/// the engine's golden render of every story.
+/// Generate a React and React Native design system from a Fanta project: a
+/// Tailwind theme from its variables, components by atomic level, screens,
+/// Storybook stories, and the engine's golden render of every story.
 #[derive(Parser)]
 #[command(name = "fanta-codegen")]
 struct Arguments {
@@ -18,8 +18,8 @@ struct Arguments {
     /// Directory to write the code into: outside the project, or under its
     /// exports/ folder. A rerun keeps the files edited since the last one.
     output: PathBuf,
-    /// The packages to generate.
-    #[arg(long, value_enum, default_value_t = TargetArgument::Web)]
+    /// The packages to generate: React for the web, React Native with Expo, or both.
+    #[arg(long, value_enum, default_value_t = TargetArgument::All)]
     target: TargetArgument,
     /// Directory of font files that may be published with the code (repeatable).
     #[arg(long = "font-dir")]

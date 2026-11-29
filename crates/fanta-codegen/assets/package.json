@@ -2,7 +2,8 @@
   "name": "design-system",
   "private": true,
   "workspaces": [
-    "web"
+    "web",
+    "native"
   ],
   "scripts": {
     "test": "npm test --workspaces",

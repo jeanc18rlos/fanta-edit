@@ -220,6 +220,8 @@ jobs:
           path: |
             ${{ runner.temp }}/design-system/web/test-results
             ${{ runner.temp }}/design-system/web/playwright-report
+            ${{ runner.temp }}/design-system/native/test-results
+            ${{ runner.temp }}/design-system/native/playwright-report
           if-no-files-found: ignore
           retention-days: 14
 

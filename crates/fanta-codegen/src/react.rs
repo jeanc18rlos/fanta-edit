@@ -1,51 +1,87 @@
-//! The React web target: a file per component (cva variants, typed props),
-//! a file per screen, their stories, the hash router and the package index.
+//! The React components of both targets: a file per component (cva
+//! variants, typed props), a file per screen, their stories and the package
+//! index, as DOM elements on the web and as React Native elements that
+//! NativeWind styles on native. The web's hash router lives here too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::{
-    CodeAxis, CodeComponent, CodeModule, CodeNode, Element, InstanceUse, NodeAction, PropKind,
-    PropValue, PseudoState, Slot, SvgPath, TextContent, TextRun, camel_case, px,
+    BackgroundImage, CodeAxis, CodeComponent, CodeModule, CodeNode, Element, InstanceUse,
+    NodeAction, PropKind, PropValue, Property, PseudoState, Slot, SvgPath, TextContent, TextRun,
+    Value, camel_case, px,
 };
 use crate::tailwind::{self, Class};
 use crate::theme::{Theme, TokenGroup};
-use crate::{APPROXIMATED, Finding};
+use crate::{APPROXIMATED, Finding, INTERACTION_UNSUPPORTED, Target};
 
 const GOLDEN_FRAME: &str = include_str!("../assets/web/src/lib/golden-frame.tsx");
 /// Opening tags longer than this break one attribute per line.
 const LINE_WIDTH: usize = 100;
 
+/// The web package: [`emit_package`], the hash router and the story
+/// decorator.
 pub(crate) fn emit(
     module: &CodeModule,
     theme: &Theme,
     files: &mut BTreeMap<String, Vec<u8>>,
     findings: &mut Vec<Finding>,
 ) {
-    for (path, bytes) in &module.assets {
-        files.insert(path.clone(), bytes.clone());
+    emit_package(Target::Web, module, theme, files, findings);
+    files.insert(
+        "web/src/app/routes.ts".to_owned(),
+        routes_file(module).into_bytes(),
+    );
+    files.insert(
+        "web/src/app/App.tsx".to_owned(),
+        app_file(module).into_bytes(),
+    );
+    files.insert(
+        "web/src/lib/golden-frame.tsx".to_owned(),
+        GOLDEN_FRAME.as_bytes().to_vec(),
+    );
+}
+
+/// What both packages hold under `<package>/src/`: images, components,
+/// screens, their stories, the package index and `cn`.
+pub(crate) fn emit_package(
+    target: Target,
+    module: &CodeModule,
+    theme: &Theme,
+    files: &mut BTreeMap<String, Vec<u8>>,
+    findings: &mut Vec<Finding>,
+) {
+    let package = target.package();
+    for (file, bytes) in &module.assets {
+        files.insert(format!("{package}/src/assets/{file}"), bytes.clone());
     }
     for component in &module.components {
-        let directory = format!("web/src/{}", component.directory());
+        let directory = format!("{package}/src/{}", component.directory());
         let name = &component.name;
         files.insert(
             format!("{directory}/{name}.tsx"),
-            component_file(module, component, findings).into_bytes(),
+            component_file(target, module, component, findings).into_bytes(),
         );
         files.insert(
             format!("{directory}/{name}.stories.tsx"),
-            stories_file(component.title(), name, &component.stories, |story| {
-                story
-                    .member
-                    .and_then(|member| component.members.get(member))
-                    .map(|member| {
-                        component
-                            .axes
-                            .iter()
-                            .zip(&member.values)
-                            .map(|(axis, value)| format!("{}: {}", axis.prop, quote(value)))
-                            .collect()
-                    })
-            })
+            stories_file(
+                target,
+                component.title(),
+                name,
+                &component.stories,
+                |story| {
+                    story
+                        .member
+                        .and_then(|member| component.members.get(member))
+                        .map(|member| {
+                            component
+                                .axes
+                                .iter()
+                                .zip(&member.values)
+                                .map(|(axis, value)| format!("{}: {}", axis.prop, quote(value)))
+                                .collect()
+                        })
+                },
+            )
             .into_bytes(),
         );
         files.insert(
@@ -55,20 +91,22 @@ pub(crate) fn emit(
         );
     }
     for screen in &module.screens {
-        let directory = format!("web/src/screens/{}", screen.name);
+        let directory = format!("{package}/src/screens/{}", screen.name);
         let mut file = TsFile::new("../../");
         let mut attributes = Vec::new();
         number_nodes(&screen.root, &mut attributes, &mut |node| NodeAttributes {
-            class: ClassExpression::Static(class_names(&tailwind::classes(node))),
+            class: ClassExpression::Static(class_names(&tailwind::classes(node, target))),
             id: quote(&node.id.to_string()),
             skip: node.hidden && node.visible_prop.is_none(),
             across: Vec::new(),
         });
         let body = Emitter {
+            target,
             module,
             file: &mut file,
             attributes: &attributes,
             root_class_prop: false,
+            findings: &mut *findings,
         }
         .tree(&screen.root, &mut 0, true)
         .map(|jsx| render(&jsx, 2))
@@ -85,6 +123,7 @@ pub(crate) fn emit(
         files.insert(
             format!("{directory}/{}.stories.tsx", screen.name),
             stories_file(
+                target,
                 format!("Screens/{}", screen.name),
                 &screen.name,
                 &screen.stories,
@@ -93,14 +132,6 @@ pub(crate) fn emit(
             .into_bytes(),
         );
     }
-    files.insert(
-        "web/src/app/routes.ts".to_owned(),
-        routes_file(module).into_bytes(),
-    );
-    files.insert(
-        "web/src/app/App.tsx".to_owned(),
-        app_file(module).into_bytes(),
-    );
     let mut index = String::new();
     let mut exports: Vec<String> = module
         .components
@@ -111,15 +142,15 @@ pub(crate) fn emit(
     for line in exports {
         index.push_str(&line);
     }
-    files.insert("web/src/index.ts".to_owned(), index.into_bytes());
-    files.insert("web/src/lib/cn.ts".to_owned(), cn_file(theme).into_bytes());
+    files.insert(format!("{package}/src/index.ts"), index.into_bytes());
     files.insert(
-        "web/src/lib/golden-frame.tsx".to_owned(),
-        GOLDEN_FRAME.as_bytes().to_vec(),
+        format!("{package}/src/lib/cn.ts"),
+        cn_file(theme).into_bytes(),
     );
 }
 
 fn component_file(
+    target: Target,
     module: &CodeModule,
     component: &CodeComponent,
     findings: &mut Vec<Finding>,
@@ -142,17 +173,22 @@ fn component_file(
 
     let mut prelude = String::new();
     let body = if component.aligned {
-        aligned_body(module, component, &mut file, &mut prelude, findings)
+        aligned_body(target, module, component, &mut file, &mut prelude, findings)
     } else {
-        switch_body(module, component, &mut file)
+        switch_body(target, module, component, &mut file, findings)
     };
 
-    let root_type = match &default.root.element {
-        Element::Instance(instance) => module.components.get(instance.component).map_or_else(
-            || "\"div\"".to_owned(),
-            |inner| format!("typeof {}", inner.name),
+    let inner = match &default.root.element {
+        Element::Instance(instance) => module.components.get(instance.component),
+        _ => None,
+    };
+    let root_type = match (inner, target) {
+        (Some(inner), _) => format!("typeof {}", inner.name),
+        (None, Target::Web) => quote(element_tag(target, &default.root)),
+        (None, Target::Native) => format!(
+            "typeof {}",
+            file.native_element(module, element_tag(target, &default.root))
         ),
-        _ => quote(&root_tag(&default.root)),
     };
     let own: Vec<String> = component
         .axes
@@ -211,6 +247,7 @@ fn component_file(
 
 /// One tree for every member: classes through `cva`, ids through a table.
 fn aligned_body(
+    target: Target,
     module: &CodeModule,
     component: &CodeComponent,
     file: &mut TsFile,
@@ -231,7 +268,7 @@ fn aligned_body(
     let mut classes: Vec<Vec<Vec<Class>>> = (0..members.len())
         .map(|member| {
             (0..positions)
-                .map(|position| tailwind::classes(flat[member][position]))
+                .map(|position| tailwind::classes(flat[member][position], target))
                 .collect()
         })
         .collect();
@@ -385,10 +422,12 @@ fn aligned_body(
         prelude.insert_str(0, &table);
     }
     let jsx = Emitter {
+        target,
         module,
         file,
         attributes: &attributes,
         root_class_prop: true,
+        findings,
     }
     .component_root(component, default);
     let mut body = String::new();
@@ -404,7 +443,13 @@ fn aligned_body(
 }
 
 /// Members that do not share a structure: one whole tree per member.
-fn switch_body(module: &CodeModule, component: &CodeComponent, file: &mut TsFile) -> String {
+fn switch_body(
+    target: Target,
+    module: &CodeModule,
+    component: &CodeComponent,
+    file: &mut TsFile,
+    findings: &mut Vec<Finding>,
+) -> String {
     let mut body = format!("  switch ({}) {{\n", key_expression(component));
     let mut seen = BTreeSet::new();
     let order: Vec<usize> = (0..component.members.len())
@@ -419,16 +464,18 @@ fn switch_body(module: &CodeModule, component: &CodeComponent, file: &mut TsFile
         }
         let mut attributes = Vec::new();
         number_nodes(&member.root, &mut attributes, &mut |node| NodeAttributes {
-            class: ClassExpression::Static(class_names(&tailwind::classes(node))),
+            class: ClassExpression::Static(class_names(&tailwind::classes(node, target))),
             id: quote(&node.id.to_string()),
             skip: node.hidden && node.visible_prop.is_none(),
             across: Vec::new(),
         });
         let jsx = Emitter {
+            target,
             module,
             file: &mut *file,
             attributes: &attributes,
             root_class_prop: true,
+            findings: &mut *findings,
         }
         .component_root(component, &member.root);
         if index == component.default_member {
@@ -681,11 +728,13 @@ enum Jsx {
 }
 
 struct Emitter<'a> {
+    target: Target,
     module: &'a CodeModule,
     file: &'a mut TsFile,
     attributes: &'a [NodeAttributes<'a>],
     /// The root merges the component's `className` prop.
     root_class_prop: bool,
+    findings: &'a mut Vec<Finding>,
 }
 
 impl Emitter<'_> {
@@ -694,9 +743,10 @@ impl Emitter<'_> {
             .tree(root, &mut 0, true)
             .unwrap_or_else(|| Jsx::Expression("null".to_owned()));
         if let Jsx::Element { attributes, .. } = &mut jsx {
+            let id = format!("{}=", id_attribute(self.target));
             let at = attributes
                 .iter()
-                .position(|attribute| attribute.starts_with("data-fanta-id="))
+                .position(|attribute| attribute.starts_with(&id))
                 .map_or(0, |index| index + 1);
             attributes.insert(at, "{...props}".to_owned());
             let disabled = component.interaction.as_ref().and_then(|interaction| {
@@ -709,6 +759,7 @@ impl Emitter<'_> {
                     })
             });
             if component.interactive
+                && (self.target == Target::Web || self.pressable(root))
                 && let Some((prop, value)) = disabled
             {
                 attributes.insert(
@@ -740,15 +791,27 @@ impl Emitter<'_> {
         } else {
             &attributes.across
         };
-        let mut tag = root_tag(node);
+        let base = element_tag(self.target, node);
+        let mut tag = match (&node.element, self.target) {
+            // The component's name, below.
+            (Element::Instance(_), _) => String::new(),
+            (_, Target::Web) => base.to_owned(),
+            (_, Target::Native) => self.file.native_element(self.module, base),
+        };
         let mut list = Vec::new();
         if node.button {
-            list.push("type=\"button\"".to_owned());
+            list.push(
+                match self.target {
+                    Target::Web => "type=\"button\"",
+                    Target::Native => "role=\"button\"",
+                }
+                .to_owned(),
+            );
             if let Some(label) = &node.label {
                 list.push(format!("aria-label={}", attribute_string(label)));
             }
         }
-        list.push(format!("data-fanta-id={}", attributes.id));
+        list.push(format!("{}={}", id_attribute(self.target), attributes.id));
         let mut classes = match &attributes.class {
             ClassExpression::Static(classes) if classes.is_empty() => None,
             ClassExpression::Static(classes) => Some(ClassValue::Literal(classes.clone())),
@@ -760,10 +823,30 @@ impl Emitter<'_> {
                 .filter_map(|member| member.background_image.as_ref())
                 .map(|image| self.file.asset(&image.import))
                 .collect();
-            list.push(format!(
-                "style={{{{ backgroundImage: `url(${{{}}})` }}}}",
-                choose(&images)
-            ));
+            match self.target {
+                Target::Web => list.push(format!(
+                    "style={{{{ backgroundImage: `url(${{{}}})` }}}}",
+                    choose(&images)
+                )),
+                Target::Native if base != "ImageBackground" => self.findings.push(Finding::new(
+                    Some(node.id),
+                    APPROXIMATED,
+                    "On React Native a pressable layer draws no image fill, so it is left out",
+                )),
+                Target::Native => {
+                    list.push(format!("source={{{}}}", choose(&images)));
+                    let modes: Vec<Option<String>> = across
+                        .iter()
+                        .map(|member| {
+                            member
+                                .background_image
+                                .as_ref()
+                                .map(|image| background_resize_mode(image).to_owned())
+                        })
+                        .collect();
+                    list.extend(attribute("resizeMode", &modes));
+                }
+            }
         }
         let mut children = Vec::new();
         match &node.element {
@@ -830,7 +913,12 @@ impl Emitter<'_> {
                         })
                         .collect();
                     if texts.iter().all(|other| other.runs == text.runs) {
-                        children.extend(text.runs.iter().map(run));
+                        let span = if text.runs.iter().any(|run| !run.declarations.is_empty()) {
+                            self.inline_tag()
+                        } else {
+                            String::new()
+                        };
+                        children.extend(text.runs.iter().map(|text_run| run(text_run, &span)));
                     } else {
                         let options: Vec<String> =
                             texts.iter().map(|text| quote(&text.text())).collect();
@@ -841,14 +929,32 @@ impl Emitter<'_> {
             Element::Image { .. } => {
                 let mut sources = Vec::new();
                 let mut alts = Vec::new();
+                let mut fits = Vec::new();
                 for member in across {
                     if let Element::Image { import, alt } = &member.element {
                         sources.push(self.file.asset(import));
                         alts.push(Some(alt.clone()));
+                        fits.push(resize_mode(member));
                     }
                 }
-                list.push(format!("src={{{}}}", choose(&sources)));
-                list.extend(attribute("alt", &alts));
+                match self.target {
+                    Target::Web => {
+                        list.push(format!("src={{{}}}", choose(&sources)));
+                        list.extend(attribute("alt", &alts));
+                    }
+                    Target::Native => {
+                        list.push(format!("source={{{}}}", choose(&sources)));
+                        list.extend(attribute("resizeMode", &fits));
+                        let labels: Vec<Option<String>> = alts
+                            .into_iter()
+                            .map(|alt| alt.filter(|alt| !alt.is_empty()))
+                            .collect();
+                        if labels.iter().any(Option::is_some) {
+                            list.push("role=\"img\"".to_owned());
+                            list.extend(attribute("aria-label", &labels));
+                        }
+                    }
+                }
             }
             Element::Svg { paths, .. } => {
                 let svgs: Vec<(&[f64; 4], &[SvgPath])> = across
@@ -866,14 +972,24 @@ impl Emitter<'_> {
                     .collect();
                 list.extend(attribute("viewBox", &view_boxes));
                 list.push("fill=\"none\"".to_owned());
-                list.push("aria-hidden=\"true\"".to_owned());
+                list.push(
+                    match self.target {
+                        Target::Web => "aria-hidden=\"true\"",
+                        Target::Native => "aria-hidden",
+                    }
+                    .to_owned(),
+                );
+                let path = match self.target {
+                    Target::Web => "path".to_owned(),
+                    Target::Native => self.file.native_element(self.module, "Path"),
+                };
                 for index in 0..paths.len() {
                     let column: Vec<&SvgPath> = svgs
                         .iter()
                         .filter_map(|(_, paths)| paths.get(index))
                         .collect();
                     children.push(Jsx::Element {
-                        tag: "path".to_owned(),
+                        tag: path.clone(),
                         attributes: path_attributes(&column),
                         children: Vec::new(),
                     });
@@ -893,8 +1009,13 @@ impl Emitter<'_> {
                     {
                         sources.push(self.file.asset(import));
                         alts.push(Some(alt.clone()));
+                        // Preflight caps a web image at its container's width.
+                        let uncapped = match self.target {
+                            Target::Web => " max-w-none",
+                            Target::Native => "",
+                        };
                         boxes.push(Some(format!(
-                            "absolute {} {} w-[{}] h-[{}] max-w-none",
+                            "absolute {} {} w-[{}] h-[{}]{uncapped}",
                             inset("left", offset[0]),
                             inset("top", offset[1]),
                             px(size[0]),
@@ -902,12 +1023,21 @@ impl Emitter<'_> {
                         )));
                     }
                 }
-                let mut image = vec![format!("src={{{}}}", choose(&sources))];
-                image.extend(attribute("alt", &alts));
-                image.extend(attribute("className", &boxes));
+                let (image, mut image_attributes) = match self.target {
+                    Target::Web => {
+                        let mut image = vec![format!("src={{{}}}", choose(&sources))];
+                        image.extend(attribute("alt", &alts));
+                        ("img".to_owned(), image)
+                    }
+                    Target::Native => (
+                        self.file.native_element(self.module, "Image"),
+                        vec![format!("source={{{}}}", choose(&sources))],
+                    ),
+                };
+                image_attributes.extend(attribute("className", &boxes));
                 children.push(Jsx::Element {
-                    tag: "img".to_owned(),
-                    attributes: image,
+                    tag: image,
+                    attributes: image_attributes,
                     children: Vec::new(),
                 });
             }
@@ -930,12 +1060,25 @@ impl Emitter<'_> {
             None => {}
         }
         if let Some(NodeAction::Navigate(route)) = &node.action {
-            self.file.add(
-                &format!("{}app/routes", self.file.to_src),
-                "navigate",
-                false,
-            );
-            list.push(format!("onClick={{() => navigate({})}}", quote(route)));
+            match self.target {
+                Target::Web => {
+                    self.file.add(
+                        &format!("{}app/routes", self.file.to_src),
+                        "navigate",
+                        false,
+                    );
+                    list.push(format!("onClick={{() => navigate({})}}", quote(route)));
+                }
+                Target::Native if self.pressable(node) => {
+                    self.file.add("expo-router", "router", false);
+                    list.push(format!("onPress={{() => router.push({})}}", quote(route)));
+                }
+                Target::Native => self.findings.push(Finding::new(
+                    Some(node.id),
+                    INTERACTION_UNSUPPORTED,
+                    "On React Native this click target cannot be pressed, so its navigation is left out",
+                )),
+            }
         }
         if !matches!(
             node.element,
@@ -969,6 +1112,30 @@ impl Emitter<'_> {
             jsx = guard(format!("{prop} &&"), vec![jsx]);
         }
         Some(jsx)
+    }
+
+    /// The element of a styled run inside text.
+    fn inline_tag(&mut self) -> String {
+        match self.target {
+            Target::Web => "span".to_owned(),
+            Target::Native => self.file.native_element(self.module, "Text"),
+        }
+    }
+
+    /// Whether the native element takes `onPress`: a pressable, text, an SVG,
+    /// or a component whose root is a button.
+    fn pressable(&self, node: &CodeNode) -> bool {
+        match &node.element {
+            Element::Instance(instance) => self
+                .module
+                .components
+                .get(instance.component)
+                .is_some_and(|component| component.interactive),
+            _ => matches!(
+                element_tag(Target::Native, node),
+                "Pressable" | "Text" | "Svg"
+            ),
+        }
     }
 
     fn prop(&mut self, name: &str, value: &PropValue) -> String {
@@ -1138,7 +1305,9 @@ fn guard(prefix: String, mut children: Vec<Jsx>) -> Jsx {
     }
 }
 
-fn run(run: &TextRun) -> Jsx {
+/// A text run: plain, or in `span` (a nested `Text` on native) with its
+/// classes.
+fn run(run: &TextRun, span: &str) -> Jsx {
     if run.declarations.is_empty() {
         return Jsx::Text(run.text.clone());
     }
@@ -1148,7 +1317,7 @@ fn run(run: &TextRun) -> Jsx {
         .filter_map(tailwind::declaration_class)
         .collect();
     Jsx::Element {
-        tag: "span".to_owned(),
+        tag: span.to_owned(),
         attributes: vec![format!(
             "className={}",
             attribute_string(&classes.join(" "))
@@ -1157,17 +1326,60 @@ fn run(run: &TextRun) -> Jsx {
     }
 }
 
-fn root_tag(node: &CodeNode) -> String {
-    if node.button {
-        return "button".to_owned();
+/// The element a node renders as: a DOM tag on the web; on native a React
+/// Native component (all text inside `Text`) or react-native-svg's `Svg`.
+fn element_tag(target: Target, node: &CodeNode) -> &'static str {
+    match target {
+        Target::Web if node.button => "button",
+        Target::Web => match node.element {
+            Element::Box | Element::Raster { .. } | Element::Instance(_) => "div",
+            Element::Text(_) => "p",
+            Element::Image { .. } => "img",
+            Element::Svg { .. } => "svg",
+        },
+        Target::Native => match node.element {
+            Element::Box | Element::Raster { .. } if node.button || node.action.is_some() => {
+                "Pressable"
+            }
+            Element::Box if node.background_image.is_some() => "ImageBackground",
+            Element::Box | Element::Raster { .. } | Element::Instance(_) => "View",
+            Element::Text(_) => "Text",
+            Element::Image { .. } => "Image",
+            Element::Svg { .. } => "Svg",
+        },
     }
-    match node.element {
-        Element::Box | Element::Raster { .. } | Element::Instance(_) => "div",
-        Element::Text(_) => "p",
-        Element::Image { .. } => "img",
-        Element::Svg { .. } => "svg",
+}
+
+/// The attribute that carries the design node id: React Native's `testID`
+/// is `data-testid` in a browser.
+fn id_attribute(target: Target) -> &'static str {
+    match target {
+        Target::Web => "data-fanta-id",
+        Target::Native => "testID",
     }
-    .to_owned()
+}
+
+/// React Native's `resizeMode` for an image's `object-fit`.
+fn resize_mode(node: &CodeNode) -> Option<String> {
+    node.declarations
+        .iter()
+        .find(|declaration| declaration.property == Property::ObjectFit)
+        .and_then(|declaration| match &declaration.value {
+            Value::Literal(fit) if fit == "contain" => Some("contain".to_owned()),
+            Value::Literal(fit) if fit == "fill" => Some("stretch".to_owned()),
+            Value::Literal(_) => Some("cover".to_owned()),
+            Value::Token(_) => None,
+        })
+}
+
+/// React Native's `resizeMode` for an image fill's CSS `background-size`.
+fn background_resize_mode(image: &BackgroundImage) -> &'static str {
+    match image.size {
+        _ if image.repeat => "repeat",
+        "contain" => "contain",
+        "100% 100%" => "stretch",
+        _ => "cover",
+    }
 }
 
 fn inset(side: &str, value: f64) -> String {
@@ -1325,7 +1537,7 @@ fn first_name(taken: &mut BTreeSet<String>, name: &str) -> String {
 
 /// Imports of one TypeScript file.
 struct TsFile {
-    /// From this file's directory to `web/src/`.
+    /// From this file's directory to the package's `src/`.
     to_src: &'static str,
     named: BTreeMap<(bool, String), BTreeSet<(bool, String)>>,
     defaults: BTreeMap<String, String>,
@@ -1353,6 +1565,34 @@ impl TsFile {
         let module = format!("{}{}", self.to_src, component.directory());
         let module = module.replacen("../../../components/", "../../", 1);
         self.add(&module, &component.name, false);
+    }
+
+    /// The identifier a React Native element has in this file, with its
+    /// import: react-native-svg's through `lib/svg`, which registers them with
+    /// NativeWind. A component or screen of the design keeps its own name, so
+    /// an element that shares it is imported as `Native<Name>`.
+    fn native_element(&mut self, module: &CodeModule, name: &str) -> String {
+        let source = match name {
+            "Svg" | "Path" => format!("{}lib/svg", self.to_src),
+            _ => "react-native".to_owned(),
+        };
+        let declared = |candidate: &str| {
+            module
+                .components
+                .iter()
+                .any(|component| component.name == candidate)
+                || module.screens.iter().any(|screen| screen.name == candidate)
+        };
+        if !declared(name) {
+            self.add(&source, name, false);
+            return name.to_owned();
+        }
+        let alias = crate::first_free(declared, |attempt| match attempt {
+            1 => format!("Native{name}"),
+            _ => format!("Native{name}{attempt}"),
+        });
+        self.add(&source, &format!("{name} as {alias}"), false);
+        alias
     }
 
     /// The identifier an image is imported as.
@@ -1406,6 +1646,7 @@ impl TsFile {
 }
 
 fn stories_file(
+    target: Target,
     title: String,
     name: &str,
     stories: &[crate::ir::Story],
@@ -1416,8 +1657,12 @@ fn stories_file(
     } else {
         "../../../"
     };
+    let framework = match target {
+        Target::Web => "@storybook/react-vite",
+        Target::Native => "@storybook/react-native-web-vite",
+    };
     let mut source = format!(
-        "import type {{ Meta, StoryObj }} from \"@storybook/react-vite\";\nimport {{ goldenFrame }} from \"{to_src}lib/golden-frame\";\nimport {{ {name} }} from \"./{name}\";\n\nconst meta = {{\n  title: {},\n  component: {name},\n  decorators: [goldenFrame],\n}} satisfies Meta<typeof {name}>;\n\nexport default meta;\ntype Story = StoryObj<typeof meta>;\n",
+        "import type {{ Meta, StoryObj }} from \"{framework}\";\nimport {{ goldenFrame }} from \"{to_src}lib/golden-frame\";\nimport {{ {name} }} from \"./{name}\";\n\nconst meta = {{\n  title: {},\n  component: {name},\n  decorators: [goldenFrame],\n}} satisfies Meta<typeof {name}>;\n\nexport default meta;\ntype Story = StoryObj<typeof meta>;\n",
         quote(&title)
     );
     for story in stories {
