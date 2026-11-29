@@ -534,7 +534,21 @@ pub(crate) fn line_height(style: &TextStyle) -> String {
 }
 
 pub(crate) fn css_font_family(family: &str) -> String {
-    format!("'{}'", family.replace(['"', '\'', ';', '{', '}'], ""))
+    let mut out = String::from("'");
+    for character in family.chars() {
+        match character {
+            '"' | '\'' | ';' | '{' | '}' => {}
+            // A trailing backslash would escape the closing quote, and a raw
+            // line break ends the string; either drops the whole rule.
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\A "),
+            '\r' => out.push_str("\\D "),
+            '\x0C' => out.push_str("\\C "),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 fn css_string(text: &str) -> String {
@@ -582,7 +596,18 @@ fn suffixed(name: &str, attempt: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::css_string;
+    use super::{css_font_family, css_string};
+
+    #[test]
+    fn font_families_stay_one_css_string_whatever_the_design_names_them() {
+        assert_eq!(css_font_family("Source Sans 3"), "'Source Sans 3'");
+        assert_eq!(css_font_family("Brand'; } x {"), "'Brand  x '");
+        assert_eq!(css_font_family("Brand\\"), "'Brand\\\\'");
+        assert_eq!(
+            css_font_family("Brand\nNext\r\x0C"),
+            "'Brand\\A Next\\D \\C '"
+        );
+    }
 
     #[test]
     fn css_strings_escape_quotes_backslashes_and_every_line_break() {

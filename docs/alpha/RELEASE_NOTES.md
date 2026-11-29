@@ -7,7 +7,11 @@
 - Added motion exports as a Claude Motion Stage package, MP4 (with ffmpeg), GIF and PNG frames.
 - Improved vector path joining, closing, simplification, segment bending and anchor editing.
 - Improved canvas speed on image-heavy pages: images decode off the render thread, at the size they are drawn.
-- Added a command-line website exporter that plays the prototype and can ask for a password on Vercel, Cloudflare Pages, Netlify or a local preview.
+- Added a website export, from the command line and from Design › Export Website…, that plays the prototype and can ask for a password on Vercel, Cloudflare Pages, Netlify or a local preview.
+- Added Design › Export Code… and the `fanta-codegen` command: React and React Native (Expo) components and screens with a Tailwind theme from the design's variables, Storybook stories, and golden-render, accessibility and flow tests.
+- Added the terminal panel back outside the Mac App Store build (View › Terminal).
+- Changed saving back to FNX source: web-storage projects convert on their next save, and web files are an export.
+- Added images linked by project path and fonts loaded from a project's `fonts/` folder.
 - Removed the unused RevenueCat integration; current billing uses Polar on the web.
 
 Release signing setup, backend feed verification, Fanta-JS playback/packaging and

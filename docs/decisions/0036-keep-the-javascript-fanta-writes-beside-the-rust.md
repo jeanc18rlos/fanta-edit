@@ -41,7 +41,10 @@ as an asset, and is tested in this repository's CI.
   and runs its build, golden, accessibility and flow tests. `gate` depends
   on it, and it is skipped when no JavaScript asset or generator changed.
 - Chromatic uploads run in their own workflow on `pull_request`, never
-  `pull_request_target`, and only when `CHROMATIC_PROJECT_TOKEN` is set.
+  `pull_request_target`, and only when a project token is set: the web
+  Storybook with `CHROMATIC_PROJECT_TOKEN` and the React Native one with
+  `CHROMATIC_NATIVE_PROJECT_TOKEN`, as two Chromatic projects, because their
+  story ids collide.
 
 ## Options considered
 

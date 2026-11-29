@@ -958,7 +958,7 @@ pub mod fanta {
         [
             /// Copies the command that connects Claude Code to the open design, and shows the Codex snippet.
             ConnectExternalAgent,
-            /// Generates React components and screens from the open design into the project's exports/code folder.
+            /// Generates React and React Native components and screens from the open design into the project's exports/code folder.
             ExportCode,
             /// Exports the open design as a password-protected website into the project's exports/website folder.
             ExportWebsite,

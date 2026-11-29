@@ -4,8 +4,9 @@
 `.fig`, create a design, or open a Fanta project folder. Canvas changes save as
 readable FNX source and JSON alongside the project's assets, so you can inspect
 changes with Git and edit the same design through the Code workspace or an
-agent. Web files (SVG, CSS and a browser viewer) are an export, written outside
-the project.
+agent. Web files (SVG, CSS and a browser viewer) are an export, written to a
+folder outside the project or to its git-ignored `exports/`, and never read
+back as source.
 
 The **Fanta 1.0.0 Public Alpha** distribution targets Apple Silicon Macs.
 The final Build45 package is Developer ID signed, Apple-notarized and stapled;

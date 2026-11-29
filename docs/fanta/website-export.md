@@ -2,7 +2,8 @@
 
 `fanta-site` exports a saved Fanta project as a static website that anyone can
 open in a browser, without Fanta. It writes to an output folder outside the
-project and renders with the same Rust engine as Fanta, compiled to
+project or under its git-ignored `exports/` (where the app's Design › Export
+Website… writes), and renders with the same Rust engine as Fanta, compiled to
 WebAssembly as the `fanta-runtime` package. The site has:
 
 - an index that lists every page and links to the prototype;
