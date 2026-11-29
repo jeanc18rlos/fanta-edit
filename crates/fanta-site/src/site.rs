@@ -81,6 +81,14 @@ pub enum SiteError {
         .0.display()
     )]
     Link(PathBuf),
+    /// The export of a project that opened failed. `warnings` are the open's
+    /// findings, which often name the file behind the failure: a design that
+    /// does not parse is left out, and the export then fails on what it held.
+    #[error("{error}")]
+    AfterOpen {
+        error: Box<SiteError>,
+        warnings: Vec<SourceDiagnostic>,
+    },
 }
 
 /// How fonts are chosen for an export and what the site is called.
@@ -211,7 +219,8 @@ struct PreviousPage {
 
 /// Open the project directory at `project` as the editor does, so the
 /// loader's rules decide which linked media and project fonts it reads, and
-/// export it into `output`. Findings of the open are the report's warnings.
+/// export it into `output`. Findings of the open are the report's warnings,
+/// or travel with the error in [`SiteError::AfterOpen`].
 pub fn export_project(
     project: &Path,
     output: &Path,
@@ -219,22 +228,37 @@ pub fn export_project(
     options: &SiteOptions,
 ) -> Result<SiteReport, SiteError> {
     let opened = open_project(project)?;
-    let mut report = export_document(
-        opened.doc().clone_for_persist(),
-        opened.document().raw_assets().clone(),
-        opened.root(),
-        output,
-        assets,
-        options,
-    )?;
-    report.warnings = opened.warnings().to_vec();
-    Ok(report)
+    with_open_warnings(
+        &opened,
+        export_document(
+            opened.doc().clone_for_persist(),
+            opened.document().raw_assets().clone(),
+            opened.root(),
+            output,
+            assets,
+            options,
+        ),
+    )
 }
 
 fn open_project(project: &Path) -> Result<HeadlessProject, SiteError> {
     HeadlessProject::open(project).map_err(|error| {
         SiteError::Open(error.context(format!("opening Fanta project at {}", project.display())))
     })
+}
+
+fn with_open_warnings(
+    opened: &HeadlessProject,
+    exported: Result<SiteReport, SiteError>,
+) -> Result<SiteReport, SiteError> {
+    let warnings = opened.warnings().to_vec();
+    match exported {
+        Ok(report) => Ok(SiteReport { warnings, ..report }),
+        Err(error) => Err(SiteError::AfterOpen {
+            error: Box::new(error),
+            warnings,
+        }),
+    }
 }
 
 /// Export an already loaded document of the project at `project`, such as
@@ -288,22 +312,23 @@ pub fn export_bundle(
     options: &SiteOptions,
 ) -> Result<SiteReport, SiteError> {
     let opened = open_project(project)?;
-    let compiled = compile_site(
+    let exported = compile_site(
         opened.doc().clone_for_persist(),
         opened.document().raw_assets().clone(),
         opened.root(),
         options,
-    )?;
-    if let Some(parent) = output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        create_directory(parent)?;
-    }
-    write(output, &compiled.bundle)?;
-    let mut report = compiled.report();
-    report.warnings = opened.warnings().to_vec();
-    Ok(report)
+    )
+    .and_then(|compiled| {
+        if let Some(parent) = output
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            create_directory(parent)?;
+        }
+        write(output, &compiled.bundle)?;
+        Ok(compiled.report())
+    });
+    with_open_warnings(&opened, exported)
 }
 
 /// Split a `--substitute FAMILY=REPLACEMENT` argument into its trimmed parts.
@@ -1189,10 +1214,20 @@ mod tests {
         Ok(directory)
     }
 
-    fn options() -> SiteOptions {
+    pub(crate) fn options() -> SiteOptions {
+        // Before any open, which lays text out with the process's resolvers.
+        fanta_text::disable_font_downloads();
         SiteOptions {
             download_fonts: false,
             ..SiteOptions::default()
+        }
+    }
+
+    /// The error behind the open's findings.
+    fn after_open(error: SiteError) -> SiteError {
+        match error {
+            SiteError::AfterOpen { error, .. } => *error,
+            error => error,
         }
     }
 
@@ -1300,6 +1335,68 @@ mod tests {
                 report.warnings
             );
         }
+        Ok(())
+    }
+
+    /// A file in the asset store that is a link out of the project is not
+    /// read, so a project from someone else cannot publish a picture from
+    /// elsewhere on the disk. The export fails on the image it lacks and
+    /// carries the open's finding, which names the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_file_that_links_out_of_the_project_is_not_exported()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut private = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).write_to(
+            &mut std::io::Cursor::new(&mut private),
+            image::ImageFormat::Png,
+        )?;
+        let asset = fanta_format::asset_id_for_bytes(&private);
+        let mut document = Doc::new();
+        let home = page(&mut document, "Home")?;
+        let mut picture = CanvasNode::new(NodeData::Bitmap(BitmapNode {
+            asset,
+            natural_size: [2, 2],
+            local_size: [2.0, 2.0],
+            crop: None,
+            fit: ImageFitMode::Fill,
+            tint: None,
+        }));
+        picture.name = "Photo".into();
+        picture.parent = Some(home);
+        document.scene.insert(picture)?;
+        let source = project(&document)?;
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("private.png"), &private)?;
+        let file = format!("assets/images/{asset}.png");
+        std::fs::create_dir_all(source.path().join("assets/images"))?;
+        std::os::unix::fs::symlink(
+            outside.path().join("private.png"),
+            source.path().join(&file),
+        )?;
+
+        let site = tempfile::tempdir()?;
+        let bundle_directory = tempfile::tempdir()?;
+        let bundle = bundle_directory.path().join("program.fanta");
+        for error in [
+            export_project(source.path(), site.path(), &assets(), &options())
+                .expect_err("the site lacks the image"),
+            export_bundle(source.path(), &bundle, &options()).expect_err("the bundle lacks it"),
+        ] {
+            let SiteError::AfterOpen { error, warnings } = error else {
+                panic!("the error carries the open's findings: {error}");
+            };
+            assert!(matches!(*error, SiteError::Bundle(_)), "{error}");
+            assert!(
+                warnings.iter().any(|warning| {
+                    warning.code == fanta_format::ASSET_DAMAGED
+                        && warning.file.as_deref() == Some(file.as_str())
+                }),
+                "{warnings:?}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(site.path())?.count(), 0);
+        assert!(!bundle.exists());
         Ok(())
     }
 
@@ -1535,7 +1632,8 @@ mod tests {
         let unrelated = tempfile::tempdir()?;
         std::fs::write(unrelated.path().join("index.html"), "mine")?;
         assert!(matches!(
-            export_project(renamed.path(), unrelated.path(), &assets(), &options()),
+            export_project(renamed.path(), unrelated.path(), &assets(), &options())
+                .map_err(after_open),
             Err(SiteError::OccupiedOutput(_))
         ));
         assert_eq!(
@@ -1582,8 +1680,10 @@ mod tests {
             }
             std::os::unix::fs::symlink(destination, &planted)?;
 
-            let error = export_project(source.path(), &output, &assets(), &options())
-                .expect_err("a link in the output must be refused");
+            let error = after_open(
+                export_project(source.path(), &output, &assets(), &options())
+                    .expect_err("a link in the output must be refused"),
+            );
             assert!(
                 matches!(&error, SiteError::Link(path) if *path == planted),
                 "{link}: {error}"
@@ -1610,8 +1710,10 @@ mod tests {
         text(&mut document, localized, "日本語", "Inter", 400)?;
         let source = project(&document)?;
         let output = tempfile::tempdir()?;
-        let error = export_project(source.path(), output.path(), &assets(), &options())
-            .expect_err("Inter has no Japanese glyphs");
+        let error = after_open(
+            export_project(source.path(), output.path(), &assets(), &options())
+                .expect_err("Inter has no Japanese glyphs"),
+        );
         let message = error.to_string();
         assert!(
             matches!(error, SiteError::Runtime(_))
@@ -1635,8 +1737,10 @@ mod tests {
         options
             .substitutions
             .insert("Display".into(), "Inter".into());
-        let error = export_project(source.path(), output.path(), &assets(), &options)
-            .expect_err("bundled Inter has no 300 weight");
+        let error = after_open(
+            export_project(source.path(), output.path(), &assets(), &options)
+                .expect_err("bundled Inter has no 300 weight"),
+        );
         assert!(matches!(
             error,
             SiteError::MissingFace { family, weight: 300, italic: false } if family == "Display"

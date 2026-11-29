@@ -2228,6 +2228,10 @@ enum AssetProblem {
     Unindexed(PathBuf),
     /// Its bytes differ from its index record: not loaded.
     Damaged(AssetId, PathBuf),
+    /// A symbolic link that resolves outside the project: never read, as
+    /// spec 0015 R3 has it for linked paths, so a project cannot pull a file
+    /// from elsewhere on the disk into what it exports.
+    Outside(AssetId, PathBuf),
     /// Listed in the index, with no file.
     Missing(AssetId),
 }
@@ -2249,7 +2253,9 @@ fn asset_findings(
     let keys: BTreeSet<String> = problems
         .iter()
         .filter_map(|problem| match problem {
-            AssetProblem::Damaged(id, _) | AssetProblem::Missing(id) => json_key(id).ok(),
+            AssetProblem::Damaged(id, _)
+            | AssetProblem::Outside(id, _)
+            | AssetProblem::Missing(id) => json_key(id).ok(),
             AssetProblem::Unindexed(_) => None,
         })
         .collect();
@@ -2286,6 +2292,13 @@ fn asset_findings(
                 let file = file_name(&path);
                 let message = format!(
                     "{file} does not match its record in assets/index.json, so it is not loaded, and a save leaves it as it is"
+                );
+                (id, ASSET_DAMAGED, file, message)
+            }
+            AssetProblem::Outside(id, path) => {
+                let file = file_name(&path);
+                let message = format!(
+                    "{file} links to a file outside the project, so it is not read, and a save leaves it as it is"
                 );
                 (id, ASSET_DAMAGED, file, message)
             }
@@ -2358,6 +2371,7 @@ fn read_assets(
         let mut present = BTreeSet::new();
         collect_assets(
             source,
+            dir,
             &assets_dir,
             &mut assets,
             &mut present,
@@ -2378,14 +2392,16 @@ fn read_assets(
     Ok(assets)
 }
 
-/// Read the asset files under `dir` into `assets`, noting every id found in
-/// `present`, the files left out because they do not verify included.
+/// Read the asset files under `dir`, in the project at `root`, into
+/// `assets`, noting every id found in `present`, the files left out because
+/// they do not verify or link out of the project included.
 #[expect(
     clippy::too_many_arguments,
     reason = "internal recursion over one reader context"
 )]
 fn collect_assets(
     source: &TreeSource<'_>,
+    root: &Path,
     dir: &Path,
     assets: &mut BTreeMap<AssetId, Vec<u8>>,
     present: &mut BTreeSet<AssetId>,
@@ -2398,6 +2414,7 @@ fn collect_assets(
         if source.is_dir(&path) {
             collect_assets(
                 source,
+                root,
                 &path,
                 assets,
                 present,
@@ -2422,13 +2439,25 @@ fn collect_assets(
             tracing::warn!(path = %path.display(), "skipping non-asset file in assets/");
             continue;
         };
-        let bytes = source.read(&path)?;
+        let read = source.read_contained(root, path.strip_prefix(root).unwrap_or(&path))?;
         if !present.insert(id) {
             return Err(FormatError::InvalidProjectTree(format!(
                 "duplicate asset id {id} at {}",
                 path.display()
             )));
         }
+        let Some(bytes) = read else {
+            match problems.as_deref_mut() {
+                Some(problems) => problems.push(AssetProblem::Outside(id, path)),
+                None => {
+                    return Err(FormatError::InvalidProjectTree(format!(
+                        "{} links to a file outside the project, which is not read",
+                        path.display()
+                    )));
+                }
+            }
+            continue;
+        };
         if let Some(index) = index {
             let linked = linked.contains(&path);
             match (index.matches(id, &bytes), problems.as_deref_mut()) {

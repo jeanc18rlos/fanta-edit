@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use fanta_site::{FontSource, SiteOptions};
+use fanta_site::{FontSource, SiteError, SiteOptions};
 
 /// Compile a Fanta project into one runtime bundle. `fanta-runtime` loads the
 /// bundle with `loadBundle` and has no source compiler, so this is the build
@@ -30,6 +30,9 @@ struct Arguments {
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
+    if arguments.offline {
+        fanta_text::disable_font_downloads();
+    }
     let mut substitutions = BTreeMap::new();
     for substitution in &arguments.substitutions {
         let Some((family, replacement)) = fanta_site::parse_substitution(substitution) else {
@@ -43,7 +46,15 @@ fn main() -> Result<()> {
         substitutions,
         download_fonts: !arguments.offline,
     };
-    let report = fanta_site::export_bundle(&arguments.project, &arguments.output, &options)?;
+    let report = match fanta_site::export_bundle(&arguments.project, &arguments.output, &options) {
+        Err(SiteError::AfterOpen { error, warnings }) => {
+            for warning in &warnings {
+                eprintln!("warning: {warning}");
+            }
+            return Err((*error).into());
+        }
+        exported => exported?,
+    };
 
     println!(
         "Compiled {:?} to {} ({} KiB)",

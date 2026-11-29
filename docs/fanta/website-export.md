@@ -45,7 +45,11 @@ cargo run --locked -p fanta-site --bin fanta-site -- \
 
 The project argument is the saved project directory containing `fanta.json`.
 The exporter opens it as Fanta does, so images the design links by path are
-embedded, and a file the loader refuses is a warning, not part of the site.
+embedded, and the loader's findings print as warnings. A file the loader
+refuses is not part of the site: a refused font leaves its text to a
+substitute, and an image the design shows that the loader refuses (a link out
+of the project, or a file in `assets/` that links out of it) fails the export,
+after the warning that names it.
 The output must be empty or a previous Fanta website export. Re-exporting
 replaces generated files, removes obsolete page HTML and preserves other
 hosting files such as `CNAME`. Before writing anything, the exporter opens

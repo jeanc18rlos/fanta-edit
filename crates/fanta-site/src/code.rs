@@ -696,7 +696,7 @@ mod tests {
             project,
             output,
             &BTreeSet::from(TARGETS),
-            &SiteOptions::default(),
+            &crate::tests::options(),
         )
     }
 

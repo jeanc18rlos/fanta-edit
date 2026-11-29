@@ -42,6 +42,9 @@ enum TargetArgument {
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
+    if arguments.offline {
+        fanta_text::disable_font_downloads();
+    }
     let mut substitutions = BTreeMap::new();
     for substitution in &arguments.substitutions {
         let Some((family, replacement)) = fanta_site::parse_substitution(substitution) else {

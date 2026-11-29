@@ -63,9 +63,9 @@ pub use font_resolver::{
     ADOBE_CLEAN_SANS_METRIC_RATIO, ADOBE_CLEAN_SERIF_METRIC_RATIO, FontCoverageError,
     FontGenerationObserver, FontRegistration, FontRegistrationError, FontResolver, GenericFamily,
     INTER_FAMILY, ProjectFontReport, ProjectFonts, SOURCE_CODE_FAMILY, SOURCE_SANS_FAMILY,
-    SOURCE_SERIF_FAMILY,
-    bundled_family_names, bundled_font_files, bundled_preview_bytes, font_family_names,
-    prewarm_font_downloads, read_project_fonts, register_project_fonts,
+    SOURCE_SERIF_FAMILY, bundled_family_names, bundled_font_files, bundled_preview_bytes,
+    disable_font_downloads, font_family_names, prewarm_font_downloads, read_project_fonts,
+    register_project_fonts,
 };
 pub use layout::{
     LayoutEngine, LayoutOptions, LineMetrics, ShapedGlyph, ShapedGlyphError, ShapedGlyphRun,

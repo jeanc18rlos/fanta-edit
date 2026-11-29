@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
-use fanta_site::{FontSource, RuntimeAssets, SiteOptions};
+use fanta_site::{FontSource, RuntimeAssets, SiteError, SiteOptions};
 
 /// Export a Fanta project as a static website: one read-only page per design
 /// page and a page that plays the prototype, ready for any static host.
@@ -46,6 +46,9 @@ struct Arguments {
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
+    if arguments.offline {
+        fanta_text::disable_font_downloads();
+    }
     let site = if arguments.basic_auth {
         fanta_site::hosting::site_directory(&arguments.output)?
     } else {
@@ -94,7 +97,15 @@ fn main() -> Result<()> {
         substitutions,
         download_fonts: !arguments.offline,
     };
-    let report = fanta_site::export_project(&arguments.project, &site, &assets, &options)?;
+    let report = match fanta_site::export_project(&arguments.project, &site, &assets, &options) {
+        Err(SiteError::AfterOpen { error, warnings }) => {
+            for warning in &warnings {
+                eprintln!("warning: {warning}");
+            }
+            return Err((*error).into());
+        }
+        exported => exported?,
+    };
 
     println!("Exported {:?} to {}", report.title, site.display());
     for page in &report.pages {
