@@ -57,7 +57,7 @@
         "native/src/components/molecules/Card/Card.tsx",
         "native/src/components/molecules/Card/index.ts"
       ],
-      "hash": "6133f6f0bbf223f95b91f9cdd226431ccfac1c19ffba990947adfffb699dbde0"
+      "hash": "908107f8e380d3e829f1e0f22e3868289c6143ec25f6edf85aaf89aee3b77cd6"
     },
     {
       "name": "Header",
@@ -113,7 +113,7 @@
         "native/src/screens/Home/Home.stories.tsx",
         "native/src/screens/Home/Home.tsx"
       ],
-      "hash": "aed9dc6866fa8e088553cc87ad8bf593abd27941b7ef4bcf9c67445b7d402994",
+      "hash": "899a510b058c6bdd0ffe63b0da85a485fd62b2132b6af2989af3e663897be62d",
       "links": [
         {
           "node": "n_00000000000000000000000018",
@@ -139,7 +139,7 @@
         "native/src/screens/About/About.stories.tsx",
         "native/src/screens/About/About.tsx"
       ],
-      "hash": "37e5ffc1b5d164c89b88d00220952dca6521859f1394053210fdb4255e9c38a2",
+      "hash": "64a73d16d6aae6e5619021daa992eaacccbc5d1de9e4e5074404494612637fe7",
       "links": [
         {
           "node": "n_0000000000000000000000001D",
@@ -163,7 +163,7 @@
     "native/metro.config.js": "7d6f7f1070dc3347e0f6a6f806e421d4c99a4b64b328610d253fa4f1147e9162",
     "native/nativewind-env.d.ts": "8b571828d6e0f1acbb2582a0103dd36997aca36f840e77d959a86ec706a4737c",
     "native/package.json": "4b0e78a6529434c692ea185d3663d5965b922f331738f4b7c3a504ccebed9af3",
-    "native/playwright.config.ts": "05e5cdb85b0f0489a230fde6ddefdbfe45f411ad6fd5d242f00efb4d80a9fd38",
+    "native/playwright.config.ts": "44871cc49c688c01d7320cbf55fd4397e3dd3927f0b5bde338ddc8d39f330df0",
     "native/postcss.config.js": "ca72ed86f5047e78d1d327285945c8d01db0916b2c278dea288b4b77dbd65522",
     "native/src/assets/hero.png": "96a89aedaa591e812929132e8b23f8baf3920cedf38f9d2d5c86fc81b9dc862e",
     "native/src/components/atoms/Badge/Badge.stories.tsx": "8da236cfb57859ce7e72d67d5bb76962d5f79f71a57ec80a4587b83db7c78a64",
@@ -179,7 +179,7 @@
     "native/src/components/atoms/Icon/Icon.tsx": "7aa6c4bfee8aef54cd829fc0d17b304bb163f0309996538e4df2bcd543248a0d",
     "native/src/components/atoms/Icon/index.ts": "8e3e6c888a72b672b0db7f52a6199ba8afb9c150cabecb6001143ed5a06009d6",
     "native/src/components/molecules/Card/Card.stories.tsx": "450a414d1b7587018b0084749a133da4f97ef66a59a6b849b67a5d1853441b6c",
-    "native/src/components/molecules/Card/Card.tsx": "34f9e207a10fd9de0baa62572fbcdbffd184d5b7b6f05dc5d51749db1ba2ec4b",
+    "native/src/components/molecules/Card/Card.tsx": "c7063b75fb6d27bcae5f53c33aacba7616bc066b63221695b4e96e4809af7e28",
     "native/src/components/molecules/Card/index.ts": "5dd3b4b30400aef3175d962c75d5d10eccd40573c9d8508c14fc40095d6b2832",
     "native/src/components/organisms/Header/Header.stories.tsx": "3f3ec656f8af3111a0edf193b37b4bd23de83cea3889b602d8b1c13abc615091",
     "native/src/components/organisms/Header/Header.tsx": "086e880b07e3e669b5f628f3d2f79e6389d4bd725de4541d93e149025e93ffbe",
@@ -192,9 +192,9 @@
     "native/src/lib/golden-frame.tsx": "972f5f1c4005fc973185523f4bbc70fcd566c1309f0819e964b08b56e2b9744d",
     "native/src/lib/svg.ts": "8afaf61a481208b5dd4cad84f1512ebf4b3b75bbcd45d253dfa14b4bbc22fcbe",
     "native/src/screens/About/About.stories.tsx": "7941461e2673c36c47ffef6cf28c2a8ee7d7cfe8aa0f6e971adfca32c161aac2",
-    "native/src/screens/About/About.tsx": "78e4fbbfd13176b29437ea3e50d03e07ad03f5a9a1d65b8315077a52b503201a",
+    "native/src/screens/About/About.tsx": "ee75ef7494b7c05cbbabe03f0bcf8c967bbff1f68626567a833f819dae20a6eb",
     "native/src/screens/Home/Home.stories.tsx": "6f476846a45184a98138c518cd5cd7f2fb2df08c4811d5102bfd1ddf1dc52645",
-    "native/src/screens/Home/Home.tsx": "493ea34d70058ab6fcacedb5eb58bd85a625737ddbaaf4a7072ee766cefe4fbf",
+    "native/src/screens/Home/Home.tsx": "c21b53124a2e93da04e6b8afa5a5ec139d7f9b3d0103d5ab14a3c9387c3446ca",
     "native/tailwind.config.js": "1374b863acfc5b2e22cc6c5c8fcee1fb29ca6a0c07d687dcdbc852200a3361a1",
     "native/tests/a11y.spec.ts": "8e9da1f4efdb9636a74e3167571fe0084bf87dd11fb0ded4e322088956d58fae",
     "native/tests/golden.spec.ts": "ba84df8f8c6985f4aa11c92cb5c0f3ab8d4758186898da4e30755f3d4a373520",
@@ -300,11 +300,6 @@
       "node": "n_0000000000000000000000001D",
       "code": "a11y.target_size",
       "message": "This 87 by 40 target is smaller than the 44 by 44 point target React Native needs"
-    },
-    {
-      "node": "n_0000000000000000000000001F",
-      "code": "paint.rasterized",
-      "message": "On React Native, a gradient or layered fill needs the engine's image, and none was rendered; the box is left empty"
     }
   ]
 }

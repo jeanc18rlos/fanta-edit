@@ -169,9 +169,10 @@ Storybook (port 6107) with the same goldens and a copy of `stories.json`,
 in a Playwright project named `react-native-web` and a describe block "React
 Native in a browser (react-native-web)", so every result says it is a
 browser rendering. Its tolerance was calibrated apart from the web's on the
-sample (macOS, Chromium 159): react-native-web draws the same classes, and
-the differences measured the same (22 pixels on the badge, 96 on the worst
-screen at threshold 0.1), so the budget is the web's. Changing the primary
+sample (macOS, Chromium 159): react-native-web draws the web's classes but
+strokes as borders, and the differences measured the same (22 pixels on the
+badge, 96 on the worst screen and 57 on the worst bordered story at
+threshold 0.1), so the budget is the web's. Changing the primary
 button's fill class in the native Button fails six stories (3,025 to 3,115
 pixels), named and with difference images. Its `npm test` is
 `tsc --noEmit && expo export --platform web`, then the Storybook build and
@@ -198,12 +199,39 @@ sets `display`, and images take their fit as `resizeMode`. Each screen is an
 Expo Router route, `app/index.tsx` for the start screen and
 `app/<route>.tsx` for the others (`index` is reserved among route slugs).
 
+Paint a device would not draw from the web's classes takes React Native's
+own forms. A stroke is a border (`border-[1px] border-theme-border`, so a
+bound color still follows the mode classes), not a box-shadow ring, which
+NativeWind cannot map: a border takes layout space the canvas's stroke does
+not, so the padding gives up its width and absolutely positioned children
+are placed inside it. Only the top stroke is drawn, and a centered or
+outside one is drawn inside; both with a finding, as is a border wider than
+the padding. A shadow list NativeWind maps onto a device, one outer shadow
+without spread, stays a class, so pseudo-class variants change it. Any
+other list, and a gradient or a fill stack over its background color, is a
+`boxShadow` or `backgroundImage` style prop, which React Native draws from
+the CSS text on the New Architecture (0.76 and later; the only architecture
+since 0.82) and react-native-web passes to the browser. Shadow colors and
+gradient stops are never variables, so no class needs to resolve them; a
+fill bound to a variable over another fill draws the color the design
+stores, with a finding. A style prop has no pseudo-class form, so
+interaction states that differ in one get the approximation finding.
+
 Fallbacks, with findings that start "On React Native": a grid is a column
-of flex rows, each child in its row in column order and sized by its
-column's track (spans, empty cells and horizontal alignment inside a cell
-are lost, with a finding); a blend mode, a blur or filter, an inner shadow
-and a gradient or layered fill are the engine's image. Masks are images on
-both targets.
+of rows, one per row track, and each row holding a child has a box per
+column track, sized as the track sizes it, with the cell's child aligned in
+it, so empty cells and rows keep their space. Cells are the engine's
+(`grid_cells`, auto-placed children included), and the boxes carry no
+`testID`. Spans, auto-sized columns over several rows and children sharing
+a cell are approximated. A blend mode and a layer blur or filter,
+which composite the subtree, are the engine's image of the subtree, in the
+box the canvas gives it. Every link, button and component property inside
+that image is listed as lost, and a button drawn so is named by the text it
+shows. Inside an instance written out in place the engine would draw the
+master, without the instance's overrides, so there the classes stay, with
+a finding on the instance. A background blur is drawn in a browser only:
+React Native has no form for it, and the engine's image of the layer alone
+holds no backdrop either. Masks are images on both targets.
 
 `native/global.css` holds the `@tailwind` directives and the theme's
 variables, `:root` and one class per mode, as in `tokens.css`. Checked
@@ -213,9 +241,12 @@ compile, a class's variables apply to its subtree, and `hover:`, `active:`,
 `disabled:` and `group-` variants compile. A variable resolves to its bare
 value, so typography line heights are `em` there (`1.5em`, the same in a
 browser) where `tokens.css` has a unitless `1.5`. On a device NativeWind
-drops what React Native lacks, with a development warning: `w-fit`,
-`h-fit`, `whitespace-nowrap`, and inset box-shadows, which is how strokes
-are drawn. The font faces stay in `tokens.css`, which the native Storybook
+drops `w-fit`, `h-fit` and `whitespace-nowrap`, with a development warning,
+and the view sizes to its content, as hugging does: every flex container
+gets its `items-*` and every stretched child its `self-*` or fill, so no
+parent stretches a hugging child. What differs is hugging text in a parent
+too narrow for it, which wraps on a device and overflows on the canvas.
+The font faces stay in `tokens.css`, which the native Storybook
 imports: Metro does not load the files a CSS `url()` names, so the Expo app
 draws text in the platform font until its fonts are embedded.
 

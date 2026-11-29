@@ -21,7 +21,7 @@ export function Card({
     <View
       testID="n_0000000000000000000000000J"
       {...props}
-      className={cn("flex-col gap-y-[12px] p-[16px] items-start w-[300px] h-fit bg-theme-surface rounded-[12px] shadow-[inset_0_0_0_1px_#E5E7EB,_0px_4px_12px_0px_rgba(0,_0,_0,_0.122)] overflow-hidden", className)}
+      className={cn("flex-col gap-y-[12px] p-[15px] items-start w-[300px] h-fit bg-theme-surface border-[1px] border-[#E5E7EB] rounded-[12px] shadow-[0px_4px_12px_0px_rgba(0,_0,_0,_0.122)] overflow-hidden", className)}
     >
       {showGlyph && (
         glyph ?? (

@@ -31,7 +31,8 @@ export function About() {
       />
       <View
         testID="n_0000000000000000000000001F"
-        className="absolute left-[24px] bottom-[304px] w-[342px] h-[120px]"
+        className="absolute left-[24px] bottom-[304px] w-[342px] h-[120px] rounded-tl-[16px] rounded-tr-[16px]"
+        style={{ backgroundImage: "linear-gradient(90deg, #2563EB 0%, #9333EA 100%)" }}
       />
     </View>
   );

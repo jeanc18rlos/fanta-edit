@@ -22,7 +22,7 @@ export function Home() {
       />
       <View
         testID="n_00000000000000000000000017"
-        className="flex-col gap-y-[12px] p-[16px] items-start shrink-0 self-stretch h-fit bg-theme-surface rounded-[12px] shadow-[inset_0_0_0_1px_#E5E7EB,_0px_4px_12px_0px_rgba(0,_0,_0,_0.122)] overflow-hidden"
+        className="flex-col gap-y-[12px] p-[15px] items-start shrink-0 self-stretch h-fit bg-theme-surface border-[1px] border-[#E5E7EB] rounded-[12px] shadow-[0px_4px_12px_0px_rgba(0,_0,_0,_0.122)] overflow-hidden"
       >
         <Icon testID="n_0000000000000000000000000K" className="shrink-0" />
         <Text

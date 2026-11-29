@@ -662,7 +662,7 @@ fn is_boolean_key(value: &str) -> bool {
 }
 
 /// Whether two members' nodes render the same element, so only their
-/// classes differ.
+/// classes differ: a style prop has no pseudo-class form.
 fn same_payload(left: &CodeNode, right: &CodeNode) -> bool {
     let element = match (&left.element, &right.element) {
         (Element::Text(left), Element::Text(right)) if left.prop.is_some() => {
@@ -670,7 +670,7 @@ fn same_payload(left: &CodeNode, right: &CodeNode) -> bool {
         }
         (left, right) => left == right,
     };
-    element && left.background_image == right.background_image
+    element && left.background_image == right.background_image && left.style == right.style
 }
 
 enum ClassExpression {
@@ -811,7 +811,9 @@ impl Emitter<'_> {
                 list.push(format!("aria-label={}", attribute_string(label)));
             }
         }
-        list.push(format!("{}={}", id_attribute(self.target), attributes.id));
+        if !node.synthesized {
+            list.push(format!("{}={}", id_attribute(self.target), attributes.id));
+        }
         let mut classes = match &attributes.class {
             ClassExpression::Static(classes) if classes.is_empty() => None,
             ClassExpression::Static(classes) => Some(ClassValue::Literal(classes.clone())),
@@ -1059,6 +1061,9 @@ impl Emitter<'_> {
             }
             None => {}
         }
+        if self.target == Target::Native {
+            list.extend(native_style(across));
+        }
         if let Some(NodeAction::Navigate(route)) = &node.action {
             match self.target {
                 Target::Web => {
@@ -1174,6 +1179,34 @@ impl Emitter<'_> {
             }
         }
     }
+}
+
+/// The React Native `style` prop of what NativeWind cannot map, from each
+/// member's values.
+fn native_style(across: &[&CodeNode]) -> Option<String> {
+    let keys: BTreeSet<&str> = across
+        .iter()
+        .flat_map(|member| member.style.keys().copied())
+        .collect();
+    if keys.is_empty() {
+        return None;
+    }
+    let entries: Vec<String> = keys
+        .into_iter()
+        .map(|key| {
+            let values: Vec<String> = across
+                .iter()
+                .map(|member| {
+                    member
+                        .style
+                        .get(key)
+                        .map_or_else(|| "undefined".to_owned(), |value| quote(value))
+                })
+                .collect();
+            format!("{key}: {}", choose(&values))
+        })
+        .collect();
+    Some(format!("style={{{{ {} }}}}", entries.join(", ")))
 }
 
 /// The value every member shares, or each member's own, picked by `member`.
