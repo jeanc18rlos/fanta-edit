@@ -35,10 +35,10 @@ Let source files reference media by project-relative path, and load fonts
 from a `fonts/` folder in the project.
 
 - An `asset` value that is not an asset id is a path relative to the project
-  root. The loader reads the file, derives the asset id from its content and
-  remembers the path. The writer writes the path back and leaves the file
-  where it is. The managed store under `assets/` and its index keep serving
-  everything the editor and the importers add.
+  root. The loader reads the file, derives the asset id from its path and
+  content and remembers the path. The writer writes the path back and leaves
+  the file where it is. The managed store under `assets/` and its index keep
+  serving everything the editor and the importers add.
 - Every `.ttf`, `.otf`, `.ttc` and `.otc` file under `fonts/` is registered
   when the project opens, in the editor, the headless engine, the cloud
   worker and the web export, ahead of system fonts of the same family.

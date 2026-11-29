@@ -361,7 +361,7 @@ fn connection_instructions(executable: &Path, data_directory: &Path) -> String {
          Claude Code: run this command from the project directory, then restart the agent:\n\n\
          {}\n\n\
          Verify with /mcp and call get_editor_state. Edit the returned source files with file tools \
-         (validate legacy .fnx candidates with validate_fnx_source), inspect the canvas with batch_get \
+         (validate .fnx candidates with validate_fnx_source), inspect the canvas with batch_get \
          and get_screenshot, and register generated images with import_image.\n",
         command.codex_config(),
         command.claude_code_command(),

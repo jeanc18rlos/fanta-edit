@@ -1,4 +1,5 @@
-//! Media-type sniffing and integrity for the `assets/` tree.
+//! Media-type sniffing and integrity for the `assets/` tree, and the paths by
+//! which a design links media kept elsewhere in the project (ADR 0033).
 //!
 //! Assets are sorted into human-browsable family folders
 //! (`assets/images/…`, `assets/models/…`) with a real extension, purely from
@@ -11,8 +12,10 @@
 use crate::error::{FormatError, Result};
 use fanta_doc::AssetId;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 
 /// A project created before the integrity index may contain non-hash asset
 /// ids from an importer. An absent index remains readable; the next save
@@ -27,7 +30,7 @@ struct AssetIndexFile {
     assets: BTreeMap<String, AssetRecord>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AssetRecord {
     size: u64,
@@ -43,17 +46,43 @@ pub(crate) struct AssetIndex {
 }
 
 impl AssetIndex {
+    /// Whether `bytes` are what the index records for `id`; `None` when the
+    /// index does not list it.
+    pub(crate) fn matches(&self, id: AssetId, bytes: &[u8]) -> Option<bool> {
+        let record = self.assets.get(&id)?;
+        Some(record.size == bytes.len() as u64 && record.sha256 == sha256_hex(bytes))
+    }
+
     /// Check one asset as it is read, so a corrupt file never reaches the doc.
     pub(crate) fn verify_entry(&self, id: AssetId, bytes: &[u8]) -> Result<()> {
-        let record = self.assets.get(&id).ok_or_else(|| {
-            FormatError::InvalidProjectTree(format!("asset {id} is missing from assets/index.json"))
-        })?;
-        if record.size != bytes.len() as u64 || record.sha256 != sha256_hex(bytes) {
-            return Err(FormatError::InvalidProjectTree(format!(
+        match self.matches(id, bytes) {
+            Some(true) => Ok(()),
+            Some(false) => Err(FormatError::InvalidProjectTree(format!(
                 "asset {id} does not match assets/index.json"
-            )));
+            ))),
+            None => Err(FormatError::InvalidProjectTree(format!(
+                "asset {id} is missing from assets/index.json"
+            ))),
         }
-        Ok(())
+    }
+
+    /// Whether the index lists `id` with a digest other than `sha256`, the
+    /// lowercase hex digest of a file on disk.
+    pub(crate) fn lists_other_digest(&self, id: AssetId, sha256: &str) -> bool {
+        self.assets
+            .get(&id)
+            .is_some_and(|record| record.sha256 != sha256)
+    }
+
+    /// The listed assets with no file among `present`.
+    pub(crate) fn missing<'a>(
+        &'a self,
+        present: &'a BTreeSet<AssetId>,
+    ) -> impl Iterator<Item = AssetId> + 'a {
+        self.assets
+            .keys()
+            .copied()
+            .filter(|id| !present.contains(id))
     }
 
     /// Check membership after all asset files have been collected. Callers
@@ -70,7 +99,7 @@ impl AssetIndex {
 
 /// Deterministic index bytes for the project's assets. `BTreeMap` ordering
 /// and a trailing newline keep Git diffs stable across machines.
-pub(crate) fn asset_index_bytes(assets: &BTreeMap<AssetId, Vec<u8>>) -> Result<Vec<u8>> {
+pub(crate) fn asset_index_bytes<B: AsRef<[u8]>>(assets: &BTreeMap<AssetId, B>) -> Result<Vec<u8>> {
     let file = AssetIndexFile {
         version: ASSET_INDEX_VERSION,
         assets: assets
@@ -79,14 +108,35 @@ pub(crate) fn asset_index_bytes(assets: &BTreeMap<AssetId, Vec<u8>>) -> Result<V
                 (
                     id.to_string(),
                     AssetRecord {
-                        size: bytes.len() as u64,
-                        sha256: sha256_hex(bytes),
+                        size: bytes.as_ref().len() as u64,
+                        sha256: sha256_hex(bytes.as_ref()),
                     },
                 )
             })
             .collect(),
     };
-    let mut json = serde_json::to_vec_pretty(&file)?;
+    index_file_bytes(&file)
+}
+
+/// `projected` index bytes with the records `previous` holds for `kept`:
+/// files a load could not verify keep the digest that says so, and the next
+/// load does not take their bytes for new ones (spec 0015 R6).
+pub(crate) fn index_bytes_keeping(
+    projected: &[u8],
+    previous: &AssetIndex,
+    kept: &BTreeSet<AssetId>,
+) -> Result<Vec<u8>> {
+    let mut file: AssetIndexFile = serde_json::from_slice(projected)?;
+    for id in kept {
+        if let Some(record) = previous.assets.get(id) {
+            file.assets.insert(id.to_string(), record.clone());
+        }
+    }
+    index_file_bytes(&file)
+}
+
+fn index_file_bytes(file: &AssetIndexFile) -> Result<Vec<u8>> {
+    let mut json = serde_json::to_vec_pretty(file)?;
     json.push(b'\n');
     Ok(json)
 }
@@ -169,6 +219,105 @@ pub(crate) fn compute_asset_id(bytes: &[u8]) -> (AssetId, String) {
         hex.push(HEX[usize::from(byte & 0x0f)] as char);
     }
     (id, hex)
+}
+
+/// Whether an `asset` value is an asset id. Any other value links a file by
+/// its project-relative path (ADR 0033).
+pub(crate) fn is_asset_id(value: &str) -> bool {
+    super::layout::id_from_key::<AssetId>(value).is_ok()
+}
+
+/// The project-relative file a linked `asset` value names, without `.`
+/// segments. `None` for a value that may not be read: an absolute path, a
+/// `..` segment, a URL, a drive or no path at all (spec 0015 R3).
+pub(crate) fn linked_path(value: &str) -> Option<PathBuf> {
+    // A URL scheme and a Windows drive both carry a colon.
+    if value.contains(':') {
+        return None;
+    }
+    let mut relative = PathBuf::new();
+    for component in Path::new(value).components() {
+        match component {
+            Component::Normal(part) => relative.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (relative.components().next().is_some()).then_some(relative)
+}
+
+/// The id a linked file that could not be read stands under. It comes from
+/// the path, so the link keeps it from one load to the next.
+pub(crate) fn placeholder_asset_id(path: &str) -> AssetId {
+    compute_asset_id(format!("fanta-linked-file\0{path}").as_bytes()).0
+}
+
+/// The id of a file linked by `path` that holds `bytes`. The path is part of
+/// it, so two links to equal bytes, or a link to a copy of a stored asset,
+/// never share an id, whose library entry holds one path (spec 0015 R2).
+pub(crate) fn linked_asset_id(path: &str, bytes: &[u8]) -> AssetId {
+    let mut salted = format!("fanta-linked-content\0{path}\0").into_bytes();
+    salted.extend_from_slice(bytes);
+    compute_asset_id(&salted).0
+}
+
+/// Whether `bytes` are an image, an SVG, a video or a sound: the only linked
+/// files a save copies into `assets/` and an export publishes.
+pub(crate) fn is_linkable_media(bytes: &[u8]) -> bool {
+    matches!(sniff_media(bytes).0, "images" | "svg" | "video" | "audio")
+}
+
+/// The library kind of a linked file, from its leading bytes.
+pub(crate) fn library_kind(bytes: Option<&[u8]>) -> fanta_doc::ProjectAssetKind {
+    use fanta_doc::ProjectAssetKind;
+    match bytes.map(sniff_media) {
+        Some(("svg", _)) => ProjectAssetKind::Svg,
+        Some(("video", _)) => ProjectAssetKind::Video,
+        Some(("audio", _)) => ProjectAssetKind::Audio,
+        _ => ProjectAssetKind::Image,
+    }
+}
+
+/// Visit a node record's own media `asset` and the `asset` of every image
+/// paint in it (fills, strokes, a frame's background, instance overrides).
+/// `meta` and path geometry hold no paints.
+pub(crate) fn for_each_asset_reference(node: &mut Value, visit: &mut impl FnMut(&mut Value)) {
+    let Some(object) = node.as_object_mut() else {
+        return;
+    };
+    if matches!(
+        object.get("type").and_then(Value::as_str),
+        Some("bitmap" | "video" | "audio")
+    ) && let Some(asset) = object.get_mut("asset")
+    {
+        visit(asset);
+    }
+    for (key, value) in object.iter_mut() {
+        if !matches!(key.as_str(), "asset" | "meta" | "path") {
+            image_paints(value, visit);
+        }
+    }
+}
+
+fn image_paints(value: &mut Value, visit: &mut impl FnMut(&mut Value)) {
+    match value {
+        Value::Object(object) => {
+            if object.get("kind").and_then(Value::as_str) == Some("image")
+                && let Some(asset) = object.get_mut("asset")
+            {
+                visit(asset);
+            }
+            for child in object.values_mut() {
+                image_paints(child, visit);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                image_paints(item, visit);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The affordances a format supports directly. `edit` and `version` refer to
@@ -484,6 +633,34 @@ mod tests {
             read_asset_index(&serde_json::to_vec(&value).unwrap()),
             Err(FormatError::InvalidProjectTree(_))
         ));
+    }
+
+    /// Spec 0015 R3: a linked path is read only when it names a file inside
+    /// the project.
+    #[test]
+    fn linked_paths_stay_inside_the_project() {
+        assert_eq!(
+            linked_path("images/photo.png"),
+            Some(PathBuf::from("images/photo.png"))
+        );
+        assert_eq!(
+            linked_path("./images/./photo.png"),
+            Some(PathBuf::from("images/photo.png"))
+        );
+        for refused in [
+            "../outside.png",
+            "images/../../outside.png",
+            "/etc/hostname",
+            "https://example.com/photo.png",
+            "data:image/png;base64,AAAA",
+            "C:/photo.png",
+            "",
+            "./",
+        ] {
+            assert_eq!(linked_path(refused), None, "{refused:?}");
+        }
+        assert!(is_asset_id("0X6SXEJG4PG4W3DDMS3N251J39"));
+        assert!(!is_asset_id("images/photo.png"));
     }
 
     #[test]

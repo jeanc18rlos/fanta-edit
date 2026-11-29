@@ -84,7 +84,7 @@ and lacks the packaging.
   checked-out fanta-edit without a release.
 - **R8.** Preview: `get_screenshot` must work through the plugin on all
   platforms; where the client offers a browser panel, the plugin should
-  serve the project's web projection
+  serve the project's web export
   ([spec 0005](../0005-view-a-project-as-plain-web-files/spec.md)) as a
   live view. The projection is a preview dependency, not a prerequisite:
   screenshots alone satisfy this requirement until spec 0005 ships.
@@ -117,7 +117,7 @@ and lacks the packaging.
   ([spec 0003](../0003-github-organization/spec.md)).
 - **An app-less mode.** openpencil downloads a headless runtime instead of
   requiring an installed editor. Should the plugin ever drive
-  `fanta-headless` plus the web projection with no app installed, or is the
+  `fanta-headless` plus the web export with no app installed, or is the
   app required forever? Shapes R3 and the download story.
 - **Marketplace submissions.** Do we submit to the Claude Code plugin
   marketplace and Codex's directory at launch, or distribute from our

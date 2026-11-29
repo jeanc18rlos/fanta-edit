@@ -1,11 +1,11 @@
 # Connect an agent to a Fanta project
 
-Current source guidance, **11 November 2026**. Connection instructions should come
+Current source guidance, **27 November 2026**. Connection instructions should come
 from the installed app to target its executable and user-data directory. Projects
-now store designs as web files (spec 0007): SVG per design, styling in the
-stylesheet beside it (`page.css` / `master.css`, aggregated by the root
-`design.css`), complete node records in `nodes.json`; legacy FNX projects
-convert on their first save.
+store designs as FNX source (spec 0015): one `page.fnx` per page and one
+`master.fnx` per component master, with `.ids.json` id sidecars and JSON under
+`doc/`. Web files are an export written outside the project; a project an older
+build saved as web files converts to FNX on its next save.
 
 The [12 October recorded example](../alpha/DEMO_GUIDE.md#an-agent-edits-your-design)
 uses an external Opus 5.5 agent through Fanta MCP for one bounded CTA edit.
@@ -50,7 +50,7 @@ end-to-end use has passed on a particular installer.
 | `batch_get` | Read selected IDs or paginated page children; narrow large results |
 | `get_design_system` | Read components, typed variables, modes and bindings |
 | `read_fnx_source` | List design source files or read a bounded, line-based slice |
-| `validate_fnx_source` | Validate a complete legacy FNX or managed JSON candidate without writing |
+| `validate_fnx_source` | Validate a complete FNX or managed JSON candidate without writing |
 | `check_project` | List everything wrong with the project's files on disk, as `fanta-check --json` does; writes nothing |
 | `get_screenshot` | Render the current page or an addressed node |
 | `batch_design` | Apply typed design operations as one undoable content transaction |
@@ -68,22 +68,18 @@ Never treat a truncated slice as a whole file.
 ## Edit source safely
 
 Use paths returned by `get_editor_state`. Read complete relevant source, preserve
-node IDs, and edit inside the emitted dialect: geometry attributes, `data-name`,
-text content and element order in the design's SVG; declaration values,
-`var(--token, literal)` swaps and `--fanta-*` layout intent in the design's
-own stylesheet (`page.css` / `master.css`; project-wide rules go in the root
-`design.css`); everything else through the design's `nodes.json` records. Anything a load
-cannot keep is reported per node in `report.json`. For a legacy `.fnx` edit,
-call `validate_fnx_source` before saving it with the agent's normal file tools.
-There is no local MCP `edit_fnx_source` tool. Inspect the reloaded canvas and
-Git diff after the write.
+node IDs and build a complete candidate. To add a node, write a new element
+without an `id` in the design's `page.fnx` or `master.fnx`: the load gives it
+an id and the next save writes it. Link an image by its project path
+(`asset="images/photo.png"`) and put font files in `fonts/`. Call
+`validate_fnx_source` before saving the candidate with the agent's normal file
+tools, and `check_project` after. There is no local MCP `edit_fnx_source`
+tool. Inspect the reloaded canvas and Git diff after the write.
 
-The in-app **Code** workspace shows each design's SVG and edits managed JSON
-(and legacy FNX); SVG buffers have no in-app save path yet, so edit them with
-external file tools and let the canvas reload. Invalid or conflicting drafts
-retain the last valid scene and file. An unsaved source draft locks conflicting
-canvas writes. **Saved Code** in Dev mode is read-only. Multiple buffer saves
-are sequential rather than one atomic transaction.
+The in-app **Code** workspace edits FNX and managed JSON. Invalid or
+conflicting drafts retain the last valid scene and file. An unsaved source draft
+locks conflicting canvas writes. **Saved Code** in Dev mode is read-only.
+Multiple buffer saves are sequential rather than one atomic transaction.
 
 `batch_design` validates typed content operations and groups a successful content
 batch in Undo history. External file edits follow reconciliation rules and must

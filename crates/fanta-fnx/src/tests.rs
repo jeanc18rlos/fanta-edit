@@ -869,6 +869,56 @@ fn renaming_a_mid_tree_element_keeps_its_id() {
     assert_eq!(reconciled.ids[2].name.as_deref(), Some("B2"));
 }
 
+/// In source that pins ids, an element added without one in the same edit
+/// that removes another of the same tag gets a new id: the removed element's
+/// identity retires with it. An element whose id was deleted but whose tag
+/// and name are unchanged still keeps its identity.
+#[test]
+fn an_element_added_without_an_id_never_takes_the_id_of_a_removed_one() {
+    let (source, sidecar) = encode_subtree(
+        &[
+            json!({
+                "type": "group", "id": "ROOT0000000000000000000000", "parent": null, "index": 1.0,
+                "name": "Page"
+            }),
+            json!({
+                "type": "vector", "id": "AAA00000000000000000000000", "parent": "ROOT0000000000000000000000",
+                "index": 1.0, "name": "Kept"
+            }),
+            json!({
+                "type": "vector", "id": "BBB00000000000000000000000", "parent": "ROOT0000000000000000000000",
+                "index": 2.0, "name": "Removed"
+            }),
+            json!({
+                "type": "text", "id": "CCC00000000000000000000000", "parent": "ROOT0000000000000000000000",
+                "index": 3.0, "name": "Id deleted"
+            }),
+        ],
+        "Page",
+    )
+    .unwrap();
+    let removed = source
+        .lines()
+        .find(|line| line.contains("name=\"Removed\""))
+        .unwrap();
+    let edited = source
+        .replace(removed, "      <Vector name=\"Added\" />")
+        .replace(" id=\"CCC00000000000000000000000\"", "");
+    assert_ne!(edited, source);
+
+    let reconciled =
+        reconcile_sidecar(&edited, &sidecar, || "NEW00000000000000000000000".to_owned()).unwrap();
+    assert_eq!(
+        entry_ids(&reconciled),
+        [
+            "ROOT0000000000000000000000",
+            "AAA00000000000000000000000",
+            "NEW00000000000000000000000",
+            "CCC00000000000000000000000",
+        ]
+    );
+}
+
 /// Swapping two identically named sibling frames (duplicate layer names are
 /// ubiquitous in imported files) is a pure z-reorder: every id must survive.
 /// The two frames are indistinguishable by fingerprint, so the frame ids

@@ -12,14 +12,16 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use fanta_doc::{
-    BlendMode, BlurKind, BoundProp, CanvasNode, Color, Fill, NodeData, NodeId, PathData,
+    AssetId, BlendMode, BlurKind, BoundProp, CanvasNode, Color, Fill, NodeData, NodeId, PathData,
     ShadowKind, TextAlign, Transform2D, UnitInterval, VariableId,
 };
 use serde_json::{Map, Value};
 
 use crate::error::Result;
 
-use super::layout::{COMPONENTS_DIR, PAGES_DIR, id_from_key, json_key, slugify};
+use super::layout::{
+    COMPONENTS_DIR, MASTER_FNX, PAGE_FNX, PAGES_DIR, id_from_key, json_key, slugify,
+};
 use super::diagnostic::{
     EDIT_NOT_KEPT, EDIT_SELECTOR_OUTSIDE_DIALECT, ID_NOT_A_NODE, PARSE_SVG, RECORD_MISSING,
     RECORD_UNREADABLE, REF_AMBIGUOUS_TOKEN, REF_MISSING_TOKEN, SourceDiagnostic,
@@ -27,16 +29,17 @@ use super::diagnostic::{
 use super::tree_source::TreeSource;
 use super::web::{DESIGN_CSS, MASTER_SVG, PAGE_SVG, css_blend_mode, css_color, number};
 
-/// Parse the project's `design.css` and every design SVG, and apply what they
-/// say onto the node records. `variables` is the registry JSON (for `var()`
-/// token lookup); groups whose auto-layout intent changed land in
-/// `pending_layout` (with their children) so the solver regenerates the
-/// derived geometry (R8).
+/// Parse the project's `design.css` and the SVG of every design without FNX
+/// source, and apply what they say onto the node records. `variables` is the
+/// registry JSON (for `var()` token lookup); groups whose auto-layout intent
+/// changed land in `pending_layout` (with their children) so the solver
+/// regenerates the derived geometry (R8).
 pub(crate) fn apply_web_overlay(
     source: &TreeSource<'_>,
     dir: &Path,
     nodes: &mut Map<String, Value>,
     variables: &Value,
+    linked: &BTreeMap<AssetId, String>,
     pending_layout: &mut BTreeSet<NodeId>,
     warnings: &mut Vec<SourceDiagnostic>,
     unavailable: &BTreeSet<PathBuf>,
@@ -52,7 +55,10 @@ pub(crate) fn apply_web_overlay(
     // indexes it.
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     for path in design_svgs(source, dir)? {
-        if path.parent().is_some_and(|design| unavailable.contains(design)) {
+        if path
+            .parent()
+            .is_some_and(|design| unavailable.contains(design) || holds_fnx_source(source, design))
+        {
             continue;
         }
         let svg = source.read_to_string(&path)?;
@@ -129,6 +135,7 @@ pub(crate) fn apply_web_overlay(
             changed: false,
             layout_changed: false,
             tokens: &tokens,
+            linked,
             warnings,
         };
         if let Some(element) = elements.get(raw) {
@@ -286,6 +293,16 @@ fn design_svgs(source: &TreeSource<'_>, dir: &Path) -> Result<Vec<PathBuf>> {
     }
     found.sort();
     Ok(found)
+}
+
+/// Whether the design folder `design` holds FNX source, which the loader
+/// then reads alone. A save keeps the web files of a design it cannot load
+/// and writes the document's FNX beside them (spec 0015 R11), so those files
+/// are older than the source.
+pub(super) fn holds_fnx_source(source: &TreeSource<'_>, design: &Path) -> bool {
+    [PAGE_FNX, MASTER_FNX]
+        .iter()
+        .any(|name| source.is_file(&design.join(name)))
 }
 
 /// The attributes of a tag that can be read, the first of each name.
@@ -604,6 +621,8 @@ struct Edit<'a> {
     changed: bool,
     layout_changed: bool,
     tokens: &'a TokenTable,
+    /// The path of each asset the designs link by path (ADR 0033).
+    linked: &'a BTreeMap<AssetId, String>,
     warnings: &'a mut Vec<SourceDiagnostic>,
 }
 
@@ -625,6 +644,11 @@ impl Edit<'_> {
             // edits come from the base, only the paint belongs to the clone.
             return;
         }
+        // The emitter draws a bound value resolved, so the element shows the
+        // variable's value; adopting it would overwrite the record's own.
+        let width_bound = self.node.bindings.contains_key(&BoundProp::ClipWidth);
+        let height_bound = self.node.bindings.contains_key(&BoundProp::ClipHeight);
+        let content_bound = self.node.bindings.contains_key(&BoundProp::TextContent);
         if let Slot::Background(index) = slot {
             // The background rect mirrors the frame's size; its paint comes
             // from CSS. Resizing bg0 resizes the frame.
@@ -632,14 +656,17 @@ impl Edit<'_> {
                 && let NodeData::Group(group) = &mut self.node.data
                 && let (Some(width), Some(height)) = (element.width, element.height)
             {
-                let size = Some([width, height]);
-                if group.clip_size.is_some() {
-                    if group.clip_size != size {
-                        group.clip_size = size;
+                if let Some(clip) = &mut group.clip_size {
+                    let size = [
+                        if width_bound { clip[0] } else { width },
+                        if height_bound { clip[1] } else { height },
+                    ];
+                    if *clip != size {
+                        *clip = size;
                         self.changed = true;
                     }
-                } else if group.local_size.is_some() && group.local_size != size {
-                    group.local_size = size;
+                } else if group.local_size.is_some() && group.local_size != Some([width, height]) {
+                    group.local_size = Some([width, height]);
                     self.changed = true;
                 }
             }
@@ -693,7 +720,7 @@ impl Edit<'_> {
                 _ => {}
             },
             NodeData::Text(text) => {
-                if let Some(lines) = &element.lines {
+                if let Some(lines) = element.lines.as_ref().filter(|_| !content_bound) {
                     let content = lines.join("\n");
                     if content != text.content {
                         text.content = content;
@@ -710,8 +737,17 @@ impl Edit<'_> {
                     }
                 }
                 if let Some(href) = &element.href {
-                    let expected = format!("{}", bitmap.asset);
-                    if !href.contains(&expected) {
+                    // The writer draws a linked file at its path, and any
+                    // other image by its id.
+                    let drawn = match self
+                        .linked
+                        .get(&bitmap.asset)
+                        .and_then(|path| super::media::linked_path(path))
+                    {
+                        Some(path) => *href == super::web::linked_href(&path),
+                        None => href.contains(&format!("{}", bitmap.asset)),
+                    };
+                    if !drawn {
                         self.keep(
                             "an edited image href does not rebind the asset yet; the save regenerates it",
                         );

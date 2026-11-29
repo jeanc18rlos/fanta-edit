@@ -1,0 +1,11 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function Chip() {
+  return (
+    <Frame blend_mode="normal" clip_size={[48.0, 24.0]} id="01M8ENVQAA6GPRPNRJTW1R6WSZ" name="Chip" opacity={1.0} scrollable={false} x={0.0} y={0.0}>
+      <Rect blend_mode="normal" fills={[{"color": fnxColor("#000000"), "kind": "solid"}]} height={24.0} id="01M8ENVQAATQZ2EG0HNPYZWDSG" name="Chip background" opacity={1.0} width={48.0} x={0.0} y={0.0} />
+    </Frame>
+  );
+}

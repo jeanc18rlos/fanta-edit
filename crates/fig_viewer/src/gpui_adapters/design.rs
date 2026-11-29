@@ -13683,6 +13683,7 @@ mod tests {
                         fanta_doc::ProjectAsset {
                             name: "  Library name  ".into(),
                             kind,
+                            path: None,
                         },
                     );
                     ((), DocChange::Content)
@@ -13883,6 +13884,7 @@ mod tests {
             fanta_doc::ProjectAsset {
                 name: "  cover.png  ".into(),
                 kind: fanta_doc::ProjectAssetKind::Image,
+                path: None,
             },
         );
         doc.asset_library.insert(
@@ -13890,6 +13892,7 @@ mod tests {
             fanta_doc::ProjectAsset {
                 name: " ".into(),
                 kind: fanta_doc::ProjectAssetKind::Image,
+                path: None,
             },
         );
         for (asset, name) in [
@@ -14162,6 +14165,7 @@ mod tests {
                     fanta_doc::ProjectAsset {
                         name: "Existing photo".into(),
                         kind: fanta_doc::ProjectAssetKind::Image,
+                        path: None,
                     },
                 );
                 (asset, DocChange::Content)

@@ -34,6 +34,19 @@ pub enum FnxError {
     Parse(String),
 }
 
+impl FnxError {
+    /// The 1-based line and column of a syntax error, where the parser knows
+    /// them (it starts such a message with `line L, column C:`).
+    pub fn position(&self) -> Option<(usize, usize)> {
+        let Self::Parse(message) = self else {
+            return None;
+        };
+        let (line, rest) = message.strip_prefix("line ")?.split_once(", column ")?;
+        let (column, _) = rest.split_once(':')?;
+        Some((line.parse().ok()?, column.parse().ok()?))
+    }
+}
+
 /// A single-root subtree decomposed into its readable element tree, the
 /// pre-order id/index sidecar, and the root's external parent id (so the tree
 /// re-links into the wider scene on load).

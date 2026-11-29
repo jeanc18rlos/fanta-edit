@@ -183,6 +183,13 @@ Storage:
   TrueType and OpenType only (draft)?
 - **Q3.** Two open projects ship different files for one family name:
   per-project registration, or the first one wins with a warning (draft)?
+  As drafted and built: a project's fonts stay registered while it is open
+  and are removed when it closes, and while two projects are open the first
+  to register a family keeps it and the other gets `font.substituted` for
+  its file. The cloud worker opens the project for each run and closes it
+  when the run ends, so a run never sees the fonts of a finished run; two
+  runs on one instance at the same time (at most two) share fonts like two
+  open projects. Per-project registration would separate those too.
 - **Q4.** Should shared styles be written as `.fss` text, which the portable
   source compiler already reads, instead of `doc/styles.json`? Draft: no
   change.

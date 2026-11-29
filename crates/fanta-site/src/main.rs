@@ -17,6 +17,7 @@ struct Arguments {
     output: PathBuf,
     /// Export plain web files instead of the runtime site: one SVG per page,
     /// tokens.css, and a dependency-free HTML+JS viewer. Needs no --runtime.
+    /// The output must lie outside the project or under its exports/ folder.
     #[arg(long)]
     plain: bool,
     /// Built fanta-runtime package directory, containing dist/ and src/.
@@ -50,7 +51,7 @@ fn main() -> Result<()> {
         arguments.output.clone()
     };
     if arguments.plain {
-        let report = fanta_site::web::export_web(&arguments.project, Some(&site))?;
+        let report = fanta_site::web::export_web(&arguments.project, &site)?;
         println!("Exported plain web files to {}", site.display());
         for page in &report.pages {
             match &page.error {

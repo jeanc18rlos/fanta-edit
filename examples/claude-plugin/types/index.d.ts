@@ -17,6 +17,8 @@ export type CanvasView = {
    * that draw vectors instead of the PNG frame (the desktop app). */
   svg?: string
   svgTooLarge?: boolean
+  /** Why the last frame has no SVG: the web export failed or was unreadable. */
+  svgError?: string
 }
 
 declare module 'claude-code' {

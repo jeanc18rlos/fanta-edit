@@ -154,17 +154,18 @@ pub(crate) const FNX_PRETTIER: &str = include_str!("fnx.prettierrc.json");
 /// The seed contents of [`AGENTS_MD_NAME`]. Written only when absent so a
 /// user's edits are never clobbered; untouched previous seeds are upgraded.
 /// The guide is intentionally practical and format-accurate — it is derived
-/// from the real web projection (spec 0007), not invented.
+/// from the real FNX projection (spec 0015), not invented.
 pub(crate) const AGENTS_MD: &str = r##"# Working on this Fanta design project
 
 This directory is a Fanta *design project*: a Figma-class design stored as
-editable web-standard source files — SVG, CSS, HTML, JS and JSON. **The design
-is the source of truth.** Editing these files edits the design. When this
-project is open in the editor, saving your edits to these files updates the
-canvas about 300 ms later, and edits made on the canvas save back to these
-same files. So working here as a text agent *is* the design-to-canvas loop —
-no export step. Opening `index.html` in any browser views the project without
-Fanta at all.
+editable source files. Each page and each component master is one FNX file
+(`page.fnx`, `master.fnx`), and everything else is JSON. **The design is the
+source of truth.** Editing these files edits the design. When this project is
+open in the editor, saving your edits to these files updates the canvas about
+300 ms later, and edits made on the canvas save back to these same files. So
+working here as a text agent *is* the design-to-canvas loop — no export step.
+The web files (SVG, CSS, HTML and a browser viewer) are an export, written
+outside the project (see *Web export* below).
 
 If Fanta is running with this project open you also have a more direct route: a
 live MCP server that reads and edits the focused canvas. Prefer reading and
@@ -174,7 +175,7 @@ operations that require editor state. Try available tools before claiming
 missing access. Read *Driving the open canvas over MCP* below and call
 `get_guidelines` before designing.
 
-## Safe source edits
+## Safe FNX edits
 
 Read `fanta.md` for this project’s product, visual direction, layout and acceptance
 criteria. Preserve customized specifications. Inspect the live `get_design_system`
@@ -188,65 +189,58 @@ inside padded, min-constrained aligned frames; card paragraphs should auto-heigh
 at their assigned width. Do not compensate for container errors with manual
 child-coordinate nudges. Verify wrapping and alignment at representative sizes.
 
-The SVG and CSS are generated, canonical source: edit values inside the emitted
-dialect (see *Editing the web sources* below) rather than reformatting whole
-files, and save only complete, well-formed documents. Structure lives in each
-design's SVG, styling in the stylesheet beside it (`page.css` /
-`master.css`), and the complete node records in the
-neighboring `nodes.json`; anything a load cannot keep is reported per node in
-`report.json` on the next save — nothing is silently dropped. Build large
-designs through small, complete frame or component edits; do not stream a
-whole large page in one tool response. A project that still holds `.fnx`
-sources is a legacy project: it opens normally and converts to the web layout
-on its first save. For a legacy `.fnx` edit, external file agents can call
-`validate_fnx_source` with a complete candidate before writing it.
+FNX is JSX with JSON attribute values. Every object key inside `{{...}}` must
+be double quoted, including nested objects: `style={{"size_px": 16, "weight": 400}}`.
+Do not use JavaScript object syntax with unquoted keys. Read the existing source
+and `fnx.d.ts` before editing. Save only complete documents with balanced tags
+and complete JSON values. Build large designs through small, complete frame or
+component edits; do not stream a whole large page in one tool response.
+Parser diagnostics are repair instructions: correct the candidate and retry,
+without force-saving an incomplete draft. Native and ACP file tools validate
+managed FNX before saving; external file agents can call `validate_fnx_source`
+with a complete candidate before writing it, and `check_project` after.
 
 ## Directory layout
 
 ```
-fanta.json                       # project manifest (format tag, versions, "storage": "web") — do not hand-edit
-index.html, viewer.js            # dependency-free viewer: open index.html in a browser — generated
-canvas.js, editor.js             # the browser canvas component and its edit mode; editing
-                                 #   activates under `script/serve-project` — generated
-design.css                       # imports each design's stylesheet; add project-wide rules here
-tokens.css                       # variable collections/modes as CSS custom properties — generated
-                                 #   from doc/variables.json; not a hand-edit surface
-pages.js                         # the viewer's page manifest — generated
-report.json                      # last save's warnings and anything a load could not keep — generated
+fanta.json                       # project manifest (format tag, versions, ids) — do not hand-edit
+fnx.d.ts                         # project-local FNX tag and property types for editor tooling
+.prettierrc.json                 # FNX-safe Prettier defaults; user-editable
+.prettierignore                  # keeps formatters away from .fnx; user-editable
 doc/
   metadata.json                  # title + timestamps
   variables.json                 # design variables / tokens and their modes
   active_modes.json              # which mode is active per variable collection
+  styles.json                    # shared styles
+  asset_library.json             # names and kinds of the project's media
   motion.json                    # animation clips, tracks, and keyframes
   flow_start.json                # prototype start page (or null)
   flows.json                     # named prototype starting points
   presentation.json              # prototype device and surround color
 pages/<page-slug>/
   page.json                      # { "id": "n_…", "name": ..., "order": N }
-  page.svg                       # the page's tree: element order, ids, names, geometry, text  <- edit this
-  page.css                       # the page's styling, one rule per node id   <- edit values here
-  nodes.json                     # the complete node records, keyed by bare node id — editable JSON
-  map.json                       # node id -> name and world bounds for outside tools — generated
+  page.fnx                       # the page's node tree as readable source  <- edit this
+  page.ids.json                  # id/order sidecar kept in sync            — do not hand-edit
 components/<component-slug>/     # a component without variants
   def.json                       # component definition (id, root, name)  — do not hand-edit
-  master.svg                     # the component master's tree              <- edit this
-  master.css                     # the master's styling, one rule per node id  <- edit values here
-  nodes.json                     # the master's node records — editable JSON
+  master.fnx                     # the component master's tree as source    <- edit this
+  master.ids.json                # id/order sidecar kept in sync            — do not hand-edit
 components/<set-slug>/           # a component WITH variants: one folder
   set.json                       # its axes, values and default variant    — do not hand-edit
   <variant-slug>/                # one per variant, named by its values (primary-hover)
     def.json                     # the variant's definition               — do not hand-edit
-    master.svg                   # the variant master's tree                <- edit this
-    master.css                   # the variant's styling                    <- edit values here
-    nodes.json                   # the variant's node records — editable JSON
-assets/index.json                # asset sizes and full SHA-256 digests
-assets/<family>/<AssetId>.<ext>  # shared binary assets, one folder per family:
+    master.fnx                   # the variant master's tree as source      <- edit this
+    master.ids.json              # id/order sidecar kept in sync            — do not hand-edit
+assets/index.json                # sizes and full SHA-256 digests of the managed assets
+assets/<family>/<AssetId>.<ext>  # media the editor and importers add, one folder per family:
                                  #   images/ video/ audio/ models/ svg/ fonts/ other/
+fonts/                           # font files the project uses (.ttf .otf .ttc .otc) — yours
 previews/  exports/              # generated output — git-ignored, never an input
 ```
 
-A converted legacy project may also hold `fnx.d.ts`, `.prettierrc.json` and
-`.prettierignore` — editor support for `.fnx` sources; they are harmless here.
+Images, video and sound you add by hand can live anywhere in the project, for
+example `images/`, and are linked by their path (see *Images, video, sound and
+fonts* below).
 
 A component with variants (a component set) is ONE folder: never create a
 top-level `components/<slug>/` per variant. Variants are made, added, removed
@@ -255,88 +249,187 @@ and renamed with the canvas ops (`combine_variants`, `add_variants`,
 
 Directory names under `pages/` and `components/` are human-readable slugs of
 the design's name (two pages named the same get `-2`, `-3` suffixes). The
-design's *identity* lives in the JSON header and root SVG element:
-`page.json`'s `"id"`, `def.json`'s `id`, and the root element's `id` must
-identify the same node. Renaming the folder is not how you rename a page —
-edit the root element's `data-name` attribute and the app re-derives the
-folder name on the next save.
+design's *identity* lives in the JSON header and root source element: `page.json`'s
+`"id"`, `def.json`'s `id`, and the root element's bare ULID must identify the
+same node. Renaming the folder is
+not how you rename a page — edit the root element's `name` attribute and the
+app re-derives the folder name on the next save.
 
-Instances link to their component by id inside `nodes.json`, and the SVG shows
-the expanded result as derived content. Rename components, and build or change
-variant sets, with the canvas ops below (`rename_component`,
-`combine_variants`, `add_variants`, `remove_variant`, `arrange_variants`); the
-app then rewrites `def.json`, `set.json` and every affected design together.
-Do not hand-rename a component in `def.json`.
+Pages name the components they instance (`<Instance component="Button">`), so
+renaming a component in `def.json` breaks every page that names it. Rename
+components, and build or change variant sets, with the canvas ops below
+(`rename_component`, `combine_variants`, `add_variants`, `remove_variant`,
+`arrange_variants`); the app then rewrites `def.json`, `set.json` and every
+page that names the component together.
 
-## Editing the web sources
+## The `.fnx` language
 
-A design's SVG (`page.svg` / `master.svg`) is its readable tree. Each scene
-node is one element whose `id` is the node id in display form (`n_…`) and
-whose `data-name` is the layer name; children nest in render (z) order. The
-design's styling is in the stylesheet beside the SVG (`page.css` /
-`master.css`), one rule per node, selected by that same id. The root
-`design.css` imports every design stylesheet and is where project-wide rules
-go; where both set the same property, the design's declaration wins. The
-neighboring `nodes.json` holds every node's complete record (keyed by the
-bare 26-character id), so nothing is lost when a property has no SVG/CSS
-spelling yet.
+A `.fnx` file is the readable, JSX/TSX-style source of one page or component
+subtree. It opens with `// @generated fanta source …` — treat it as generated
+source you may edit, not as a file to reformat. Each scene node is one JSX
+element:
 
-On load the records are read first, then the parsed SVG and CSS fields win
-over them. Edits inside this emitted dialect survive load and the next save:
+- The **tag** is the node kind: `Frame` (group/frame), `Vector` (shape),
+  `Text`, `TextPath`, `Image`, `Video`, `Audio`, `Model3D`, `Boolean`,
+  `NodeGraph`, `AiArtifact`, `Instance` (a component instance), `Embed`. Two
+  **authoring shorthands** also parse: `<Rect width={100} height={50} …/>` and
+  `<Ellipse width={64} height={64} …/>` — each is sugar for a `<Vector>` with
+  the equivalent generated `path`, and simple shapes print back in the sugar
+  form. Give a sugar tag `width`/`height` (required) plus any normal vector
+  attributes (`fills`, `strokes`, `corner_radius`, `x`, `y`, …); do not give
+  it an explicit `path`.
+- **Attributes** are the node's fields, verbatim. String attributes render as
+  `name="Header"`; everything else renders inside braces, e.g. `opacity={1.0}`,
+  `x={280.0}`, `corner_radius={2.0}`. Nesting is by hierarchy: an element's
+  children are its child nodes, in render (z) order.
+- **Colors** render through `fnxColor("#RRGGBB")`, or an eight-digit hex when
+  not fully opaque (e.g. `fnxColor("#FFFFFF1A")`).
+- **Components by name**: `<Instance component="Button" />` references the
+  component named "Button" (a bare 26-character id is also always accepted).
+  If two components share a name, the id form is required — the app prints
+  ids for ambiguous names.
+- **Design tokens by path**: variable bindings accept `$Collection/Name`
+  paths and a readable map form:
+  `bindings={{"fill_color": "$Theme/bg", "text_style": "$Type/Heading"}}`.
+  The tokens themselves are defined in `doc/variables.json`.
+- A typo in an attribute name, component name, or token path is reported with
+  a `line:column` error and a suggestion.
 
-- **Rename a layer** — change its `data-name="…"`.
-- **Edit text** — change a text element's content.
-- **Move / resize** — change the element's geometry attributes (`x`, `y`,
-  `width`, `height`, `transform`, a path's `d`).
-- **Restyle** — change a declaration value in the node's rule in the design's
-  stylesheet, or swap a literal for `var(--token, literal)` to bind a
-  variable. The
-  literal inside a `var()` is the token's resolved value under the active
-  modes.
+A short real snippet:
+
+```jsx
+<Frame id="00000000000000000000000001" background={{"kind": "solid", "color": fnxColor("#444444")}} blend_mode="normal"
+       corner_radius={2.0} name="Header" opacity={1.0} x={-734.0} y={-491.0}>
+  <Text id="00000000000000000000000002" align="left" content="Little Lemon" name="Title" opacity={1.0}
+        style={{"font_family": "Inter", "size_px": 64.0, "weight": 700, "color": fnxColor("#1E1E1E")}}
+        x={275.0} y={146.0} />
+</Frame>
+```
+
+Common attributes: `name`, `x`/`y` (position, see below), `opacity`,
+`blend_mode`, `background`/`fills`/`strokes` (paints, with colors as hex),
+`corner_radius`, `clip_size`, `content` and `style` (Text), `path` (Vector),
+`auto_layout` (auto-layout frames), `asset` (media), `meta` (source metadata
+like `figma_type`/`figma_id`). Component instances carry `component` (the
+master's name or id), `overrides` (per-instance changes such as swapped text
+or colors), `prop_values`, and `derived`/`local_size` (solver-computed
+geometry).
+
+### Coordinates
+
+`x`/`y` are the node's translation in pixels relative to its parent (they are
+the pure-translation part of the node's transform). Change them to move a node;
+change `clip_size` / `local_size` to resize. You may also write `width={…}`
+`height={…}`: on load they fold into `clip_size` on a `Frame` and into
+`local_size` on every other sized tag, and an explicit `clip_size`/`local_size`
+already on the element wins over the sugar. The one exception is `Vector`, whose
+`local_size` is the SVG-viewport *clip* rather than the shape's geometry —
+`width`/`height` on a `<Vector>` are ignored, so resize a vector by editing its
+`path`, or author it as `<Rect>`/`<Ellipse>` sugar where `width`/`height` do
+generate the path. If you spell a size as `width`/`height`, an in-place edit of
+that element keeps your spelling; a full reprint of the file emits the canonical
+field instead.
+
+Leaving the size off entirely is tolerated, not encouraged: a `Text`, media or
+`Instance` element with neither `local_size` nor `width`/`height` is backfilled
+on read — media from its intrinsic `natural_size`, text from an estimate of its
+style and content, anything else with a 200 x 100 placeholder box — instead of
+failing the whole design. Expect the next save to write that guess back as a
+real `local_size`.
+
+A node with rotation, scale, or skew shows a raw
+`transform={[a, b, c, d, tx, ty]}` array instead of `x`/`y` — leave that
+verbatim unless you mean to change the matrix. Writing BOTH `x`/`y` and
+`transform` on one element is an error, not a merge.
+
+### Stable node IDs
+
+Every element the app wrote has a stable bare-ULID `id="…"`. Keep that id when
+changing or moving an element; two elements with the same explicit id fail to
+load. The neighboring `.ids.json` file is an id and order sidecar the editor
+keeps in sync: never edit it, and a missing or damaged one is rebuilt from the
+ids in the source.
+
+## What you can do by editing `.fnx`
+
+Editing the readable source changes the design directly. Each of these
+survives the load and the next save:
+
+- **Add a node** — write a new element, without an `id`, where it belongs in
+  the design's `page.fnx` or `master.fnx`. The load gives it an id and the
+  next save writes that id into the file. To duplicate an element, copy it and
+  remove the `id` from the copy.
+- **Remove a node** — delete its element.
+- **Rename a layer** — change its `name="…"`.
+- **Edit text** — change a `Text` element's `content="…"`, or an instance's
+  `text_content` override.
+- **Recolor** — change a hex color inside `fills` / `background` / `strokes` /
+  Text `style.color`. Colors use the TSX-valid `fnxColor("#RRGGBB")` helper.
+- **Move / resize** — change `x` / `y` (and size-related attributes).
 - **Reorder** — change an element's position among its siblings.
-- **Auto layout** — intent lives on the frame's CSS rule as `--fanta-layout`,
-  `--fanta-gap` and `--fanta-padding`. Edit the intent and the app re-solves
-  the children on load: solved coordinates written into the SVG are derived
-  for auto-layout children, so change the rule, not the children's numbers.
-- **Everything else** — gradients beyond the emitted linear/radial dialect,
-  per-run rich text, bindings, component structure, instance overrides,
-  metadata — is edited in `nodes.json`; keep each record's id key.
 
-The writer canonicalizes on the next save, like a formatter: your values
-survive, your whitespace does not.
+The writer canonicalizes the file on the next save, like a formatter: your
+values survive, your whitespace and comments do not.
 
-### Derived output — leave it alone
+## Images, video, sound and fonts
 
-Some of the SVG is derived and ignored (never applied back) on load:
+Link a file in the project by its path, relative to the project root:
 
-- `<defs>` entries with ids ending `-grad` or `-mask`, and the `url(#…)`
-  paints referencing them: gradient edits go through `nodes.json`.
-- Stacked-fill clones (`<id>-f1`, `-f2`, …): only a clone's `fill` is read;
-  its mirrored geometry is regenerated.
-- Instance content marked `data-virtual="true"`: it is expanded from the
-  component master and carries no node ids. Edit the master, or the
-  instance's overrides in `nodes.json`.
-- A boolean node's flattened outline: its operands live in `nodes.json`.
+```jsx
+<Image asset="images/photo.png" x={0} y={0} width={64} height={48} />
+```
+
+`Image`, `Video` and `Audio` take `asset`, and so does an image fill
+(`{"kind": "image", "asset": "images/photo.png", "mode": "fill"}`). The load
+reads the file, takes `natural_size` from it when the element has none, and
+the save writes the same path back and leaves the file where it is. A path
+must stay inside the project: an absolute path, a `..` segment, a URL or a
+link that leaves the project is refused and never read
+(`ref.asset_outside_project`). A missing file is `ref.missing_asset`: the
+canvas shows a placeholder and the link is kept. The media the editor and the
+importers add live in the managed store instead (`assets/<family>/`, named by
+content id and listed in `assets/index.json`); an `asset` value that is such an
+id refers to one. Never paste binary data inline into `.fnx`.
+
+Fonts: put `.ttf`, `.otf`, `.ttc` or `.otc` files in `fonts/` and name their
+family in a text style (`"font_family": "Brand Sans"`). They are loaded when
+the project opens, in the editor and the engine, ahead of an installed font
+with the same family name. A family that no project, bundled or installed
+font provides is `font.substituted`, which names the font used instead.
 
 ## Guardrails
 
-- Keep every file well-formed (XML, CSS, JSON). If a design's SVG cannot be
-  parsed, the design still loads from `nodes.json` and the problem is
-  reported — but the broken edit is overwritten on the next save.
-- Preserve each element's `id` and the matching record key in `nodes.json`.
-  To add or duplicate nodes, prefer the canvas ops below; a hand edit outside
-  the dialect above lands in `report.json` rather than being guessed at.
-- `tokens.css`, `pages.js`, `map.json`, `report.json`, `index.html`,
-  `viewer.js`, `canvas.js` and `editor.js` are regenerated on every save.
-  Edit variable values in `doc/variables.json` (or with the variable ops),
-  never in `tokens.css`. Serving the folder with `script/serve-project`
-  turns the viewer into an editor that saves through the same writer.
-- Assets are shared **by reference**: they live under `assets/<family>/` and
-  are named by content id. `assets/index.json` records full SHA-256 digests
-  and sizes. Reference assets by id; never paste binary data inline.
+- Keep the JSX well-formed: balanced tags, valid attribute values. A design
+  whose `.fnx` does not parse or load is left out with `design.unavailable`,
+  the rest of the project opens, and saving leaves its files as they are until
+  you repair them.
+- Preserve each existing element's explicit `id` in `.fnx` and identity
+  references in JSON. Inspect the current schema before editing JSON or
+  manifest metadata. A JSON file parsing successfully does not prove its
+  typed values and references are valid; run `check_project` (or
+  `fanta-check <project>`) after editing.
+- For **auto-layout** frames (those with an `auto_layout={…}` attribute), the
+  app solves child positions from the layout rules — set the auto-layout
+  properties and let the solver place children rather than fighting it with
+  manual `x`/`y`.
 - `previews/` and `exports/` are generated; they are never read back.
 - `.fanta-transaction/` is a temporary recovery journal. If a save stops
   midway, opening the project replays it. Leave it for the editor to recover.
+
+## Web export
+
+The web files — an SVG and a stylesheet per design, `index.html`, a viewer
+and the browser canvas — are generated from the loaded design on demand:
+`fanta-site --plain <project> <output>` writes them to a folder outside the
+project or under its git-ignored `exports/`, and `script/serve-project`
+serves such an export to a browser. They are never written into the project's
+source folders and never read back as source, so edit the `.fnx` and JSON
+here, not an export.
+
+A project saved by an older Fanta as web files (`"storage": "web"` in
+`fanta.json`, with `page.svg`, `page.css` and `nodes.json` per design) still
+opens. Its next save writes FNX source and removes those files. A design that
+does not load at that save keeps its web files until it is repaired.
 
 ## Driving the open canvas over MCP
 
@@ -391,10 +484,10 @@ a snapshot of the project from before and after every save in
 Restore Snapshot. Never run `git` against `.fanta/history.git` yourself, not
 even to read: that directory comes with the project folder, and its settings
 can make git run programs. Read the last good version of a file from the
-user's own git repository when there is one. Never invent a node id or write
-a `nodes.json` record by hand: take them from the last good version, or make
-the change in the app. The `fanta-repair` skill has the repair for each
-finding code.
+user's own git repository when there is one. Never invent a node id: leave
+it off an element you add, and take an existing element's id from the last
+good version, or make the change in the app. The `fanta-repair` skill has
+the repair for each finding code.
 
 **`batch_get`** — `{ ids?, page?, depth?, include_geometry?, detail? }`. With
 `ids`, returns those nodes' editable style (`detail: "style"`, the default) in
@@ -538,10 +631,10 @@ unpins it. `set_text_style.sizing` is `fixed`, `auto_height` or
 Hug axes, padding [8,16], min_size [128,48], auto-width label. A wrapping card:
 vertical Hug height, fixed width, Stretch children and auto-height paragraphs.
 
-Gradients beyond the emitted SVG dialect and per-run rich text still require
-source editing. For those, edit the page's `nodes.json` records with your
-normal file tools and let the canvas reload — that edit is also a reviewable
-git diff, which a `batch_design` call is not until the editor saves.
+Gradients and per-run rich text still require source editing. For those,
+read the page's `.fnx`, edit the file with your normal file tools, and let
+the canvas reload — that edit is also a reviewable git diff, which a
+`batch_design` call is not until the editor saves.
 
 **`get_screenshot`** — `{ page?, node?, max_dimension? }`, all optional. Renders
 a PNG of the active page, of another page by index, or of a single node's region,
@@ -550,7 +643,7 @@ it to check your own work before telling the user it is done.
 
 **`read_fnx_source`** — `{ path?, offset?, limit?, max_bytes? }`. Omit `path`
 for the project `root` and the list of its source files; pass a project-relative
-path (for example `pages/<page-slug>/page.svg`) for that file's text, returned
+path (for example `pages/<page-slug>/page.fnx`) for that file's text, returned
 in slices (64 KiB by default) with `total_lines`, `total_bytes`, `truncated` and
 a notice naming the next slice's arguments. Paths that escape the project
 root are rejected. This tool only reads — write with your own file tools. On a
@@ -658,10 +751,10 @@ to commit a broken tree:
 editor is still holding changes that have not reached disk, and re-reading the
 files will show you the state *before* those edits.
 
-Saving updates only changed project files and keeps each design's SVG, CSS
-rules and `nodes.json` in step. After an edit, let the editor save before
-`git add`. Committing while `dirty` is `true` can capture source and records
-from different revisions.
+Saving updates only changed project files and keeps the `.ids.json` sidecars
+in sync. After an edit, let the editor save before `git add`. Committing
+while `dirty` is `true` can capture source and sidecars from different
+revisions.
 
 ## Finding the node the user means
 
@@ -669,10 +762,10 @@ When the user says "the selected frame" or "this button", call
 `get_editor_state` and read `selection` — those are the node ids the canvas has
 selected right now, and `batch_get` turns them into names, geometry and parents.
 If the app is not running there is no live selection to read: ask the user for
-the **layer name** (the `data-name="…"` attribute) or the page name and find
-it in the relevant `page.svg` / `master.svg`, or in `map.json`. Names are not
-unique, so when several elements share one, confirm the match by its parent
-frame, position or surrounding text before editing.
+the **layer name** (the `name="…"` attribute) or the page name and find it in
+the relevant `page.fnx` / `master.fnx`. Names are not unique, so when several
+elements share one, confirm the match by its parent frame, position or
+surrounding text before editing.
 "##;
 
 /// `fanta.json` — the root manifest of a project directory.
@@ -704,10 +797,10 @@ pub struct ProjectManifest {
     // project's identity file on every save, putting a fourth file in a diff
     // that a one-node edit should keep to two. Git already records when the
     // tree changed. Older trees still carry the field; serde ignores it.
-    /// How designs are stored: absent for `.fnx` + `.fss` sources,
-    /// [`STORAGE_WEB`] for the plain-web-files format (spec 0007). Older
-    /// binaries drop the field on read and then fail to find `.fnx` sources,
-    /// which is the intended refusal.
+    /// How designs are stored: absent for FNX source, the only storage a save
+    /// writes (spec 0015 R10); [`STORAGE_WEB`] in a project saved as plain
+    /// web files (spec 0007), which still opens and converts on its next
+    /// save, and in a web export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<String>,
 }
@@ -862,6 +955,7 @@ fn seed_agents_md(dir: &Path) -> Result<()> {
         "e5892602bc4798dcb3858af3ad520b8674aa3b1c1d49bdf64479638b34d757ff",
         "43353800872700d6036aaca86de4fe187726e5f2c310e6bfc4850e6d9dc706ea",
         "e2776a06cc244df4497fe647fe67a2bf1fa7e8847fad1ca03deb9215b732feef",
+        "ca64d6dd9ae515900b9decd873946b056748f2d92b036c03da83eda48121c91d",
     ];
     let should_write = match fs::read(&path) {
         Ok(contents) => {
@@ -1268,17 +1362,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_guide_seeded_before_the_repair_section_is_upgraded() {
-        let start = AGENTS_MD
-            .find("\nWhen it reports findings")
-            .expect("the repair paragraph starts here");
-        let end = AGENTS_MD
-            .find("finding code.\n")
-            .expect("the repair paragraph ends here")
-            + "finding code.\n".len();
-        let previous = format!("{}{}", &AGENTS_MD[..start], &AGENTS_MD[end..]);
-
+    /// A project still holding a guide Fanta seeded gets the current one.
+    fn assert_seed_is_upgraded(previous: &str) {
         let project = tempdir().unwrap();
         fs::write(project.path().join(AGENTS_MD_NAME), previous).unwrap();
         scaffold_project_tree(project.path()).unwrap();
@@ -1290,35 +1375,26 @@ mod tests {
     }
 
     #[test]
-    fn the_guide_that_sent_agents_to_the_snapshot_store_is_upgraded() {
-        let start = AGENTS_MD
-            .find("Change only the files a finding names")
-            .expect("the repair paragraph starts here");
-        let end = AGENTS_MD
-            .find("finding code.\n")
-            .expect("the repair paragraph ends here")
-            + "finding code.\n".len();
-        let previous = format!(
-            "{}{}{}",
-            &AGENTS_MD[..start],
-            "Change only the files a finding names, then run the check again. Fanta keeps\n\
-             a snapshot of the project from before and after every save in\n\
-             `.fanta/history.git`; read the last good version of a file with\n\
-             `git --git-dir=.fanta/history.git for-each-ref --sort=-refname refs/snapshots`\n\
-             and `git --git-dir=.fanta/history.git show <ref>:<path>`, and never run\n\
-             `checkout`, `reset` or `commit` with that `--git-dir`. Never invent a node\n\
-             id or write a `nodes.json` record by hand: restore them from a snapshot, or\n\
-             make the change in the app. The `fanta-repair` skill has the repair for each\n\
-             finding code.\n",
-            &AGENTS_MD[end..]
-        );
+    fn the_guide_seeded_before_the_repair_section_is_upgraded() {
+        assert_seed_is_upgraded(include_str!(
+            "../../tests/guides/before-the-repair-section.md"
+        ));
+    }
 
-        let project = tempdir().unwrap();
-        fs::write(project.path().join(AGENTS_MD_NAME), previous).unwrap();
-        scaffold_project_tree(project.path()).unwrap();
-        let upgraded = fs::read_to_string(project.path().join(AGENTS_MD_NAME)).unwrap();
-        assert_eq!(upgraded, AGENTS_MD, "the previous seed's hash is missing from `previous_seeds`");
-        assert!(!upgraded.contains("--git-dir"));
+    #[test]
+    fn the_guide_that_sent_agents_to_the_snapshot_store_is_upgraded() {
+        let previous = include_str!("../../tests/guides/snapshot-store-repair.md");
+        assert!(previous.contains("--git-dir"));
+        assert_seed_is_upgraded(previous);
+    }
+
+    /// Spec 0015 R16: a project seeded while designs were stored as web files
+    /// gets the FNX guide on its next save.
+    #[test]
+    fn the_guide_that_described_web_storage_is_upgraded() {
+        let previous = include_str!("../../tests/guides/web-storage.md");
+        assert!(previous.contains("Opening `index.html` in any browser"));
+        assert_seed_is_upgraded(previous);
     }
 
     #[test]

@@ -1086,6 +1086,7 @@ fn design_system() -> Doc {
         ProjectAsset {
             name: "hero.png".into(),
             kind: ProjectAssetKind::Image,
+            path: None,
         },
     );
     design.add(

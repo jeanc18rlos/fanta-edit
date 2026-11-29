@@ -3165,7 +3165,7 @@ mod tests {
             )))
             .expect("page");
         document.add_page(page);
-        crate::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())
+        crate::write_project_tree(directory.path(), &document, &BTreeMap::new())
             .expect("project files");
         let mut workspace = WorkspaceSession::open(directory.path()).expect("workspace");
         let artifact = ArtifactId::Page(page);
@@ -3242,7 +3242,7 @@ mod tests {
                 fanta_doc::ComponentDef::new(component, root, format!("Master {position:04}")),
             );
         }
-        crate::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        crate::write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         let fresh = WorkspaceSession::open(directory.path())?;
         assert!(fresh.open.is_empty());
         assert_eq!(fresh.components.defs, document.components);
@@ -3353,7 +3353,7 @@ mod tests {
         let document = fanta_doc::Doc::new();
         let asset = fanta_doc::AssetId::new();
         let bytes = b"\x89PNG\r\n\x1a\nexact loaded asset".to_vec();
-        crate::write_legacy_project_tree(
+        crate::write_project_tree(
             directory.path(),
             &document,
             &BTreeMap::from([(asset, bytes.clone())]),
@@ -3401,7 +3401,7 @@ mod tests {
         child.name = "Authored child".into();
         child.parent = Some(page);
         let child_id = document.scene.insert(child)?;
-        crate::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        crate::write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         let root = directory.path().canonicalize()?;
         let first = WorkspaceSession::open(&root)?;
         let original_dir = root.join(
@@ -3505,11 +3505,19 @@ mod tests {
             let changed = source.replacen("<Frame", &format!("<Frame {attribute}"), 1);
             assert_ne!(changed, source);
             std::fs::write(&source_path, changed)?;
-            let expected = crate::read_project_tree(&root).expect_err("invalid attribute");
-            let actual = WorkspaceSession::open_project_document(&root)
-                .err()
-                .ok_or("invalid attribute must fail combined load")?;
-            assert_eq!(actual.to_string(), expected.to_string());
+            crate::read_project_tree(&root).expect_err("invalid attribute");
+            // Spec 0015 R13: the combined load leaves the page out and says
+            // why, instead of refusing the whole project.
+            let (left_out, _, session) = WorkspaceSession::open_project_document(&root)?;
+            assert!(left_out.pages().is_empty(), "{attribute}");
+            assert!(
+                session.open_warnings.iter().any(|finding| {
+                    finding.code == crate::project::diagnostic::PARSE_FNX
+                        && finding.file.as_deref() == Some("pages/_authored/page.fnx")
+                }),
+                "{attribute}: {:?}",
+                session.open_warnings
+            );
         }
         std::fs::write(&source_path, &source)?;
         let (loaded, _, final_session) = WorkspaceSession::open_project_document(&root)?;
@@ -3584,7 +3592,7 @@ mod tests {
                     component,
                     fanta_doc::ComponentDef::new(component, master, "Master"),
                 );
-                crate::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())
+                crate::write_project_tree(directory.path(), &document, &BTreeMap::new())
                     .expect("initial project");
                 let (mut document, _) =
                     crate::read_project_tree(directory.path()).expect("project");

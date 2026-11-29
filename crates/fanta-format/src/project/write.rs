@@ -35,6 +35,8 @@ use fanta_doc::{AssetId, ComponentId, Doc, DocId, NodeId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(feature = "native")]
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -50,6 +52,8 @@ use super::layout::{
     PROJECT_VERSION, ProjectManifest, SET_JSON, SETS_JSON, STYLES_JSON, VARIABLES_JSON,
     WORKSPACE_FNX, id_from_key, json_bytes, json_key, slugify, sorted_entries,
 };
+#[cfg(feature = "native")]
+use super::layout::STORAGE_WEB;
 #[cfg(feature = "native")]
 use super::layout::{EXPORTS_DIR, PREVIEWS_DIR};
 #[cfg(feature = "native")]
@@ -120,6 +124,16 @@ where
     result
 }
 
+/// Run `read` on `dir` while this thread holds the project lock as its
+/// writer, so the reader does not wait for the lock it would take.
+#[cfg(feature = "native")]
+fn read_while_writing<T>(dir: &Path, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    let key = project_lock_key(dir);
+    let marked = HELD_PROJECT_READ_LOCKS.with(|held| held.borrow_mut().insert(key.clone()));
+    let _scope = marked.then(|| ProjectReadScope(key));
+    read()
+}
+
 /// What one [`write_project_tree`] call actually changed on disk. Paths are
 /// relative to the project directory; both lists are sorted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -171,70 +185,64 @@ impl ProjectWriteCache {
     }
 }
 
-/// Project `doc` + `assets` onto the directory tree at `dir` (spec 09 §A.2).
+/// Project `doc` + `assets` onto the directory tree at `dir` as FNX source
+/// and JSON (spec 09 §A.2, spec 0015 R10).
 ///
 /// Creates `dir` if needed. Reconciles `fanta.json` and generated files under
 /// `doc/`, `pages/`, `components/`, and `assets/`. Only differing files are
 /// written, and only stale generated files are removed. Existing user files
 /// and custom `.gitignore` rules are preserved. Asset bytes are compared before
 /// skipping a write, including when the on-disk file has the expected length.
+/// A project saved as web storage converts on this save (spec 0015 R11).
 ///
 /// Projects from scratch; a caller that saves the same document repeatedly
 /// should use [`write_project_tree_cached`].
-/// Write `doc` as web storage (spec 0007): THE project writer since the T5
-/// flip. Callers with a renderer should use
-/// [`crate::project::web::write_web_project_tree`] directly so nodes beyond
-/// the SVG subset get their raster fallbacks; this renderer-less form still
-/// writes a complete, lossless tree (`nodes.json` carries every record) and
-/// reports the nodes it could not draw.
 #[cfg(feature = "native")]
 pub fn write_project_tree(
     dir: &Path,
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
 ) -> Result<WriteReport> {
-    Ok(crate::project::web::write_web_project_tree(dir, doc, assets, None, &[])?.0)
+    write_project_tree_with_warnings(dir, doc, assets, &[])
 }
 
-/// [`write_project_tree`] with the FNX-era projection cache. The web
-/// projection is not cached yet, so the cache is accepted and ignored.
-// shortcut: full web projection on every save; add per-design caching when
-// large-project save profiles call for it.
+/// [`write_project_tree`] given the findings of the load that produced
+/// `doc`: a design it reported as `design.unavailable` keeps its files, and a
+/// design that would be written into its folder is refused (spec 0009 R11).
 #[cfg(feature = "native")]
-pub fn write_project_tree_cached(
+pub fn write_project_tree_with_warnings(
     dir: &Path,
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
-    _cache: &mut ProjectWriteCache,
+    warnings: &[super::diagnostic::SourceDiagnostic],
 ) -> Result<WriteReport> {
-    write_project_tree(dir, doc, assets)
-}
-
-/// The legacy FNX/FSS tree writer, kept for the R9 migration story and for
-/// fixtures that exercise the legacy readers. No product save path reaches
-/// it: every save writes web storage.
-#[cfg(feature = "native")]
-pub fn write_legacy_project_tree(
-    dir: &Path,
-    doc: &Doc,
-    assets: &BTreeMap<AssetId, Vec<u8>>,
-) -> Result<WriteReport> {
-    write_legacy_project_tree_impl(
+    write_project_tree_impl(
         dir,
         doc,
         assets,
         &mut ProjectWriteCache::default(),
         &BTreeMap::new(),
         None,
+        warnings,
     )
 }
 
-/// [`write_legacy_project_tree`] with the projection cache, validated authored
-/// source overrides and disk preconditions — the complete FNX-era editor save.
-/// Kept with the legacy writer so the legacy reconciliation tests keep their
-/// coverage until the FNX readers are deprecated.
+/// [`write_project_tree`] reusing the bytes of every design `cache` holds
+/// unchanged from an earlier write of the same document.
 #[cfg(feature = "native")]
-pub fn write_legacy_project_tree_checked(
+pub fn write_project_tree_cached(
+    dir: &Path,
+    doc: &Doc,
+    assets: &BTreeMap<AssetId, Vec<u8>>,
+    cache: &mut ProjectWriteCache,
+) -> Result<WriteReport> {
+    write_project_tree_impl(dir, doc, assets, cache, &BTreeMap::new(), None, &[])
+}
+
+/// [`write_project_tree`] with the projection cache, validated authored
+/// source overrides and disk preconditions.
+#[cfg(feature = "native")]
+pub fn write_project_tree_checked(
     dir: &Path,
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
@@ -242,7 +250,7 @@ pub fn write_legacy_project_tree_checked(
     sources: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
     expected_disk: &BTreeMap<PathBuf, Option<[u8; 32]>>,
 ) -> Result<WriteReport> {
-    write_legacy_project_tree_impl(dir, doc, assets, cache, sources, Some(expected_disk))
+    write_project_tree_impl(dir, doc, assets, cache, sources, Some(expected_disk), &[])
 }
 
 #[cfg(feature = "native")]
@@ -336,8 +344,6 @@ pub fn stage_new_project_tree(
     dir: &Path,
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
-    render: Option<&dyn crate::project::web::WebRenderSource>,
-    warnings: &[super::diagnostic::SourceDiagnostic],
 ) -> Result<WriteReport> {
     if !fs::symlink_metadata(dir)?.file_type().is_dir()
         || fs::read_dir(dir)?.next().transpose()?.is_some()
@@ -347,14 +353,18 @@ pub fn stage_new_project_tree(
         ));
     }
     let syncs_before = SUCCESSFUL_PROJECT_SYNCS.get();
-    let asset_hrefs = crate::project::web::asset_hrefs(assets);
-    let mut files =
-        crate::project::web::web_project_files(doc, &asset_hrefs, render, warnings)?.files;
+    let doc = with_absent_links_stored(dir, doc, assets);
+    let mut files = project_files_cached_with_sources(
+        &doc,
+        &mut ProjectWriteCache::default(),
+        &BTreeMap::new(),
+    )?;
+    let managed = managed_assets(&doc, assets);
     files.insert(
         PathBuf::from(ASSETS_DIR).join(ASSET_INDEX_FILE),
-        Arc::new(asset_index_bytes(assets)?),
+        Arc::new(asset_index_bytes(&managed)?),
     );
-    let asset_files = project_asset_files(assets, None)?;
+    let asset_files = project_asset_files(&managed, None)?;
     super::layout::scaffold_project_directories(dir)?;
     let mut report = WriteReport::default();
     for (relative, bytes) in files
@@ -396,26 +406,64 @@ fn write_unpublished_file(
 }
 
 #[cfg(feature = "native")]
-fn write_legacy_project_tree_impl(
+fn write_project_tree_impl(
     dir: &Path,
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
     cache: &mut ProjectWriteCache,
     sources: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
     expected_disk: Option<&BTreeMap<PathBuf, Option<[u8; 32]>>>,
+    warnings: &[super::diagnostic::SourceDiagnostic],
 ) -> Result<WriteReport> {
     let media_registry: Option<&MediaRegistry> = None;
     validate_source_override_keys(sources)?;
     if let Some(expected_disk) = expected_disk {
         validate_expected_disk_paths(expected_disk)?;
     }
-    let mut files = project_files_cached_with_sources(doc, cache, sources)?;
+    let doc = with_absent_links_stored(dir, doc, assets);
+    let mut files = project_files_cached_with_sources(&doc, cache, sources)?;
+    let managed = managed_assets(&doc, assets);
     files.insert(
         PathBuf::from(ASSETS_DIR).join(ASSET_INDEX_FILE),
-        Arc::new(asset_index_bytes(assets)?),
+        Arc::new(asset_index_bytes(&managed)?),
     );
-    let asset_files = project_asset_files(assets, media_registry)?;
-    sync_project_files(dir, &files, &asset_files, expected_disk, &[])
+    let asset_files = project_asset_files(&managed, media_registry)?;
+    let mut kept = unavailable_designs(&files, warnings)?;
+    kept.extend(linked_asset_files(&doc, assets).into_keys());
+    sync_project_files(
+        dir,
+        &files,
+        &asset_files,
+        expected_disk,
+        &kept,
+        &unverified_assets(warnings),
+    )
+}
+
+/// The design directories the load left out (spec 0009 R11), from its
+/// `design.unavailable` findings. They are not in the document, yet their
+/// files are not stale: they are what the user has to repair. A projection
+/// that would write into one is refused.
+#[cfg(feature = "native")]
+pub(crate) fn unavailable_designs(
+    files: &ProjectedFiles,
+    warnings: &[super::diagnostic::SourceDiagnostic],
+) -> Result<Vec<PathBuf>> {
+    let unavailable: Vec<PathBuf> = warnings
+        .iter()
+        .filter(|finding| finding.code == super::diagnostic::DESIGN_UNAVAILABLE)
+        .filter_map(|finding| finding.file.as_deref().map(PathBuf::from))
+        .collect();
+    if let Some(taken) = files
+        .keys()
+        .find(|path| unavailable.iter().any(|design| path.starts_with(design)))
+    {
+        return Err(FormatError::InvalidProjectTree(format!(
+            "{} would overwrite a design that could not be loaded; repair its files or rename the new design",
+            taken.display()
+        )));
+    }
+    Ok(unavailable)
 }
 
 /// Bring the tree at `dir` to exactly `files` + `asset_files`: plan the byte
@@ -429,8 +477,12 @@ pub(crate) fn sync_project_files(
     files: &ProjectedFiles,
     asset_files: &BTreeMap<PathBuf, &[u8]>,
     expected_disk: Option<&BTreeMap<PathBuf, Option<[u8; 32]>>>,
-    // Design directories whose files are never removed (spec 0009 R11).
+    // Design directories (spec 0009 R11) and linked files (ADR 0033) whose
+    // files are never removed.
     unavailable: &[PathBuf],
+    // Asset files the load reported as damaged: kept, with their index
+    // records (spec 0015 R6).
+    unverified: &BTreeSet<PathBuf>,
 ) -> Result<WriteReport> {
     // The writer is synchronous; a per-thread delta includes shared recovery and
     // editor-support helpers without counting concurrent saves on other threads.
@@ -459,25 +511,80 @@ pub(crate) fn sync_project_files(
         .map(PathBuf::as_path)
         .collect();
 
+    let mut removals = stale_managed_files(dir, &keep)?;
+    // A web-storage project converts on this save (spec 0015 R11), root viewer
+    // files included. Only then: in an FNX project a root `index.html` is the
+    // user's own.
+    let web_storage = web_storage_on_disk(dir);
+    if web_storage {
+        removals.extend(stale_web_root_files(dir, &keep)?);
+        removals.sort_by(|left, right| left.relative.cmp(&right.relative));
+    }
+    let web_design_files: Vec<PathBuf> = removals
+        .iter()
+        .filter(|removal| is_web_design_file(&removal.relative))
+        .map(|removal| removal.relative.clone())
+        .collect();
+    removals.retain(|removal| {
+        !unavailable
+            .iter()
+            .any(|design| removal.relative.starts_with(design))
+    });
+    // Orphans under `pages/_loose` belong to no design.
+    let loose = Path::new(PAGES_DIR).join(LOOSE_DIR);
+    let in_a_design = |removal: &PlannedRemoval| {
+        (removal.relative.starts_with(PAGES_DIR) || removal.relative.starts_with(COMPONENTS_DIR))
+            && !removal.relative.starts_with(&loose)
+    };
+    if removals.iter().any(in_a_design) {
+        // A design the load leaves out is kept whoever the caller is: a
+        // session opened after the load does not always carry its findings.
+        match read_while_writing(dir, || super::read::designs_left_out(dir)) {
+            Ok(left_out) => removals.retain(|removal| {
+                let absolute = dir.join(&removal.relative);
+                !left_out.iter().any(|design| absolute.starts_with(design))
+            }),
+            // Which designs read cannot be told, so none is removed, except
+            // the web files of a design this save writes: the document holds
+            // it, and its new source replaces them (spec 0015 R11).
+            Err(error) => {
+                tracing::warn!(
+                    target: "fanta::format",
+                    "keeping every stale design file that this save does not replace: the project on disk does not load ({error})"
+                );
+                removals.retain(|removal| {
+                    !in_a_design(removal) || replaced_web_file(files, &removal.relative)
+                });
+            }
+        }
+    }
+    let index_path = Path::new(ASSETS_DIR).join(ASSET_INDEX_FILE);
+    let kept_index =
+        keep_unverified_assets(dir, &mut removals, files.get(&index_path), unverified)?;
+    // A design left out of the conversion keeps its web files, which the
+    // loader reads only in web storage.
+    let kept_manifest = match files.get(Path::new(FANTA_JSON)) {
+        Some(projected)
+            if web_storage
+                && web_design_files
+                    .iter()
+                    .any(|path| !removals.iter().any(|removal| removal.relative == *path)) =>
+        {
+            Some(manifest_in_web_storage(projected)?)
+        }
+        _ => None,
+    };
     let mut writes = Vec::new();
     for (relative, bytes) in files.iter() {
+        let bytes = match (&kept_index, &kept_manifest) {
+            (Some(kept_index), _) if *relative == index_path => kept_index,
+            (_, Some(kept_manifest)) if relative == Path::new(FANTA_JSON) => kept_manifest,
+            _ => bytes,
+        };
         plan_write(dir, relative, bytes, &mut writes)?;
     }
     for (relative, bytes) in asset_files.iter() {
         plan_write(dir, relative, bytes, &mut writes)?;
-    }
-    let mut removals = stale_managed_files(dir, &keep)?;
-    if !removals.is_empty() {
-        // A design that does not parse now is kept whoever the caller is: a
-        // session opened after the load does not always carry its findings.
-        let (broken, _) = super::check::unparsable_designs(dir)?;
-        removals.retain(|removal| {
-            let absolute = dir.join(&removal.relative);
-            !unavailable
-                .iter()
-                .any(|design| removal.relative.starts_with(design))
-                && !broken.iter().any(|design| absolute.starts_with(design))
-        });
     }
     if let Some(expected_disk) = expected_disk {
         if let Some(untracked) = removals
@@ -520,6 +627,73 @@ pub(crate) fn sync_project_files(
         removed,
         sync_count: SUCCESSFUL_PROJECT_SYNCS.get().wrapping_sub(syncs_before),
     })
+}
+
+/// Whether the manifest on disk says web storage (spec 0007). Read directly:
+/// `read_manifest` recovers transactions, which takes the lock the writer
+/// holds. An unreadable manifest is not web storage, so nothing at the root
+/// is removed.
+#[cfg(feature = "native")]
+fn web_storage_on_disk(dir: &Path) -> bool {
+    fs::read(dir.join(FANTA_JSON))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ProjectManifest>(&bytes).ok())
+        .is_some_and(|manifest| manifest.storage.as_deref() == Some(STORAGE_WEB))
+}
+
+/// The root viewer files of web storage on disk that `keep` does not hold.
+#[cfg(feature = "native")]
+fn stale_web_root_files(dir: &Path, keep: &BTreeSet<&Path>) -> Result<Vec<PlannedRemoval>> {
+    let mut removals = Vec::new();
+    for name in WEB_ROOT_FILES {
+        let relative = PathBuf::from(name);
+        let path = dir.join(&relative);
+        if keep.contains(relative.as_path())
+            || !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+        {
+            continue;
+        }
+        removals.push(PlannedRemoval {
+            old: file_state(&path)?,
+            relative,
+        });
+    }
+    Ok(removals)
+}
+
+/// Whether the project-relative `relative` is a file only web storage (spec
+/// 0007) writes, which saving such a project removes (spec 0015 R11).
+pub fn is_web_storage_file(relative: &Path) -> bool {
+    relative
+        .components()
+        .map(|part| part.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()
+        .is_some_and(|parts| is_web_artifact(&parts))
+}
+
+/// A web-storage file inside one design's folder, which the loader overlays.
+#[cfg(feature = "native")]
+fn is_web_design_file(relative: &Path) -> bool {
+    relative.components().count() > 1 && is_web_storage_file(relative)
+}
+
+/// A web-storage file in the folder of a design `files` writes (its
+/// `page.json` or `def.json` is among them): the document holds that design,
+/// so what the save writes for it replaces the file.
+#[cfg(feature = "native")]
+fn replaced_web_file(files: &ProjectedFiles, relative: &Path) -> bool {
+    is_web_design_file(relative)
+        && [PAGE_JSON, DEF_JSON]
+            .iter()
+            .any(|header| files.contains_key(&relative.with_file_name(header)))
+}
+
+/// The projected manifest, still marked as web storage.
+#[cfg(feature = "native")]
+fn manifest_in_web_storage(projected: &[u8]) -> Result<Arc<Vec<u8>>> {
+    let mut manifest: ProjectManifest = serde_json::from_slice(projected)?;
+    manifest.storage = Some(STORAGE_WEB.to_owned());
+    Ok(Arc::new(json_bytes(&serde_json::to_value(manifest)?)?))
 }
 
 /// Rename every folder or file on a projected path whose on-disk name differs
@@ -1003,6 +1177,7 @@ fn project_designs(
     // v2: one readable `.fnx` source + an `.ids` sidecar per page / component
     // (was one JSON file per node); `_loose` orphans stay per-node JSON.
     let refs_digest = ref_table_digest(doc);
+    let linked = linked_asset_paths(doc)?;
     let page_by_slug: BTreeMap<&String, NodeId> = grouping
         .page_slugs
         .iter()
@@ -1031,6 +1206,7 @@ fn project_designs(
             &design_name(name, "Page"),
             refs,
             &refs_digest,
+            &linked,
             sources,
         )
         .map_err(|e| FormatError::InvalidProjectTree(format!("page {pdir}: {e}")))?;
@@ -1053,6 +1229,7 @@ fn project_designs(
             &design_name(name, "Component"),
             refs,
             &refs_digest,
+            &linked,
             sources,
         )
         .map_err(|e| FormatError::InvalidProjectTree(format!("component {cdir}: {e}")))?;
@@ -1104,8 +1281,9 @@ fn scene_node_ids(doc: &Doc) -> Result<Vec<NodeId>> {
 
 /// A digest of everything besides the nodes that shapes a design's `.fnx`
 /// text: the name↔id vocabulary the [`fanta_fnx::RefTable`] is built from,
-/// and the layout version that decides whether names are emitted at all.
-/// Mirrors [`crate::project::refs_ctx::build_ref_table`] input for input.
+/// the layout version that decides whether names are emitted at all, and
+/// the paths written for linked assets. Mirrors
+/// [`crate::project::refs_ctx::build_ref_table`] input for input.
 fn ref_table_digest(doc: &Doc) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(PROJECT_VERSION.to_le_bytes());
@@ -1125,6 +1303,14 @@ fn ref_table_digest(doc: &Doc) -> [u8; 32] {
         hasher.update([b'/']);
         hasher.update(variable.name.as_bytes());
         hasher.update([0]);
+    }
+    for (id, asset) in &doc.asset_library {
+        if let Some(path) = &asset.path {
+            hasher.update(id.0.to_string().as_bytes());
+            hasher.update([0]);
+            hasher.update(path.as_bytes());
+            hasher.update([0]);
+        }
     }
     hasher.finalize().into()
 }
@@ -1172,6 +1358,7 @@ fn project_design_cached(
     fn_name: &str,
     refs: &fanta_fnx::RefTable,
     refs_digest: &[u8; 32],
+    linked: &BTreeMap<String, String>,
     sources: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
 ) -> Result<()> {
     if let Some((source, sidecar)) = sources.get(design_dir) {
@@ -1201,6 +1388,7 @@ fn project_design_cached(
         let mut value = serde_json::to_value(node)?;
         // A non-finite number would be written as `null` and fail the read.
         crate::project::read::repair_non_finite_geometry(&mut value);
+        write_linked_paths(&mut value, linked);
         values.push(value);
     }
     let produced = project_fnx_design(design_dir, fnx_name, ids_name, &values, fn_name, refs)?;
@@ -1342,14 +1530,134 @@ fn classify(
     bucket
 }
 
+/// The assets a save keeps in the `assets/` store: all but the files the
+/// document links by project path, which stay where they are (ADR 0033).
+pub(crate) fn managed_assets<'a>(
+    doc: &Doc,
+    assets: &'a BTreeMap<AssetId, Vec<u8>>,
+) -> BTreeMap<AssetId, &'a [u8]> {
+    assets
+        .iter()
+        .filter(|(id, _)| {
+            doc.asset_library
+                .get(id)
+                .is_none_or(|asset| asset.path.is_none())
+        })
+        .map(|(id, bytes)| (*id, bytes.as_slice()))
+        .collect()
+}
+
+/// The path a source writes for each asset the document links, keyed by the
+/// id as the records spell it.
+pub(crate) fn linked_asset_paths(doc: &Doc) -> Result<BTreeMap<String, String>> {
+    doc.asset_library
+        .iter()
+        .filter_map(|(id, asset)| Some((id, asset.path.as_ref()?)))
+        .map(|(id, path)| Ok((json_key(id)?, path.clone())))
+        .collect()
+}
+
+/// A node record as a source stores it: an asset linked by project path is
+/// written as that path.
+pub(crate) fn write_linked_paths(node: &mut Value, linked: &BTreeMap<String, String>) {
+    if linked.is_empty() {
+        return;
+    }
+    super::media::for_each_asset_reference(node, &mut |asset| {
+        if let Some(path) = asset.as_str().and_then(|id| linked.get(id)) {
+            *asset = Value::String(path.clone());
+        }
+    });
+}
+
+/// `doc` as a save into `dir` writes it. A linked image, video or sound
+/// whose file is not inside `dir` at its path (Save As, a new project, an
+/// import, the web export, or a file deleted since the load) becomes a
+/// managed asset: its bytes go into `assets/` and the source names its id,
+/// so the save loses nothing. Other linked files are never copied.
+#[cfg(feature = "native")]
+pub(crate) fn with_absent_links_stored<'a>(
+    dir: &Path,
+    doc: &'a Doc,
+    assets: &BTreeMap<AssetId, Vec<u8>>,
+) -> Cow<'a, Doc> {
+    let absent: Vec<AssetId> = doc
+        .asset_library
+        .iter()
+        .filter(|(id, asset)| {
+            asset
+                .path
+                .as_deref()
+                .and_then(super::media::linked_path)
+                .is_some_and(|relative| !holds_file(dir, &relative))
+                && assets
+                    .get(id)
+                    .is_some_and(|bytes| super::media::is_linkable_media(bytes))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    if absent.is_empty() {
+        return Cow::Borrowed(doc);
+    }
+    let mut stored = doc.clone_for_persist();
+    for id in absent {
+        if let Some(asset) = stored.asset_library.get_mut(&id) {
+            asset.path = None;
+        }
+    }
+    Cow::Owned(stored)
+}
+
+/// Whether `relative` names a regular file inside `dir`, through no symlink
+/// that leads out of it: the reader's rule for a linked file.
+#[cfg(feature = "native")]
+fn holds_file(dir: &Path, relative: &Path) -> bool {
+    let (Ok(root), Ok(path)) = (fs::canonicalize(dir), fs::canonicalize(dir.join(relative))) else {
+        return false;
+    };
+    path.starts_with(&root) && fs::metadata(&path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// The files the load reported as `asset.damaged`. The document does not
+/// hold them, yet they are not stale, even once their bytes are restored
+/// (spec 0015 R6).
+#[cfg(feature = "native")]
+pub(crate) fn unverified_assets(
+    warnings: &[super::diagnostic::SourceDiagnostic],
+) -> BTreeSet<PathBuf> {
+    warnings
+        .iter()
+        .filter(|finding| finding.code == super::diagnostic::ASSET_DAMAGED)
+        .filter_map(|finding| finding.file.as_deref().map(PathBuf::from))
+        .collect()
+}
+
+/// The files `doc` links by project path that `assets` holds, at their
+/// project-relative paths. A save never writes, moves or removes them, even
+/// under `assets/` (ADR 0033).
+#[cfg(feature = "native")]
+pub(crate) fn linked_asset_files<'a>(
+    doc: &Doc,
+    assets: &'a BTreeMap<AssetId, Vec<u8>>,
+) -> BTreeMap<PathBuf, &'a [u8]> {
+    doc.asset_library
+        .iter()
+        .filter_map(|(id, asset)| {
+            let path = super::media::linked_path(asset.path.as_deref()?)?;
+            Some((path, assets.get(id)?.as_slice()))
+        })
+        .collect()
+}
+
 /// `assets/<family>/<asset-id>.<ext>` — family and extension sniffed from the
 /// bytes (see [`super::media`]); the id in the filename is the truth.
-pub(crate) fn project_asset_files<'a>(
-    assets: &'a BTreeMap<AssetId, Vec<u8>>,
+pub(crate) fn project_asset_files<'a, B: AsRef<[u8]>>(
+    assets: &'a BTreeMap<AssetId, B>,
     media_registry: Option<&MediaRegistry>,
 ) -> Result<BTreeMap<PathBuf, &'a [u8]>> {
     let mut files = BTreeMap::new();
     for (id, bytes) in assets {
+        let bytes = bytes.as_ref();
         let (family, ext) = media_registry
             .and_then(|registry| {
                 registry
@@ -1371,7 +1679,7 @@ pub(crate) fn project_asset_files<'a>(
             PathBuf::from(ASSETS_DIR)
                 .join(family)
                 .join(format!("{id}.{ext}")),
-            bytes.as_slice(),
+            bytes,
         );
     }
     Ok(files)
@@ -1536,6 +1844,18 @@ fn is_generated_artifact(relative: &Path) -> bool {
     }
 }
 
+/// The viewer files web storage (spec 0007) writes at the project root.
+const WEB_ROOT_FILES: [&str; 8] = [
+    "index.html",
+    "viewer.js",
+    "canvas.js",
+    "editor.js",
+    "tokens.css",
+    "design.css",
+    "pages.js",
+    "report.json",
+];
+
 /// The files web storage (spec 0007) writes beyond the shared set. Managed,
 /// so the transactional sync writes them and stale pruning converts a project
 /// between storage formats by deleting the other format's files.
@@ -1549,17 +1869,7 @@ fn is_web_artifact(parts: &[&str]) -> bool {
                 .is_some_and(|stem| stem.parse::<NodeId>().is_ok())
     }
     match parts {
-        [name] => [
-            "index.html",
-            "viewer.js",
-            "canvas.js",
-            "editor.js",
-            "tokens.css",
-            "design.css",
-            "pages.js",
-            "report.json",
-        ]
-        .contains(name),
+        [name] => WEB_ROOT_FILES.contains(name),
         [PAGES_DIR, _, name] => {
             ["page.svg", "page.css", "nodes.json", "map.json"].contains(name) || node_raster(name)
         }
@@ -1781,6 +2091,71 @@ fn stale_managed_files(dir: &Path, keep: &BTreeSet<&Path>) -> Result<Vec<Planned
     }
     removals.sort_by(|left, right| left.relative.cmp(&right.relative));
     Ok(removals)
+}
+
+/// Take out of `removals` the managed asset files the load could not verify:
+/// those `reported` names, and those the index on disk lists with other
+/// bytes, whoever the caller is. The document does not hold them, yet they
+/// are not stale: a save leaves them as they are (spec 0015 R6), even when
+/// their bytes were restored since the load. Returns the projected index
+/// with their records kept, so the next load checks them against those
+/// records instead of taking them for new files, when it has to change.
+fn keep_unverified_assets(
+    dir: &Path,
+    removals: &mut Vec<PlannedRemoval>,
+    projected_index: Option<&Arc<Vec<u8>>>,
+    reported: &BTreeSet<PathBuf>,
+) -> Result<Option<Arc<Vec<u8>>>> {
+    let asset_id = |relative: &Path| -> Option<AssetId> {
+        if relative.components().next()?.as_os_str() != ASSETS_DIR {
+            return None;
+        }
+        relative.file_stem()?.to_str()?.parse().ok()
+    };
+    if !removals
+        .iter()
+        .any(|removal| asset_id(&removal.relative).is_some())
+    {
+        return Ok(None);
+    }
+    let index = match fs::read(dir.join(ASSETS_DIR).join(ASSET_INDEX_FILE)) {
+        Ok(bytes) => match super::media::read_asset_index(&bytes) {
+            Ok(index) => Some(index),
+            Err(error) => {
+                // Which files verify cannot be told, so none is removed.
+                tracing::warn!(
+                    target: "fanta::format",
+                    "keeping every stale asset file: assets/index.json does not read ({error})"
+                );
+                removals.retain(|removal| asset_id(&removal.relative).is_none());
+                return Ok(None);
+            }
+        },
+        // Without an index every asset file was loaded as it is.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let mut kept = BTreeSet::new();
+    removals.retain(|removal| {
+        let Some(id) = asset_id(&removal.relative) else {
+            return true;
+        };
+        let other_bytes = match (&index, &removal.old) {
+            (Some(index), FileState::Regular(sha256)) => index.lists_other_digest(id, sha256),
+            _ => false,
+        };
+        if !other_bytes && !reported.contains(&removal.relative) {
+            return true;
+        }
+        kept.insert(id);
+        false
+    });
+    match (projected_index, index) {
+        (Some(projected), Some(index)) if !kept.is_empty() => Ok(Some(Arc::new(
+            super::media::index_bytes_keeping(projected, &index, &kept)?,
+        ))),
+        _ => Ok(None),
+    }
 }
 
 fn validate_unchanged(dir: &Path, relative: &Path, expected: &FileState) -> Result<()> {
@@ -2218,7 +2593,7 @@ mod tests {
                 })
                 .collect::<BTreeMap<_, _>>();
             assert_eq!(assets.len(), asset_count);
-            let report = stage_new_project_tree(staged.path(), &document, &assets, None, &[])?;
+            let report = stage_new_project_tree(staged.path(), &document, &assets)?;
             super::super::scaffold_project_tree(existing.path())?;
             write_project_tree(existing.path(), &document, &assets)?;
             let mut actual = BTreeMap::new();
@@ -2258,7 +2633,7 @@ mod tests {
         let sentinel = directory.path().join("sentinel");
         fs::write(&sentinel, b"existing bytes")?;
         let result =
-            stage_new_project_tree(directory.path(), &Doc::new(), &BTreeMap::new(), None, &[]);
+            stage_new_project_tree(directory.path(), &Doc::new(), &BTreeMap::new());
         assert!(result.is_err());
         assert_eq!(fs::read(&sentinel)?, b"existing bytes");
         assert_eq!(
@@ -2278,7 +2653,7 @@ mod tests {
         let linked = parent.path().join("linked");
         fs::create_dir(&target)?;
         std::os::unix::fs::symlink(&target, &linked)?;
-        assert!(stage_new_project_tree(&linked, &Doc::new(), &BTreeMap::new(), None, &[]).is_err());
+        assert!(stage_new_project_tree(&linked, &Doc::new(), &BTreeMap::new()).is_err());
         assert_eq!(
             fs::read_dir(target)?
                 .collect::<std::io::Result<Vec<_>>>()?
@@ -2320,7 +2695,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let document = Doc::new();
         let assets = BTreeMap::new();
-        let fresh = write_legacy_project_tree(directory.path(), &document, &assets)?;
+        let fresh = write_project_tree(directory.path(), &document, &assets)?;
         assert_eq!(fresh.written.len(), 10);
         assert!(fresh.removed.is_empty());
         // Ten projected files, one journal, six support files; Unix additionally
@@ -2338,11 +2713,11 @@ mod tests {
             assert!(directory.path().join(relative).is_file());
         }
 
-        let unchanged = write_legacy_project_tree(directory.path(), &document, &assets)?;
+        let unchanged = write_project_tree(directory.path(), &document, &assets)?;
         assert_eq!(unchanged, WriteReport::default());
 
         fs::remove_file(directory.path().join("fanta.md"))?;
-        let repaired_support = write_legacy_project_tree(directory.path(), &document, &assets)?;
+        let repaired_support = write_project_tree(directory.path(), &document, &assets)?;
         assert!(repaired_support.written.is_empty());
         assert!(repaired_support.removed.is_empty());
         assert_eq!(repaired_support.sync_count, 1);
@@ -2357,10 +2732,10 @@ mod tests {
     fn sync_count_tracks_single_file_save_and_parent_directories() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut document = Doc::new();
-        write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         document.metadata.title = "Changed title".into();
 
-        let changed = write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        let changed = write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         assert_eq!(changed.written, vec![PathBuf::from("doc/metadata.json")]);
         assert!(changed.removed.is_empty());
         assert_eq!(changed.sync_count, if cfg!(unix) { 3 } else { 1 });
@@ -2374,7 +2749,7 @@ mod tests {
     fn sync_count_tracks_multi_file_transaction_without_double_counting_parents() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let document = Doc::new();
-        write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         let mut originals = BTreeMap::new();
         for relative in ["doc/active_modes.json", "doc/variables.json"] {
             let path = directory.path().join(relative);
@@ -2385,7 +2760,7 @@ mod tests {
             originals.insert(PathBuf::from(relative), original);
         }
 
-        let repaired = write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        let repaired = write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         assert_eq!(
             repaired.written,
             originals.keys().cloned().collect::<Vec<_>>()
@@ -2404,12 +2779,12 @@ mod tests {
     fn sync_count_tracks_removal_without_a_file_sync() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let document = Doc::new();
-        write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         let relative = PathBuf::from(format!("pages/_loose/nodes/{}.json", NodeId::from_u128(19)));
         fs::create_dir_all(directory.path().join("pages/_loose/nodes"))?;
         fs::write(directory.path().join(&relative), b"{}\n")?;
 
-        let removed = write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        let removed = write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         assert!(removed.written.is_empty());
         assert_eq!(removed.removed, vec![relative.clone()]);
         assert_eq!(removed.sync_count, if cfg!(unix) { 4 } else { 0 });
@@ -2422,7 +2797,7 @@ mod tests {
     fn sync_count_includes_pending_recovery_before_an_unchanged_save() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut document = Doc::new();
-        write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         let relative = PathBuf::from("doc/metadata.json");
         let old = fs::read(directory.path().join(&relative))?;
         document.metadata.title = "Recovered title".into();
@@ -2443,14 +2818,14 @@ mod tests {
             })?,
         )?;
 
-        let recovered = write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        let recovered = write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         assert!(recovered.written.is_empty());
         assert!(recovered.removed.is_empty());
         assert_eq!(recovered.sync_count, if cfg!(unix) { 3 } else { 0 });
         assert_eq!(fs::read(directory.path().join(relative))?, new);
         assert!(!journal.exists());
         assert_eq!(
-            write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?,
+            write_project_tree(directory.path(), &document, &BTreeMap::new())?,
             WriteReport::default()
         );
         Ok(())
@@ -2495,7 +2870,7 @@ mod tests {
         document.set_active_page(Some(first));
         let assets = BTreeMap::new();
         let mut cache = ProjectWriteCache::default();
-        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        write_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("initial save");
 
         let mut second = CanvasNode::new(NodeData::Group(GroupNode::default()));
@@ -2516,7 +2891,7 @@ mod tests {
                 ],
             })
             .expect("add page transaction");
-        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        write_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save added page");
         let source =
             crate::locate_page_source(directory.path(), second_id).expect("second page source");
@@ -2532,7 +2907,7 @@ mod tests {
                 new_active_page: Some(second_id),
             })
             .expect("registry-only reorder");
-        let reordered = write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        let reordered = write_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save registry-only reorder");
         assert!(
             reordered
@@ -2560,7 +2935,7 @@ mod tests {
                 ],
             })
             .expect("delete page transaction");
-        let removed = write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        let removed = write_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save deleted page");
         assert!(!source.exists());
         assert!(
@@ -2572,7 +2947,7 @@ mod tests {
         let (saved, _) = crate::read_project_tree(directory.path()).expect("reopen deleted page");
         assert_eq!(saved.pages(), &[first]);
         assert!(document.undo().expect("undo deletion"));
-        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        write_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save restored page");
         assert_eq!(
             fs::read(&source).expect("restored page source"),
@@ -2585,7 +2960,7 @@ mod tests {
             document.scene.get(second_id).expect("live page").meta
         );
         assert!(document.redo().expect("redo deletion"));
-        write_legacy_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None)
+        write_project_tree_impl(directory.path(), &document, &assets, &mut cache, &BTreeMap::new(), None, &[])
             .expect("save redone deletion");
         assert!(!source.exists());
     }
@@ -2610,7 +2985,7 @@ mod tests {
             landscape: false,
             frame_color: Some(fanta_doc::Color::rgb(0x12, 0x34, 0x56)),
         });
-        write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())
+        write_project_tree(directory.path(), &document, &BTreeMap::new())
             .expect("save presentation");
         let (reopened, _) =
             super::super::read_project_tree(directory.path()).expect("reopen presentation");
@@ -2697,7 +3072,7 @@ mod tests {
         assert!(error.to_string().contains("injected asset write failure"));
 
         let assets = BTreeMap::from([(asset, bytes)]);
-        write_legacy_project_tree(directory.path(), &Doc::new(), &assets).expect("retry project save");
+        write_project_tree(directory.path(), &Doc::new(), &assets).expect("retry project save");
         let (_, reopened_assets) =
             super::super::read_project_tree(directory.path()).expect("reopen saved project");
         assert_eq!(
@@ -2713,11 +3088,11 @@ mod tests {
         let asset = crate::asset_id_for_bytes(&bytes);
         let relative = PathBuf::from(format!("assets/images/{asset}.png"));
         let assets = BTreeMap::from([(asset, bytes.clone())]);
-        write_legacy_project_tree(directory.path(), &Doc::new(), &assets).expect("initial project save");
+        write_project_tree(directory.path(), &Doc::new(), &assets).expect("initial project save");
         fs::write(directory.path().join(&relative), &bytes[..8])
             .expect("simulate an interrupted write from an older app version");
 
-        let report = write_legacy_project_tree(directory.path(), &Doc::new(), &assets)
+        let report = write_project_tree(directory.path(), &Doc::new(), &assets)
             .expect("repair project save");
         let (_, reopened_assets) =
             super::super::read_project_tree(directory.path()).expect("reopen repaired project");
@@ -2735,12 +3110,12 @@ mod tests {
         let asset = crate::asset_id_for_bytes(&bytes);
         let relative = PathBuf::from(format!("assets/images/{asset}.png"));
         let assets = BTreeMap::from([(asset, bytes.clone())]);
-        write_legacy_project_tree(directory.path(), &Doc::new(), &assets).expect("initial save");
+        write_project_tree(directory.path(), &Doc::new(), &assets).expect("initial save");
         let mut damaged = bytes.clone();
         damaged[10] ^= 1;
         fs::write(directory.path().join(&relative), damaged).expect("damage existing asset");
 
-        let report = write_legacy_project_tree(directory.path(), &Doc::new(), &assets).expect("repair");
+        let report = write_project_tree(directory.path(), &Doc::new(), &assets).expect("repair");
         assert!(report.written.contains(&relative));
         assert_eq!(
             fs::read(directory.path().join(relative)).expect("asset"),
@@ -2752,7 +3127,7 @@ mod tests {
     fn regeneration_preserves_unmanaged_files_and_has_an_empty_second_diff() {
         let directory = tempfile::tempdir().expect("project directory");
         let (doc, _, _, _) = cache_fixture();
-        write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
+        write_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
         for relative in [
             "doc/README.md",
             "pages/home/notes.md",
@@ -2774,7 +3149,7 @@ mod tests {
             fs::create_dir_all(directory.path().join(relative)).expect("authored directory");
         }
 
-        let second = write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new())
+        let second = write_project_tree(directory.path(), &doc, &BTreeMap::new())
             .expect("second generation");
         assert_eq!(second, WriteReport::default());
         for relative in [
@@ -2824,7 +3199,7 @@ mod tests {
 
         let directory = tempfile::tempdir().expect("project directory");
         let doc = Doc::new();
-        write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
+        write_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
 
         let outside = tempfile::tempdir().expect("outside directory");
         let external_page = outside.path().join("ghost/page.json");
@@ -2833,7 +3208,7 @@ mod tests {
         fs::write(&external_page, b"external page").expect("external file");
         symlink(outside.path(), directory.path().join(PAGES_DIR)).expect("managed root link");
 
-        let report = write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new())
+        let report = write_project_tree(directory.path(), &doc, &BTreeMap::new())
             .expect("save does not traverse symlink");
         assert_eq!(report, WriteReport::default());
         assert_eq!(
@@ -2847,13 +3222,14 @@ mod tests {
         let directory = tempfile::tempdir().expect("project directory");
         let (doc, _, _, _) = cache_fixture();
         let mut cache = ProjectWriteCache::default();
-        write_legacy_project_tree_impl(
+        write_project_tree_impl(
             directory.path(),
             &doc,
             &BTreeMap::new(),
             &mut cache,
             &BTreeMap::new(),
             None,
+            &[],
         )
         .expect("initial save");
         let source_path = directory.path().join("pages/home/page.fnx");
@@ -2863,13 +3239,14 @@ mod tests {
             fs::read(directory.path().join("pages/home/page.ids.json")).expect("generated IDs");
         let sources = BTreeMap::from([(PathBuf::from("pages/home"), (source.clone(), sidecar))]);
 
-        let report = write_legacy_project_tree_impl(
+        let report = write_project_tree_impl(
             directory.path(),
             &doc,
             &BTreeMap::new(),
             &mut cache,
             &sources,
             None,
+            &[],
         )
         .expect("save authored source");
         assert_eq!(report.written, vec![PathBuf::from("pages/home/page.fnx")]);
@@ -2884,13 +3261,14 @@ mod tests {
             2,
             "override does not cache a reprint"
         );
-        let second = write_legacy_project_tree_impl(
+        let second = write_project_tree_impl(
             directory.path(),
             &doc,
             &BTreeMap::new(),
             &mut cache,
             &sources,
             None,
+            &[],
         )
         .expect("repeat save");
         assert_eq!(second, WriteReport::default());
@@ -2906,13 +3284,14 @@ mod tests {
                 PathBuf::from(relative),
                 (b"<Frame />".to_vec(), b"{}".to_vec()),
             )]);
-            let error = write_legacy_project_tree_impl(
+            let error = write_project_tree_impl(
                 directory.path(),
                 &doc,
                 &BTreeMap::new(),
                 &mut ProjectWriteCache::default(),
                 &sources,
                 None,
+                &[],
             )
             .expect_err("unprojected source must be rejected");
             assert!(matches!(error, FormatError::InvalidProjectTree(_)));
@@ -2990,7 +3369,7 @@ mod tests {
     fn checked_write_rejects_an_external_source_edit_without_overwriting_it() {
         let directory = tempfile::tempdir().expect("project directory");
         let (doc, _, _, _) = cache_fixture();
-        write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
+        write_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
         let relative = PathBuf::from("pages/home/page.fnx");
         let source = fs::read(directory.path().join(&relative)).expect("source");
         let sidecar = fs::read(directory.path().join("pages/home/page.ids.json")).expect("sidecar");
@@ -3001,7 +3380,7 @@ mod tests {
         external.extend_from_slice(b"\n// external edit\n");
         fs::write(directory.path().join(&relative), &external).expect("external edit");
 
-        let error = write_legacy_project_tree_checked(
+        let error = write_project_tree_checked(
             directory.path(),
             &doc,
             &BTreeMap::new(),
@@ -3022,13 +3401,13 @@ mod tests {
     fn checked_write_guards_singleton_files_and_rejects_unsafe_paths() {
         let directory = tempfile::tempdir().expect("project directory");
         let doc = Doc::new();
-        write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
+        write_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
         let metadata = PathBuf::from("doc/metadata.json");
         let original = fs::read(directory.path().join(&metadata)).expect("metadata");
         fs::write(directory.path().join(&metadata), b"{}\n").expect("external metadata edit");
         let preconditions =
             BTreeMap::from([(metadata.clone(), Some(Sha256::digest(&original).into()))]);
-        let error = write_legacy_project_tree_checked(
+        let error = write_project_tree_checked(
             directory.path(),
             &doc,
             &BTreeMap::new(),
@@ -3044,7 +3423,7 @@ mod tests {
         );
 
         let unsafe_preconditions = BTreeMap::from([(PathBuf::from("doc/../../outside"), None)]);
-        let error = write_legacy_project_tree_checked(
+        let error = write_project_tree_checked(
             directory.path(),
             &doc,
             &BTreeMap::new(),
@@ -3060,7 +3439,7 @@ mod tests {
     fn checked_write_requires_a_baseline_for_each_generated_file_it_removes() {
         let directory = tempfile::tempdir().expect("project directory");
         let doc = Doc::new();
-        write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
+        write_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
         let relative = PathBuf::from(format!("pages/_loose/nodes/{}.json", NodeId::from_u128(19)));
         let path = directory.path().join(&relative);
         fs::create_dir_all(path.parent().expect("generated file parent"))
@@ -3068,7 +3447,7 @@ mod tests {
         let bytes = b"{\"id\":\"stale\"}\n";
         fs::write(&path, bytes).expect("external generated file");
 
-        let error = write_legacy_project_tree_checked(
+        let error = write_project_tree_checked(
             directory.path(),
             &doc,
             &BTreeMap::new(),
@@ -3086,7 +3465,7 @@ mod tests {
 
         let preconditions =
             BTreeMap::from([(relative.clone(), Some(Sha256::digest(bytes).into()))]);
-        let report = write_legacy_project_tree_checked(
+        let report = write_project_tree_checked(
             directory.path(),
             &doc,
             &BTreeMap::new(),
@@ -3103,7 +3482,7 @@ mod tests {
     fn deleted_design_prunes_generated_artifacts_but_keeps_unmanaged_files() {
         let directory = tempfile::tempdir().expect("project directory");
         let (doc, _, _, _) = cache_fixture();
-        write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
+        write_project_tree(directory.path(), &doc, &BTreeMap::new()).expect("initial save");
         fs::write(directory.path().join("pages/home/notes.md"), b"keep")
             .expect("author page notes");
         fs::create_dir_all(directory.path().join("pages/custom-empty"))
@@ -3112,7 +3491,7 @@ mod tests {
         empty.id = doc.id;
         empty.metadata = doc.metadata;
         let report =
-            write_legacy_project_tree(directory.path(), &empty, &BTreeMap::new()).expect("remove designs");
+            write_project_tree(directory.path(), &empty, &BTreeMap::new()).expect("remove designs");
 
         for generated in ["page.json", "page.fnx", "page.ids.json"] {
             assert!(
@@ -3136,7 +3515,7 @@ mod tests {
     #[test]
     fn opening_replays_an_interrupted_multi_file_transaction() {
         let directory = tempfile::tempdir().expect("project directory");
-        write_legacy_project_tree(directory.path(), &Doc::new(), &BTreeMap::new()).expect("initial save");
+        write_project_tree(directory.path(), &Doc::new(), &BTreeMap::new()).expect("initial save");
         let journal = directory.path().join(TRANSACTION_DIR);
         fs::create_dir_all(journal.join("staged")).expect("journal staging");
         let mut writes = Vec::new();
@@ -3495,6 +3874,51 @@ mod tests {
         assert!(after.contains_key(Path::new("components/primarybutton/master.fnx")));
         assert!(!after.contains_key(Path::new("components/button/master.fnx")));
         assert_eq!(cache.cached_designs(), 3, "the stale slug entry is dropped");
+    }
+
+    #[test]
+    fn moving_a_linked_file_reprojects_the_design_that_shows_it() {
+        // The source spells a linked image by the path the asset library
+        // holds, not by anything in the node, so the cache must see it.
+        use fanta_doc::{BitmapNode, CanvasNode, ImageFitMode, NodeData, ProjectAsset};
+        let (mut doc, page, _, _) = cache_fixture();
+        let asset = AssetId::from_u128(7);
+        let mut image = CanvasNode::new(NodeData::Bitmap(BitmapNode {
+            asset,
+            natural_size: [2, 2],
+            local_size: [2.0, 2.0],
+            crop: None,
+            fit: ImageFitMode::Fill,
+            tint: None,
+        }));
+        image.parent = Some(page);
+        doc.scene.insert(image).unwrap();
+        doc.asset_library.insert(
+            asset,
+            ProjectAsset {
+                name: "photo.png".into(),
+                kind: fanta_doc::ProjectAssetKind::Image,
+                path: Some("images/photo.png".into()),
+            },
+        );
+        let source = |files: &ProjectedFiles| {
+            String::from_utf8_lossy(&files[Path::new("pages/home/page.fnx")]).into_owned()
+        };
+        let mut cache = ProjectWriteCache::default();
+        let before = project_files_cached(&doc, &mut cache).unwrap();
+        assert!(
+            source(&before).contains("\"images/photo.png\""),
+            "{}",
+            source(&before)
+        );
+        doc.asset_library.get_mut(&asset).unwrap().path = Some("images/moved.png".into());
+        let after = project_files_cached(&doc, &mut cache).unwrap();
+        assert_eq!(after, project_files(&doc).unwrap());
+        assert!(
+            source(&after).contains("\"images/moved.png\""),
+            "{}",
+            source(&after)
+        );
     }
 
     #[test]

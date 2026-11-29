@@ -286,6 +286,9 @@ pub struct FigItem {
     /// window closes — and the next save would clobber newer disk state.
     /// Deduped by project entity id; dead entries are pruned opportunistically.
     project_subscriptions: Vec<(WeakEntity<Project>, Subscription)>,
+    /// The project's `fonts/` folder, registered while the item is open. A
+    /// full load registers it again and replaces this one.
+    project_fonts: Option<fanta_render::ProjectFonts>,
 }
 
 /// One live [`FigItem`] per materialized project directory, so every open —
@@ -510,6 +513,9 @@ pub struct FigDocument {
     variables_generation: u64,
     /// The images each activated page draws, found by walking the page once.
     page_image_assets: HashMap<NodeId, Arc<[AssetId]>>,
+    /// The project's fonts this document was measured with, registered when
+    /// it was read from disk, until the [`FigItem`] that adopts it takes them.
+    project_fonts: Option<fanta_render::ProjectFonts>,
 }
 
 struct CachedAssetPresentation {
@@ -819,6 +825,7 @@ impl FigDocument {
             render_generation: 0,
             variables_generation: next_variables_generation(),
             page_image_assets: HashMap::new(),
+            project_fonts: None,
         }
     }
 
@@ -1745,6 +1752,7 @@ impl project::ProjectItem for FigItem {
                     external_findings: Vec::new(),
                     external_check: None,
                     project_subscriptions: vec![(project.downgrade(), project_subscription)],
+                    project_fonts: None,
                 }
             });
             if let Some(key) = registry_key {
@@ -1906,17 +1914,16 @@ impl FigItem {
         let artifact = fanta_format::ArtifactId::from_scoped(design);
         let metadata = session.artifacts.get(&artifact)?;
         let directory = root.join(&metadata.design_dir);
-        let (web, legacy) = match design {
-            fanta_format::ScopedDesign::Page(_) => ("page.svg", "page.fnx"),
-            fanta_format::ScopedDesign::Component(_) => ("master.svg", "master.fnx"),
+        let (fnx, web) = match design {
+            fanta_format::ScopedDesign::Page(_) => ("page.fnx", "page.svg"),
+            fanta_format::ScopedDesign::Component(_) => ("master.fnx", "master.svg"),
         };
-        let web = directory.join(web);
-        if web.is_file() {
-            return Some(web);
+        if session.has_indexed_source(&artifact) {
+            return Some(directory.join(fnx));
         }
-        session
-            .has_indexed_source(&artifact)
-            .then(|| directory.join(legacy))
+        // A web-storage project that has not been saved since (spec 0015 R11).
+        let web = directory.join(web);
+        web.is_file().then_some(web)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -2205,6 +2212,7 @@ impl FigItem {
                                     base.clone_for_persist(),
                                     assets.clone(),
                                     None,
+                                    damaged_asset_findings(session),
                                 )
                             })
                     })
@@ -2346,10 +2354,11 @@ impl FigItem {
     fn adopt_merged_document(
         &mut self,
         merged: Doc,
-        disk: FigDocument,
+        mut disk: FigDocument,
         session: fanta_format::WorkspaceSession,
         cx: &mut Context<Self>,
     ) {
+        self.adopt_project_fonts(&mut disk);
         let mut raw_assets: BTreeMap<AssetId, Vec<u8>> = (*disk.raw_assets).clone();
         if let Some(current) = self.document.ready() {
             for (id, bytes) in current.raw_assets.iter() {
@@ -2484,6 +2493,7 @@ impl FigItem {
                                     document.doc.clone_for_persist(),
                                     document.raw_assets.clone(),
                                     Some(document.cached_asset_presentation()),
+                                    damaged_asset_findings(session),
                                 )
                             })
                     })
@@ -2558,6 +2568,15 @@ impl FigItem {
         }));
     }
 
+    /// Keep the project fonts `document` was read with registered while this
+    /// item is open. A document from an incremental reload has none, and the
+    /// item keeps the ones it holds.
+    fn adopt_project_fonts(&mut self, document: &mut FigDocument) {
+        if let Some(fonts) = document.project_fonts.take() {
+            self.project_fonts = Some(fonts);
+        }
+    }
+
     /// Swap in a document reloaded from disk, preserving the active page (by
     /// its root node id) when it still exists. The viewport lives on the
     /// view and survives untouched; the selection resets with the new
@@ -2589,6 +2608,7 @@ impl FigItem {
             document.doc.scene.instance_id(),
             document.doc.scene.revision(),
         ));
+        self.adopt_project_fonts(&mut document);
         self.document = FigDocumentState::Ready(document);
         self.source_reload_error = None;
         self.workspace_session = session;
@@ -2691,10 +2711,11 @@ impl FigItem {
                                     &source,
                                 )
                             }
-                            Some("json") => {
-                                fanta_format::apply_project_json_edit(&root, &source_path, &source)
-                                    .map(|edit| (edit, Vec::new()))
-                            }
+                            Some("json") => fanta_format::apply_project_json_edit_with_diagnostics(
+                                &root,
+                                &source_path,
+                                &source,
+                            ),
                             _ => Err(fanta_format::FormatError::InvalidProjectTree(
                                 "unsupported source file".into(),
                             )),
@@ -3155,6 +3176,10 @@ impl FigItem {
             let key = root.canonicalize().unwrap_or(root);
             register_shared_project_item(key, &cx.entity(), cx);
         }
+        let mut document = document;
+        if let Ok(document) = &mut document {
+            self.adopt_project_fonts(document);
+        }
         self.document = FigDocumentState::from_result(document);
         if let Some(scope) = self.pending_scope.take()
             && let FigDocumentState::Ready(document) = &mut self.document
@@ -3369,10 +3394,9 @@ impl FigItem {
                             warnings.extend(history.before_save());
                             let report =
                                 write_project_cached_report(&target, &doc, &raw_assets, &warnings)?;
-                            // The web write prunes the FNX sources it replaces
-                            // on a legacy project's first save (spec 0007 R9)
-                            // and rewrites shared files like design.css, so
-                            // the session adopts its own write while
+                            // The write removes the web files it replaces on a
+                            // web-storage project's first save (spec 0015
+                            // R11), so the session adopts its own write while
                             // rebuilding its disk view.
                             session.accept_own_write(&report)?;
                             #[cfg(not(all(target_os = "macos", feature = "mac_app_store")))]
@@ -3690,6 +3714,7 @@ pub(crate) fn ready_item_with_root_for_test(
         external_findings: Vec::new(),
         external_check: None,
         project_subscriptions: Vec::new(),
+        project_fonts: None,
     });
     item.update(cx, |item, cx| item.subscribe_to_project(project, cx));
     item
@@ -3875,21 +3900,10 @@ fn write_new_project_materialized(
     doc: &Doc,
     raw_assets: &BTreeMap<AssetId, Vec<u8>>,
 ) -> Result<FreshPublicationReport> {
-    let resolver = Arc::new(LazyAssetResolver::new(
-        Arc::new(raw_assets.clone()),
-        Arc::new(decode_embedded_image),
-    ));
-    let render = fanta_headless::export::ProjectRenderSource::new(doc, Some(resolver));
     let report = publish_new_project_with(
         target,
         |staging| {
-            let report = fanta_format::stage_new_project_tree(
-                staging,
-                doc,
-                raw_assets,
-                Some(&render),
-                &[],
-            )?;
+            let report = fanta_format::stage_new_project_tree(staging, doc, raw_assets)?;
             #[cfg(feature = "fanta-gpui-ui")]
             if let Some(png) = project_thumbnail(doc, raw_assets)? {
                 use std::io::Write as _;
@@ -4005,8 +4019,8 @@ pub(crate) fn validate_project_copy_destination(
     Ok(target)
 }
 
-/// The editor's project write: the web projection drawn through the shared
-/// render source (spec 0007 R10), plus the thumbnail and git seeding.
+/// The editor's project write: FNX source and JSON (spec 0015 R10), the same
+/// files the engine saves, plus the thumbnail and git seeding.
 fn write_project_cached_report(
     root: &Path,
     doc: &Doc,
@@ -4023,14 +4037,8 @@ fn write_project_cached_report(
         fanta_format::scaffold_project_tree(root)
             .with_context(|| format!("scaffolding Fanta project at {}", root.display()))?;
     }
-    let resolver = Arc::new(LazyAssetResolver::new(
-        Arc::new(raw_assets.clone()),
-        Arc::new(decode_embedded_image),
-    ));
-    let render = fanta_headless::export::ProjectRenderSource::new(doc, Some(resolver));
-    let (report, _) =
-        fanta_format::write_web_project_tree(root, doc, raw_assets, Some(&render), warnings)
-            .with_context(|| format!("writing Fanta project at {}", root.display()))?;
+    let report = fanta_format::write_project_tree_with_warnings(root, doc, raw_assets, warnings)
+        .with_context(|| format!("writing Fanta project at {}", root.display()))?;
     #[cfg(feature = "fanta-gpui-ui")]
     if let Some(png) = project_thumbnail(doc, raw_assets)? {
         crate::generation_media::write_output(&root.join(".fant.preview.png"), &png)?;
@@ -4559,9 +4567,16 @@ fn load_project_document_with_session(
     root: &Path,
 ) -> Result<(FigDocument, fanta_format::WorkspaceSession)> {
     let _perf_span = crate::perf_span("document load: document and workspace session");
-    let (doc, assets, session) = fanta_format::WorkspaceSession::open_project_document(root)
-        .with_context(|| format!("reading Fanta project at {}", root.display()))?;
+    let (doc, assets, session) = fanta_headless::open_project_document(root)?;
+    // Before the document's text is measured, so its layout uses them. The
+    // editor has no notice for font findings yet: they are logged here, and
+    // the engine's open reports them (`HeadlessProject::warnings`).
+    let (fonts, findings) = fanta_headless::register_project_fonts(root);
+    for finding in findings {
+        log::warn!("{}: {finding}", root.display());
+    }
     let mut document = FigDocument::from_doc(doc, assets);
+    document.project_fonts = Some(fonts);
     document.prewarm_default_page_assets();
     Ok((document, session))
 }
@@ -4571,13 +4586,29 @@ type IncrementalProjectLoad = (
     Doc,
     Arc<BTreeMap<AssetId, Vec<u8>>>,
     Option<CachedAssetPresentation>,
+    Vec<fanta_format::SourceDiagnostic>,
 );
+
+/// The findings for asset files the load that produced the document's assets
+/// could not use. A session that replaces it while the document keeps those
+/// assets must carry them, or a save prunes such a file once its bytes are
+/// restored (spec 0015 R6).
+fn damaged_asset_findings(
+    session: &fanta_format::WorkspaceSession,
+) -> Vec<fanta_format::SourceDiagnostic> {
+    session
+        .open_warnings
+        .iter()
+        .filter(|finding| finding.code == fanta_format::ASSET_DAMAGED)
+        .cloned()
+        .collect()
+}
 
 fn load_changed_project_document(
     root: &Path,
     incremental: Option<IncrementalProjectLoad>,
 ) -> Result<Option<(FigDocument, fanta_format::WorkspaceSession)>> {
-    if let Some((baseline, doc, assets, cached_assets)) = incremental {
+    if let Some((baseline, doc, assets, cached_assets, damaged)) = incremental {
         let mut session = open_workspace_session(root)?;
         let report = session.reconcile_from_disk_snapshot(&baseline)?;
         if !report.requires_full_reload {
@@ -4586,6 +4617,7 @@ fn load_changed_project_document(
             }
             match session.apply_report_to_owned_doc(doc, &report)? {
                 (fanta_format::IncrementalDocApply::Applied, doc) => {
+                    session.open_warnings.extend(damaged);
                     let mut document =
                         FigDocument::from_doc_with_cached_assets(doc, assets, cached_assets);
                     document.prewarm_default_page_assets();
@@ -5106,6 +5138,17 @@ mod tests {
                 let report = write_new_project_materialized(&target, &document, &assets)?;
                 write_project(&old_target, &document, &assets)?;
                 assert_eq!(inventory(&target)?, inventory(&old_target)?);
+                // Spec 0015 A6: a `.fig` import is FNX source and JSON.
+                let staged = inventory(&target)?;
+                let web: Vec<_> = staged
+                    .keys()
+                    .filter(|path| fanta_format::is_web_storage_file(path))
+                    .collect();
+                assert!(web.is_empty(), "the import wrote web files: {web:?}");
+                assert!(staged.keys().any(|path| path.ends_with("page.fnx")));
+                let manifest: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(target.join("fanta.json"))?)?;
+                assert_eq!(manifest.get("storage"), None, "{manifest}");
                 assert_eq!(
                     report.completed,
                     [
@@ -7378,9 +7421,7 @@ mod tests {
         let paths = BTreeSet::from([
             source.clone(),
             source.with_file_name("page.json"),
-            source.with_file_name("nodes.json"),
-            source.with_file_name("map.json"),
-            directory.path().join("design.css"),
+            source.with_file_name("page.ids.json"),
             directory.path().join("fanta.json"),
             metadata,
             directory.path().join("doc/variables.json"),
@@ -7464,7 +7505,10 @@ mod tests {
         card.parent = Some(page);
         let card_id = card.id;
         doc.apply(Operation::create_node(card)).expect("card");
-        write_project(directory.path(), &doc, &BTreeMap::new()).expect("initial project");
+        // A web-storage project that has not been saved since it was made:
+        // its stylesheet is source until the next save converts it.
+        fanta_format::write_web_project_tree(directory.path(), &doc, &BTreeMap::new(), None, &[])
+            .expect("initial project");
         let session = fanta_format::WorkspaceSession::open(directory.path()).expect("session");
         let item = ready_item(
             &project,
@@ -7565,12 +7609,8 @@ mod tests {
     async fn project_reload_queue_refreshes_unproven_legacy_startup_nodes(cx: &mut TestAppContext) {
         let (directory, item, initial, page) = reload_queue_fixture(cx).await;
         let source = fanta_format::locate_page_source(directory.path(), page).expect("page source");
-        // Strip the web projection down to the ancient per-node layout the
-        // unproven-startup refresh exists for.
         std::fs::remove_file(&source).expect("legacy per-node source");
-        for name in ["nodes.json", "map.json"] {
-            std::fs::remove_file(source.with_file_name(name)).expect("web records");
-        }
+        std::fs::remove_file(source.with_file_name("page.ids.json")).expect("legacy identities");
         let nodes = source.parent().expect("page directory").join("nodes");
         std::fs::create_dir(&nodes).expect("legacy node directory");
         let node_path = nodes.join(format!("{page}.json"));
@@ -7733,18 +7773,14 @@ mod tests {
         );
         assert!(!item.read_with(cx, |item, _| item.external_change_pending));
 
-        let source = directory
-            .path()
-            .join(
-                &fanta_format::WorkspaceSession::open(directory.path())
-                    .expect("current layout")
-                    .artifacts
-                    .get(&fanta_format::ArtifactId::Page(page))
-                    .expect("page source")
-                    .design_dir,
-            )
-            .join("page.fnx");
-        std::fs::write(&source, "<Frame broken").expect("malformed external source");
+        // A page whose source does not parse is left out and the rest opens
+        // (spec 0015 R13); a project file outside every design still fails
+        // the read.
+        std::fs::write(
+            directory.path().join("doc").join("variables.json"),
+            "{ broken",
+        )
+        .expect("malformed external project file");
         assert!(
             item.update(cx, |item, cx| item.reload_from_disk(cx))
                 .await
@@ -8522,8 +8558,8 @@ mod tests {
                 .filter(|(id, _)| **id != fanta_format::ArtifactId::Page(fixture.page))
                 .filter_map(|(id, meta)| {
                     let name = match id {
-                        fanta_format::ArtifactId::Page(_) => "page.svg",
-                        fanta_format::ArtifactId::Component(_) => "master.svg",
+                        fanta_format::ArtifactId::Page(_) => "page.fnx",
+                        fanta_format::ArtifactId::Component(_) => "master.fnx",
                         _ => return None,
                     };
                     let path = fixture.root.join(&meta.design_dir).join(name);
@@ -8602,7 +8638,7 @@ mod tests {
                     .cloned()
                     .collect::<BTreeSet<_>>(),
                 BTreeSet::new(),
-                "a web save parses no FNX sources",
+                "a save parses no FNX sources",
             );
         });
         for (path, bytes) in unopened_sources {
@@ -9088,6 +9124,162 @@ mod tests {
         Ok(())
     }
 
+    fn bitmap_named(doc: &Doc, name: &str) -> Result<fanta_doc::BitmapNode> {
+        doc.scene
+            .roots()
+            .iter()
+            .flat_map(|root| doc.scene.descendants_of(*root))
+            .filter_map(|id| doc.scene.get(id))
+            .find_map(|node| match &node.data {
+                fanta_doc::NodeData::Bitmap(bitmap) if node.name == name => Some(bitmap.clone()),
+                _ => None,
+            })
+            .with_context(|| format!("no image named {name}"))
+    }
+
+    /// Spec 0015 R4 and R6 in the editor: its open reads a linked image's
+    /// pixel size from the file, as the engine's does, and reports a linked
+    /// image that does not decode. Save As stores the linked image in the
+    /// copy, which opens with it.
+    #[test]
+    fn linked_images_open_at_their_file_size_and_survive_save_as() -> Result<()> {
+        use fanta_doc::{BitmapNode, CanvasNode, ImageFitMode, NodeData, ProjectAsset};
+        let directory = tempfile::tempdir()?;
+        let original = directory.path().join("Original");
+        let mut document = doc_with_one_page();
+        let page = document.active_page().context("active page")?;
+        let mut photo = Vec::new();
+        image::RgbaImage::from_pixel(4, 3, image::Rgba([255, 0, 0, 255])).write_to(
+            &mut std::io::Cursor::new(&mut photo),
+            image::ImageFormat::Png,
+        )?;
+        let broken = b"\x89PNG\r\n\x1a\ntruncated".to_vec();
+        for (name, path, bytes) in [
+            ("Photo", "images/photo.png", &photo),
+            ("Broken", "images/broken.png", &broken),
+        ] {
+            let asset = fanta_format::asset_id_for_bytes(bytes);
+            let mut image = CanvasNode::new(NodeData::Bitmap(BitmapNode {
+                asset,
+                natural_size: [64, 48],
+                local_size: [64.0, 48.0],
+                crop: None,
+                fit: ImageFitMode::Fill,
+                tint: None,
+            }));
+            image.name = name.to_owned();
+            image.parent = Some(page);
+            document.apply(Operation::create_node(image))?;
+            document.asset_library.insert(
+                asset,
+                ProjectAsset {
+                    name: name.to_owned(),
+                    kind: fanta_doc::ProjectAssetKind::Image,
+                    path: Some(path.to_owned()),
+                },
+            );
+            let file = original.join(path);
+            std::fs::create_dir_all(file.parent().context("image folder")?)?;
+            std::fs::write(&file, bytes)?;
+        }
+        write_project(&original, &document, &BTreeMap::new())?;
+
+        let (loaded, session) = load_project_document_with_session(&original)?;
+        assert_eq!(bitmap_named(&loaded.doc, "Photo")?.natural_size, [4, 3]);
+        let damaged: Vec<_> = session
+            .open_warnings
+            .iter()
+            .filter(|finding| finding.code == fanta_format::ASSET_DAMAGED)
+            .map(|finding| finding.file.as_deref())
+            .collect();
+        assert_eq!(damaged, [Some("images/broken.png")]);
+
+        let copy = directory.path().join("Copy");
+        write_project_copy(&copy, Some(&original), &loaded.doc, &loaded.raw_assets)?;
+        let (copied, session) = load_project_document_with_session(&copy)?;
+        let asset = bitmap_named(&copied.doc, "Photo")?.asset;
+        assert_eq!(copied.raw_assets.get(&asset), Some(&photo));
+        assert!(
+            !session
+                .open_warnings
+                .iter()
+                .any(|finding| finding.code == "ref.missing_asset"),
+            "{:#?}",
+            session.open_warnings
+        );
+        Ok(())
+    }
+
+    /// Spec 0015 R6 in the editor: an incremental reload keeps the document's
+    /// assets, so the new session keeps the load's `asset.damaged` findings,
+    /// and a save keeps the file even once it is repaired.
+    #[test]
+    fn an_incremental_reload_keeps_the_findings_of_damaged_assets() -> Result<()> {
+        use fanta_doc::{BitmapNode, CanvasNode, ImageFitMode, NodeData};
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("Project");
+        let mut document = doc_with_one_page();
+        let page = document.active_page().context("active page")?;
+        let photo = b"\x89PNG\r\n\x1a\nstored photo".to_vec();
+        let asset = fanta_format::asset_id_for_bytes(&photo);
+        let mut image = CanvasNode::new(NodeData::Bitmap(BitmapNode {
+            asset,
+            natural_size: [64, 48],
+            local_size: [64.0, 48.0],
+            crop: None,
+            fit: ImageFitMode::Fill,
+            tint: None,
+        }));
+        image.name = "Photo".to_owned();
+        image.parent = Some(page);
+        document.apply(Operation::create_node(image))?;
+        fanta_format::write_project_tree(
+            &root,
+            &document,
+            &BTreeMap::from([(asset, photo.clone())]),
+        )?;
+        let stored = root.join("assets/images").join(format!("{asset}.png"));
+        let mut damaged = photo.clone();
+        damaged[9] ^= 1;
+        std::fs::write(&stored, damaged)?;
+        let (loaded, session) = load_project_document_with_session(&root)?;
+        assert_eq!(damaged_asset_findings(&session).len(), 1);
+
+        std::fs::write(&stored, &photo)?;
+        let source = fanta_format::locate_page_source(&root, page).context("page source")?;
+        let text = std::fs::read_to_string(&source)?;
+        std::fs::write(
+            &source,
+            text.replace("name=\"Photo\"", "name=\"Renamed photo\""),
+        )?;
+        let incremental = (
+            session.disk_snapshot(),
+            loaded.doc.clone_for_persist(),
+            loaded.raw_assets,
+            None,
+            damaged_asset_findings(&session),
+        );
+        let (reloaded, session) =
+            load_changed_project_document(&root, Some(incremental))?.context("the page changed")?;
+        bitmap_named(&reloaded.doc, "Renamed photo")?;
+        assert!(
+            !reloaded.raw_assets.contains_key(&asset),
+            "the reload was incremental"
+        );
+        assert_eq!(damaged_asset_findings(&session).len(), 1);
+
+        write_project_cached_report(
+            &root,
+            &reloaded.doc,
+            &reloaded.raw_assets,
+            &session.open_warnings,
+        )?;
+        assert_eq!(std::fs::read(&stored)?, photo);
+        let (reopened, _) = load_project_document_with_session(&root)?;
+        assert_eq!(reopened.raw_assets.get(&asset), Some(&photo));
+        Ok(())
+    }
+
     #[test]
     fn save_as_rejects_nested_and_aliased_destinations() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -9175,8 +9367,8 @@ mod tests {
             .expect("page folder")
             .to_path_buf();
         std::fs::write(
-            folder.join("page.svg"),
-            "<<<<<<< HEAD\n<svg/>\n=======\n>>>>>>> theirs\n",
+            folder.join("page.fnx"),
+            "<<<<<<< HEAD\n<Page/>\n=======\n>>>>>>> theirs\n",
         )
         .expect("conflicted page");
         let files = |folder: &Path| -> BTreeMap<PathBuf, Vec<u8>> {
@@ -9207,6 +9399,17 @@ mod tests {
             item.merge_base = Some(loaded.clone_for_persist());
             item.last_saved_assets = Some(Arc::new(BTreeMap::new()));
         });
+        item.update(cx, |item, cx| {
+            item.apply(
+                Operation::SetName {
+                    id: kept,
+                    old: "Page 1".into(),
+                    new: "Kept".into(),
+                },
+                cx,
+            )
+            .expect("rename the kept page");
+        });
         for replace_session in [false, true] {
             if replace_session {
                 item.update(cx, |item, _| item.workspace_session = None);
@@ -9216,9 +9419,14 @@ mod tests {
                 .expect("save");
             assert_eq!(files(&folder), hostile, "replaced session: {replace_session}");
         }
-        let design_css =
-            std::fs::read_to_string(directory.path().join("design.css")).expect("design.css");
-        assert!(!design_css.contains("broken"), "the save did not run: {design_css}");
+        let kept_source =
+            fanta_format::locate_page_source(directory.path(), kept).expect("kept page source");
+        assert!(
+            std::fs::read_to_string(&kept_source)
+                .expect("kept page")
+                .contains("\"Kept\""),
+            "the save did not run"
+        );
     }
 
     /// Spec 0009 A3: for each hostile-edit case, open it, save it, and restore
@@ -9458,7 +9666,7 @@ mod tests {
             cx,
         );
         let changes: UpdatedEntriesSet = vec![(
-            util::rel_path::rel_path("pages/page-1/page.svg").into(),
+            util::rel_path::rel_path("pages/page-1/page.fnx").into(),
             ProjectEntryId::from_proto(1),
             PathChange::Updated,
         )]
@@ -9486,8 +9694,8 @@ mod tests {
             let relative = item
                 .own_write_hashes
                 .keys()
-                .find(|path| path.extension().is_some_and(|ext| ext == "svg"))
-                .expect("saved SVG source");
+                .find(|path| path.extension().is_some_and(|ext| ext == "fnx"))
+                .expect("saved FNX source");
             let path = item
                 .project_root
                 .as_ref()
@@ -9680,6 +9888,7 @@ mod tests {
             external_findings: Vec::new(),
             external_check: None,
             project_subscriptions: Vec::new(),
+            project_fonts: None,
         });
         item.update(cx, |item, cx| item.subscribe_to_project(project, cx));
         item
@@ -9730,14 +9939,14 @@ mod tests {
             item.read_with(cx, |item, _| {
                 assert_eq!(
                     item.indexed_design_source(ScopedDesign::Page(page)),
-                    Some(directory.path().join("pages/page-1/page.svg"))
+                    Some(directory.path().join("pages/page-1/page.fnx"))
                 );
                 assert_eq!(
                     item.indexed_design_source(ScopedDesign::Component(component)),
                     Some(
                         directory
                             .path()
-                            .join("components/button-kit/large/master.svg")
+                            .join("components/button-kit/large/master.fnx")
                     )
                 );
                 assert_eq!(
@@ -9754,14 +9963,14 @@ mod tests {
             item.read_with(cx, |item, _| {
                 assert_eq!(
                     item.indexed_design_source(ScopedDesign::Page(page)),
-                    Some(directory.path().join("pages/photo-studio/page.svg"))
+                    Some(directory.path().join("pages/photo-studio/page.fnx"))
                 );
                 assert_eq!(
                     item.indexed_design_source(ScopedDesign::Component(component)),
                     Some(
                         directory
                             .path()
-                            .join("components/photo-buttons/large/master.svg")
+                            .join("components/photo-buttons/large/master.fnx")
                     )
                 );
             });
@@ -10781,9 +10990,7 @@ mod tests {
             .as_group_mut()
             .expect("group")
             .auto_layout = None;
-        // A legacy fixture: the external edit under test is an FNX hand edit,
-        // which only legacy projects still carry (the save below converts).
-        fanta_format::write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new())
+        fanta_format::write_project_tree(directory.path(), &doc, &BTreeMap::new())
             .expect("write baseline");
         let (baseline, _) =
             fanta_format::read_project_tree(directory.path()).expect("read baseline");

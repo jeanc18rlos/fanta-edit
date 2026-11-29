@@ -40,9 +40,11 @@ pub fn validate_project_source_edit(
 }
 
 /// [`validate_project_source_edit`] plus the non-fatal authoring diagnostics
-/// (e.g. `source.unknown_attribute` typo warnings) for the edited buffer.
-/// Diagnostics never fail validation — unknown future fields must keep riding
-/// through — callers decide whether a policy promotes them.
+/// (e.g. `source.unknown_attribute` typo warnings) for the edited buffer,
+/// and the load's findings about linked files and the asset store, which the
+/// project opens with (spec 0015 R6). Diagnostics never fail validation —
+/// unknown future fields must keep riding through — callers decide whether
+/// a policy promotes them.
 pub fn validate_project_source_edit_with_diagnostics(
     project_root: &Path,
     source_path: &Path,
@@ -56,9 +58,14 @@ pub fn validate_project_source_edit_with_diagnostics(
         source,
         sidecar: Some(&sidecar),
     };
-    let (document, assets) =
-        read_project_tree_with_source_override(&project_root, Some(&source_override))?;
-    let diagnostics = edited_source_diagnostics(&document, source, &sidecar);
+    let mut findings = Vec::new();
+    let (document, assets) = read_project_tree_with_source_override(
+        &project_root,
+        Some(&source_override),
+        Some(&mut findings),
+    )?;
+    let mut diagnostics = edited_source_diagnostics(&document, source, &sidecar);
+    diagnostics.extend(findings);
     Ok((
         ProjectSourceEdit {
             document,
@@ -208,6 +215,18 @@ pub fn validate_project_json_edit(
     source_path: &Path,
     source: &str,
 ) -> Result<ProjectSourceEdit> {
+    validate_project_json_edit_with_diagnostics(project_root, source_path, source)
+        .map(|(edit, _)| edit)
+}
+
+/// [`validate_project_json_edit`] plus the load's findings about linked files
+/// and the asset store, which do not refuse the edit (spec 0015 R6). An edit
+/// of `assets/index.json` itself still fails on a file it does not match.
+pub fn validate_project_json_edit_with_diagnostics(
+    project_root: &Path,
+    source_path: &Path,
+    source: &str,
+) -> Result<(ProjectSourceEdit, Vec<SourceDiagnostic>)> {
     let project_root = project_root.canonicalize()?;
     let source_path = if source_path.is_absolute() {
         source_path.to_path_buf()
@@ -263,13 +282,22 @@ pub fn validate_project_json_edit(
         path: &source_path,
         value: &value,
     };
-    let (document, assets) = read_project_tree_with_json_override(&project_root, &source_override)?;
-    Ok(ProjectSourceEdit {
-        document,
-        assets,
-        source_path,
-        accepted_source_hashes: BTreeMap::new(),
-    })
+    let index_edit = source_path
+        == project_root
+            .join(super::layout::ASSETS_DIR)
+            .join(super::media::ASSET_INDEX_FILE);
+    let mut findings = (!index_edit).then(Vec::new);
+    let (document, assets) =
+        read_project_tree_with_json_override(&project_root, &source_override, findings.as_mut())?;
+    Ok((
+        ProjectSourceEdit {
+            document,
+            assets,
+            source_path,
+            accepted_source_hashes: BTreeMap::new(),
+        },
+        findings.unwrap_or_default(),
+    ))
 }
 
 pub fn apply_project_json_edit(
@@ -277,13 +305,25 @@ pub fn apply_project_json_edit(
     source_path: &Path,
     source: &str,
 ) -> Result<ProjectSourceEdit> {
+    apply_project_json_edit_with_diagnostics(project_root, source_path, source)
+        .map(|(edit, _)| edit)
+}
+
+/// [`apply_project_json_edit`] plus the findings
+/// [`validate_project_json_edit_with_diagnostics`] returns.
+pub fn apply_project_json_edit_with_diagnostics(
+    project_root: &Path,
+    source_path: &Path,
+    source: &str,
+) -> Result<(ProjectSourceEdit, Vec<SourceDiagnostic>)> {
     let original_path = if source_path.is_absolute() {
         source_path.to_path_buf()
     } else {
         project_root.join(source_path)
     };
     let original = fs::read(&original_path)?;
-    let mut edit = validate_project_json_edit(project_root, source_path, source)?;
+    let (mut edit, diagnostics) =
+        validate_project_json_edit_with_diagnostics(project_root, source_path, source)?;
     if fs::read(&edit.source_path)? != original {
         return Err(FormatError::InvalidProjectTree(format!(
             "{} changed while the JSON edit was being validated",
@@ -299,7 +339,7 @@ pub fn apply_project_json_edit(
         Sha256::digest(source.as_bytes()).into(),
     );
     atomic_write(&edit.source_path, source.as_bytes())?;
-    Ok(edit)
+    Ok((edit, diagnostics))
 }
 
 fn sidecar_path(source_path: &Path) -> Result<PathBuf> {
@@ -389,7 +429,7 @@ mod tests {
 
         let directory = tempfile::tempdir().expect("temporary project");
         super::super::layout::scaffold_project_tree(directory.path()).expect("scaffold project");
-        super::super::write::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())
+        super::super::write::write_project_tree(directory.path(), &document, &BTreeMap::new())
             .expect("write project");
         let source_path = super::super::read::locate_page_source(directory.path(), page_id)
             .expect("locate page source");
@@ -524,8 +564,13 @@ mod tests {
         super::super::read::read_project_tree(directory.path()).expect("repaired registry loads");
     }
 
+    /// An index key that is not an asset id is refused. In source, an `asset`
+    /// that is not an id names a file by its project path (spec 0015 R1), so
+    /// the same text there is a link to a file the project lacks: the edit
+    /// is written as typed, the image shows a placeholder, and the edit's
+    /// diagnostics say so (R6).
     #[test]
-    fn invalid_asset_ids_in_valid_json_are_rejected_before_source_is_written() {
+    fn invalid_asset_ids_in_the_index_are_rejected_and_in_source_are_paths() {
         let (directory, source_path) = project();
         let original = fs::read_to_string(&source_path).expect("source");
         let invalid_asset = "OKUCWRFB73B2XMEHY2MVAS5W34";
@@ -554,10 +599,28 @@ mod tests {
             ),
         );
         assert_ne!(source, original);
-        let error = apply_project_source_edit(directory.path(), &source_path, &source)
-            .expect_err("invalid image reference");
-        assert!(error.to_string().contains("scene.nodes"));
-        assert_eq!(fs::read_to_string(&source_path).expect("source"), original);
+        let (edit, diagnostics) =
+            apply_project_source_edit_with_diagnostics(directory.path(), &source_path, &source)
+                .expect("a path to a missing file");
+        assert_eq!(fs::read_to_string(&source_path).expect("source"), source);
+        let codes: Vec<_> = diagnostics
+            .iter()
+            .map(|finding| (finding.code, finding.file.as_deref()))
+            .collect();
+        assert_eq!(
+            codes,
+            [("ref.missing_asset", Some(invalid_asset))],
+            "{diagnostics:#?}"
+        );
+        let linked: Vec<_> = edit
+            .document
+            .asset_library
+            .iter()
+            .filter(|(_, asset)| asset.path.as_deref() == Some(invalid_asset))
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(linked.len(), 1, "{:?}", edit.document.asset_library);
+        assert!(!edit.assets.contains_key(&linked[0]), "nothing was read");
     }
 
     #[test]
@@ -679,7 +742,7 @@ mod tests {
                 fs::read_to_string(&source_path).expect("authored source"),
                 *source
             );
-            super::super::write::write_legacy_project_tree(directory.path(), &edit.document, &edit.assets)
+            super::super::write::write_project_tree(directory.path(), &edit.document, &edit.assets)
                 .expect("save regenerated document");
             assert_eq!(fs::read(&ids_path).expect("saved sidecar"), bytes);
         }

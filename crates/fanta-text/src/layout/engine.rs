@@ -17,6 +17,10 @@ use skia_safe::{
         TextStyle as SkTextStyle,
     },
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 /// Paragraph-level layout controls beyond wrap width + alignment — the Figma
 /// text-node properties that must be baked into the Skia `ParagraphStyle` /
@@ -55,6 +59,8 @@ pub struct LayoutOptions {
 pub struct LayoutEngine {
     fonts: FontCollection,
     resolver: FontResolver,
+    /// The generation of the project faces `fonts` was last given.
+    collection_project_fonts: Arc<AtomicU64>,
 }
 
 impl LayoutEngine {
@@ -73,6 +79,9 @@ impl LayoutEngine {
     ///   "Adobe Clean" still wins), and as the fallback manager it shapes glyphs
     ///   no listed family covers (emoji, CJK).
     ///
+    /// The fonts open projects registered join between the two when the
+    /// engine next lays text out (see [`crate::register_project_fonts`]).
+    ///
     /// Net behavior: the resolution chain in [`FontResolver::resolve_families`]
     /// — installed font if present, else a bundled/downloaded face for the
     /// requested family, else the Source substitute for a proprietary family,
@@ -88,7 +97,11 @@ impl LayoutEngine {
         // The default manager resolves all other families and is also the
         // fallback manager for glyphs no listed family covers.
         fonts.set_default_font_manager(font_mgr, None);
-        Self { fonts, resolver }
+        Self {
+            fonts,
+            resolver,
+            collection_project_fonts: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     /// Epoch of the mutable font provider used by this engine and its clones.
@@ -111,7 +124,11 @@ impl LayoutEngine {
         fonts.set_asset_font_manager(Some(provider.clone()));
         fonts.set_default_font_manager(provider, None);
         fonts.disable_font_fallback();
-        Ok(Self { fonts, resolver })
+        Ok(Self {
+            fonts,
+            resolver,
+            collection_project_fonts: Arc::new(AtomicU64::new(0)),
+        })
     }
 
     pub fn supports_family(&self, family: &str) -> bool {
@@ -176,6 +193,23 @@ impl LayoutEngine {
         align: Align,
         options: &LayoutOptions,
     ) -> TextLayout {
+        let project_fonts = self.resolver.sync_project_fonts();
+        if self
+            .collection_project_fonts
+            .swap(project_fonts, Ordering::AcqRel)
+            != project_fonts
+        {
+            let mut fonts = self.fonts.clone();
+            // Skia probes this slot after the asset manager and before the
+            // default one: project faces win over installed fonts of the same
+            // family, and when no family resolves, the last resort stays a
+            // bundled face, as when project faces shared the asset provider.
+            fonts.set_test_font_manager(self.resolver.project_font_manager());
+            // The collection memoizes typeface lookups and shaped paragraphs
+            // by family name, so a family the project faces now provide, or
+            // stopped providing, would keep resolving to what it got before.
+            fonts.clear_caches();
+        }
         let mut para_style = ParagraphStyle::new();
         para_style.set_text_align(align.to_sk());
         if let Some(limit) = options.max_lines {

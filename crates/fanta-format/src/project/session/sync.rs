@@ -215,7 +215,13 @@ impl WorkspaceSession {
             if !self.artifacts.contains_key(id) {
                 continue;
             }
-            self.open_artifact(id.clone())?;
+            match self.open_artifact(id.clone()) {
+                Ok(_) => {}
+                Err(SessionError::NeedsFullReader(_)) => {
+                    return Ok(IncrementalDocApply::RequiresFullReload);
+                }
+                Err(error) => return Err(error),
+            }
             let session = self.open.get(id).ok_or(SessionError::NotOpen)?;
             if matches!(
                 session.state,
@@ -560,7 +566,7 @@ mod tests {
             ComponentDef::new(component_id, master_root, "Button"),
         );
 
-        crate::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())
+        crate::write_project_tree(directory.path(), &document, &BTreeMap::new())
             .expect("project files");
         let mut session = WorkspaceSession::open(directory.path()).expect("project session");
         let report = ApplyReport {

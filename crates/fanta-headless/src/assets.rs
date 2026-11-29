@@ -12,7 +12,7 @@ use std::sync::{PoisonError, RwLock, Weak};
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
-use fanta_doc::AssetId;
+use fanta_doc::{AssetId, Doc, NodeData};
 #[cfg(feature = "render")]
 use fanta_render::{AssetResolver, DecodeListener, DecodedImage, LevelLookup, LeveledImage};
 
@@ -39,6 +39,77 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<image::RgbaImage> {
     );
     // `into_rgba8` moves an RGBA8 decode instead of cloning it.
     Ok(reader()?.decode()?.into_rgba8())
+}
+
+/// Give each image the project links by path (ADR 0033) the pixel size its
+/// file's header gives. A source may leave `natural_size` out, and the
+/// loader then has only the node's own size to go by (spec 0015 R4); a
+/// linked file can also change behind the document. An image whose file
+/// does not decode keeps its size, and the returned findings name it (R6).
+pub fn refresh_linked_image_sizes(
+    doc: &mut Doc,
+    assets: &BTreeMap<AssetId, Vec<u8>>,
+) -> Vec<fanta_format::SourceDiagnostic> {
+    let mut sizes = Vec::new();
+    let mut findings = Vec::new();
+    let ids: Vec<_> = doc
+        .scene
+        .roots()
+        .iter()
+        .flat_map(|root| doc.scene.descendants_of(*root))
+        .collect();
+    for id in ids {
+        let Some(node) = doc.scene.get(id) else {
+            continue;
+        };
+        let NodeData::Bitmap(bitmap) = &node.data else {
+            continue;
+        };
+        let (Some(path), Some(bytes)) = (
+            doc.asset_library
+                .get(&bitmap.asset)
+                .and_then(|asset| asset.path.as_deref()),
+            assets.get(&bitmap.asset),
+        ) else {
+            continue;
+        };
+        match header_size(bytes) {
+            Ok(size) if size != bitmap.natural_size => sizes.push((id, size)),
+            Ok(_) => {}
+            Err(error) => findings.push(
+                fanta_format::SourceDiagnostic::error(
+                    fanta_format::ASSET_DAMAGED,
+                    format!(
+                        "{path} does not decode as an image ({error:#}); {id} \"{}\" shows a placeholder",
+                        node.name
+                    ),
+                )
+                .in_file(path)
+                .for_node(id.to_string()),
+            ),
+        }
+    }
+    for (id, size) in sizes {
+        if let Some(node) = doc.scene.get_mut(id)
+            && let NodeData::Bitmap(bitmap) = &mut node.data
+        {
+            bitmap.natural_size = size;
+        }
+    }
+    findings
+}
+
+/// The pixel size an image's header gives, within [`MAX_IMAGE_PIXELS`].
+fn header_size(bytes: &[u8]) -> Result<[u32; 2]> {
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_dimensions()?;
+    anyhow::ensure!(width > 0 && height > 0, "the image has no pixels");
+    anyhow::ensure!(
+        u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS,
+        "the image is {width} x {height} pixels; the limit is {MAX_IMAGE_PIXELS} pixels"
+    );
+    Ok([width, height])
 }
 
 /// Somewhere an edit batch can ingest images and, when the batch fails, take

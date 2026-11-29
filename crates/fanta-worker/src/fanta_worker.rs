@@ -956,7 +956,7 @@ mod tests {
             .as_array()
             .expect("files")
             .iter()
-            .find(|file| file["path"] == "pages/home/nodes.json")
+            .find(|file| file["path"] == "pages/home/page.fnx")
             .expect("the commented page changed");
         assert_eq!(page_file["status"], "modified");
         let source = base64::engine::general_purpose::STANDARD
@@ -1026,7 +1026,7 @@ mod tests {
                 file["status"] == "added"
                     && file["path"]
                         .as_str()
-                        .is_some_and(|path| path.ends_with("/page.svg"))
+                        .is_some_and(|path| path.ends_with("/page.fnx"))
             })
             .expect("the created page is a new source");
         let source = base64::engine::general_purpose::STANDARD
@@ -1135,7 +1135,7 @@ mod tests {
             .find(|file| {
                 file["path"]
                     .as_str()
-                    .is_some_and(|path| path.ends_with("/page.svg"))
+                    .is_some_and(|path| path.ends_with("/page.fnx"))
             })
             .and_then(|file| file["content_b64"].as_str())
             .map(|content| {

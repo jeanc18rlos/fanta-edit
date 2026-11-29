@@ -39,7 +39,9 @@
 //! 4. **Opt-in external font directories** from `FANTA_FONT_DIRS`, registered by
 //!    their embedded family names. This lets a fidelity run point at local fonts
 //!    that are not installed system-wide, for example an exact `Source Sans Pro`
-//!    copy used by an imported `.fig`.
+//!    copy used by an imported `.fig`. The `fonts/` folder of an open project is
+//!    registered by family name too, for every resolver in the process while
+//!    the project is open ([`register_project_fonts`]).
 //! 5. **A known-proprietary → open substitute** for families we can't legally
 //!    obtain. **Adobe Clean → Source Sans 3**, **Adobe Clean Serif → Source
 //!    Serif 4**, **Adobe Clean / monospace code → Source Code Pro**. These are
@@ -60,7 +62,6 @@
 mod bundled;
 #[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
 mod download;
-#[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
 mod external;
 mod generic;
 mod resolver;
@@ -70,6 +71,7 @@ pub use bundled::{
     INTER_FAMILY, SOURCE_CODE_FAMILY, SOURCE_SANS_FAMILY, SOURCE_SERIF_FAMILY,
     bundled_family_names, bundled_font_files, bundled_preview_bytes,
 };
+pub use external::{ProjectFontReport, ProjectFonts, register_project_fonts};
 pub use generic::GenericFamily;
 pub use resolver::{
     FontCoverageError, FontGenerationObserver, FontRegistration, FontRegistrationError,

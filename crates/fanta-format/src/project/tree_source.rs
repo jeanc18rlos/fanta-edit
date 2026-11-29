@@ -38,6 +38,31 @@ impl TreeSource<'_> {
         }
     }
 
+    /// Read the file at `relative` inside the project at `root`. `Ok(None)`
+    /// when a symlink takes it outside the project, which is never read
+    /// (spec 0015 R3). An in-memory map has no links.
+    pub(crate) fn read_contained(
+        &self,
+        root: &Path,
+        relative: &Path,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        match self {
+            TreeSource::Dir => {
+                let root = std::fs::canonicalize(root)?;
+                let path = std::fs::canonicalize(root.join(relative))?;
+                if !path.starts_with(&root) {
+                    return Ok(None);
+                }
+                // Reading a pipe or a device would block or never end.
+                if !std::fs::metadata(&path)?.is_file() {
+                    return Err(std::io::Error::other("it is not a file"));
+                }
+                std::fs::read(path).map(Some)
+            }
+            TreeSource::Mem(_) => self.read(&root.join(relative)).map(Some),
+        }
+    }
+
     pub(crate) fn exists(&self, path: &Path) -> bool {
         match self {
             TreeSource::Dir => path.exists(),

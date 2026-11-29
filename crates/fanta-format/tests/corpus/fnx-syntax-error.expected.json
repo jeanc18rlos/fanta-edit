@@ -1,0 +1,13 @@
+[
+  {
+    "code": "design.unavailable",
+    "file": "pages/home",
+    "severity": "error"
+  },
+  {
+    "code": "parse.fnx",
+    "file": "pages/home/page.fnx",
+    "line": 8,
+    "severity": "error"
+  }
+]

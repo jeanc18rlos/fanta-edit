@@ -1,8 +1,10 @@
-//! The plain-web-files project format (spec 0007, ADR 0027): one CSS-first
-//! SVG per page and per component, all styling in `design.css` (with
-//! `var(--token)` wherever the design binds a variable), variables and modes
-//! in `tokens.css`, a dependency-free HTML+JS viewer, and the shared JSON
-//! sidecars. No `.fnx`, no `.fss`, no WebAssembly, no build step.
+//! The plain-web-files format (spec 0007): one CSS-first SVG per page and per
+//! component, all styling in `design.css` (with `var(--token)` wherever the
+//! design binds a variable), variables and modes in `tokens.css`, a
+//! dependency-free HTML+JS viewer, and the shared JSON sidecars. No `.fnx`,
+//! no `.fss`, no WebAssembly, no build step. It is the web export, written
+//! outside the project (spec 0015 R14); a project saved in this format by an
+//! earlier build is still read and converts to FNX on its next save (R11).
 //!
 //! The SVG and CSS are the readable projection of structure and styling;
 //! `nodes.json` beside each SVG carries the complete node records, so the
@@ -49,10 +51,13 @@ use super::layout::{
 use super::diagnostic::SourceDiagnostic;
 use super::media::{ASSET_INDEX_FILE, asset_index_bytes, sniff_media};
 #[cfg(feature = "native")]
-use super::write::{WriteReport, sync_project_files};
 use super::write::{
-    ProjectedFiles, design_grouping, project_asset_files, project_design_headers,
-    project_doc_singletons, project_loose_nodes,
+    WriteReport, linked_asset_files, sync_project_files, unavailable_designs, unverified_assets,
+    with_absent_links_stored,
+};
+use super::write::{
+    ProjectedFiles, design_grouping, linked_asset_paths, managed_assets, project_asset_files,
+    project_design_headers, project_doc_singletons, project_loose_nodes, write_linked_paths,
 };
 
 pub(crate) const PAGE_SVG: &str = "page.svg";
@@ -146,10 +151,11 @@ pub struct WebProjection {
 }
 
 /// Write `doc` to `dir` in the web format, through the same transactional
-/// sync as the legacy FNX writer (locking, symlink defense, stale pruning —
-/// which also removes `.fnx`/`.fss` files when converting a project in
-/// place). `render` supplies what the pure projection cannot compute; with
-/// `None`, nodes that need it draw nothing and the report says so.
+/// sync as the project writer (locking, symlink defense, stale pruning, which
+/// would also remove `.fnx` sources: never point it at a project). The web
+/// export writes it outside the project (spec 0015 R14). `render` supplies
+/// what the pure projection cannot compute; with `None`, nodes that need it
+/// draw nothing and the report says so.
 #[cfg(feature = "native")]
 pub fn write_web_project_tree(
     dir: &Path,
@@ -158,31 +164,26 @@ pub fn write_web_project_tree(
     render: Option<&dyn WebRenderSource>,
     warnings: &[SourceDiagnostic],
 ) -> Result<(WriteReport, WebReport)> {
-    let asset_hrefs = asset_hrefs(assets);
-    let projection = web_project_files(doc, &asset_hrefs, render, warnings)?;
+    let doc = with_absent_links_stored(dir, doc, assets);
+    let asset_hrefs = asset_hrefs(&doc, assets);
+    let projection = web_project_files(&doc, &asset_hrefs, render, warnings)?;
     let mut files = projection.files;
+    let managed = managed_assets(&doc, assets);
     files.insert(
         PathBuf::from(ASSETS_DIR).join(ASSET_INDEX_FILE),
-        Arc::new(asset_index_bytes(assets)?),
+        Arc::new(asset_index_bytes(&managed)?),
     );
-    let asset_files = project_asset_files(assets, None)?;
-    // Designs the load left out are not in `doc`. Their files are not stale:
-    // they are what the user has to repair (spec 0009 R11).
-    let unavailable: Vec<PathBuf> = warnings
-        .iter()
-        .filter(|finding| finding.code == super::diagnostic::DESIGN_UNAVAILABLE)
-        .filter_map(|finding| finding.file.as_deref().map(PathBuf::from))
-        .collect();
-    if let Some(taken) = files
-        .keys()
-        .find(|path| unavailable.iter().any(|design| path.starts_with(design)))
-    {
-        return Err(FormatError::InvalidProjectTree(format!(
-            "{} would overwrite a design that could not be loaded; repair its files or rename the new design",
-            taken.display()
-        )));
-    }
-    let write = sync_project_files(dir, &files, &asset_files, None, &unavailable)?;
+    let asset_files = project_asset_files(&managed, None)?;
+    let mut kept = unavailable_designs(&files, warnings)?;
+    kept.extend(linked_asset_files(&doc, assets).into_keys());
+    let write = sync_project_files(
+        dir,
+        &files,
+        &asset_files,
+        None,
+        &kept,
+        &unverified_assets(warnings),
+    )?;
     Ok((write, projection.report))
 }
 
@@ -200,29 +201,61 @@ pub fn emit_web_project_tree(
     render: Option<&dyn WebRenderSource>,
     warnings: &[SourceDiagnostic],
 ) -> Result<(BTreeMap<PathBuf, Arc<Vec<u8>>>, WebReport)> {
-    let asset_hrefs = asset_hrefs(assets);
+    let asset_hrefs = asset_hrefs(doc, assets);
     let projection = web_project_files(doc, &asset_hrefs, render, warnings)?;
     let mut files = projection.files;
+    let managed = managed_assets(doc, assets);
     files.insert(
         PathBuf::from(ASSETS_DIR).join(ASSET_INDEX_FILE),
-        Arc::new(asset_index_bytes(assets)?),
+        Arc::new(asset_index_bytes(&managed)?),
     );
-    for (path, bytes) in project_asset_files(assets, None)? {
+    for (path, bytes) in project_asset_files(&managed, None)? {
         files.insert(path, Arc::new(bytes.to_vec()));
     }
     Ok((files, projection.report))
 }
 
-/// `assets/<family>/<id>.<ext>` for every asset — the same naming
-/// [`project_asset_files`] uses, as href strings for `<image>` elements.
-pub(crate) fn asset_hrefs(assets: &BTreeMap<AssetId, Vec<u8>>) -> BTreeMap<AssetId, String> {
-    assets
+/// The href of each image, as `<image>` elements give it: a file the design
+/// links by project path at that path (ADR 0033), and every other asset at
+/// `assets/<family>/<id>.<ext>`, the naming [`project_asset_files`] uses. A
+/// link that may not be read has none.
+pub(crate) fn asset_hrefs(
+    doc: &Doc,
+    assets: &BTreeMap<AssetId, Vec<u8>>,
+) -> BTreeMap<AssetId, String> {
+    let mut hrefs: BTreeMap<AssetId, String> = assets
         .iter()
         .map(|(id, bytes)| {
             let (family, ext) = sniff_media(bytes);
             (*id, format!("{ASSETS_DIR}/{family}/{id}.{ext}"))
         })
-        .collect()
+        .collect();
+    for (id, asset) in &doc.asset_library {
+        if let Some(path) = asset.path.as_deref().and_then(super::media::linked_path) {
+            hrefs.insert(*id, linked_href(&path));
+        }
+    }
+    hrefs
+}
+
+/// The URL of a linked file relative to the project root, where the viewer's
+/// page is. Each segment is percent-encoded, so a name with spaces, `#` or
+/// quotes stays one path and one attribute value.
+pub(crate) fn linked_href(path: &Path) -> String {
+    let mut href = String::new();
+    for (index, segment) in path.components().enumerate() {
+        if index > 0 {
+            href.push('/');
+        }
+        for byte in segment.as_os_str().to_string_lossy().bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                href.push(char::from(byte));
+            } else {
+                href.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    href
 }
 
 /// The complete in-memory web projection: every non-asset file the tree
@@ -236,6 +269,7 @@ pub fn web_project_files(
 ) -> Result<WebProjection> {
     let resolved = resolve_export_bindings(doc);
     let grouping = design_grouping(doc)?;
+    let linked = linked_asset_paths(doc)?;
     let mut files = ProjectedFiles::new();
 
     let mut manifest = ProjectManifest::for_doc(doc);
@@ -268,7 +302,7 @@ pub fn web_project_files(
             .unwrap_or("Untitled")
             .to_owned();
         let nodes = grouping.page_nodes.get(slug).map_or(&[][..], Vec::as_slice);
-        design_nodes_json(&mut files, doc, &design_dir, nodes)?;
+        design_nodes_json(&mut files, doc, &design_dir, nodes, &linked)?;
         let report = emit_design(
             doc,
             &resolved,
@@ -299,7 +333,7 @@ pub fn web_project_files(
         .collect();
     for (cdir, nodes) in &grouping.comp_nodes {
         let design_dir = PathBuf::from(COMPONENTS_DIR).join(cdir);
-        design_nodes_json(&mut files, doc, &design_dir, nodes)?;
+        design_nodes_json(&mut files, doc, &design_dir, nodes, &linked)?;
         let Some(root) = root_of_dir.get(cdir).copied() else {
             continue;
         };
@@ -391,12 +425,14 @@ pub fn web_project_files(
 
 /// `nodes.json` beside a design's SVG: the complete record of every node in
 /// the design, keyed by the persisted (serde) id form, in sorted key order.
-/// This is what makes the format lossless while the SVG/CSS subset grows.
+/// This is what makes the format lossless while the SVG/CSS subset grows. A
+/// linked asset is written as its path, as in FNX source.
 fn design_nodes_json(
     files: &mut ProjectedFiles,
     doc: &Doc,
     design_dir: &Path,
     nodes: &[NodeId],
+    linked: &BTreeMap<String, String>,
 ) -> Result<()> {
     let mut table = serde_json::Map::new();
     for id in nodes {
@@ -406,6 +442,7 @@ fn design_nodes_json(
             .ok_or_else(|| FormatError::InvalidProjectTree(format!("node {id} vanished")))?;
         let mut value = serde_json::to_value(node)?;
         crate::project::read::repair_non_finite_geometry(&mut value);
+        write_linked_paths(&mut value, linked);
         table.insert(json_key(id)?, value);
     }
     files.insert(

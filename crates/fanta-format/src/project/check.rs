@@ -15,13 +15,17 @@ use serde_json::Value;
 
 use super::diagnostic::{
     DESIGN_UNAVAILABLE, ID_DUPLICATE, LOAD_FAILED, MANIFEST_FILE_MISSING, PARSE_CONFLICT_MARKER, PARSE_CSS,
-    PARSE_JSON, PARSE_SVG, RECORD_NO_ELEMENT, REF_MISSING_ASSET, REF_MISSING_COMPONENT,
+    PARSE_FNX, PARSE_JSON, PARSE_SVG, RECORD_NO_ELEMENT, REF_MISSING_ASSET, REF_MISSING_COMPONENT,
     SourceDiagnostic, SourceSeverity,
 };
-use super::layout::{ASSETS_DIR, COMPONENTS_DIR, DOC_DIR, FANTA_JSON, PAGES_DIR, json_key};
-use super::read::read_project_tree_with_warnings;
+use super::layout::{
+    ASSETS_DIR, COMPONENTS_DIR, DEF_JSON, DOC_DIR, FANTA_JSON, MASTER_FNX, PAGE_FNX, PAGES_DIR,
+    ProjectManifest, STORAGE_WEB, json_key,
+};
+use super::read::{read_project_tree_with_source_identities, without_project_path};
+use super::tree_source::TreeSource;
 use super::web::{DESIGN_CSS, asset_hrefs, web_project_files};
-use super::web_read::first_attributes;
+use super::web_read::{first_attributes, holds_fnx_source};
 
 const NODES_JSON: &str = "nodes.json";
 const ASSET_INDEX: &str = "assets/index.json";
@@ -37,8 +41,9 @@ pub fn check_project(dir: &Path) -> Result<Vec<SourceDiagnostic>> {
     }
     let mut findings = Vec::new();
     let files = source_files(dir)?;
-    // Design SVG text by name, to say where a node's element is.
-    let mut svgs = BTreeMap::new();
+    let web = web_storage(dir);
+    // Design SVG and FNX text by name, to say where a node's element is.
+    let mut sources = BTreeMap::new();
     for (name, path) in &files {
         // Assets and anything else that is not text have nothing to parse.
         let Ok(text) = fs::read_to_string(path) else {
@@ -48,33 +53,43 @@ pub fn check_project(dir: &Path) -> Result<Vec<SourceDiagnostic>> {
         if name == ASSET_INDEX {
             check_asset_index(dir, &text, &mut findings);
         }
-        if name.ends_with(".svg") {
-            svgs.insert(name.clone(), text);
+        if name.ends_with(".svg") || name.ends_with(".fnx") {
+            sources.insert(name.clone(), text);
         }
     }
-    check_design_records(dir, &files, &mut findings);
+    check_design_records(dir, &files, web, &mut findings);
 
     let broken = findings
         .iter()
         .any(|finding| finding.severity == SourceSeverity::Error);
-    match read_project_tree_with_warnings(dir) {
-        Ok((doc, assets, warnings)) => {
-            // After a file error the loader's own reports are its echoes
+    // The editor's load: a design that does not parse or decode is left out
+    // and the rest opens (spec 0015 A9).
+    match read_project_tree_with_source_identities(dir) {
+        Ok((doc, assets, evidence)) => {
+            // After a file error the loader's other reports are its echoes
             // (a conflict marker read as a declaration), so they would only
-            // bury the cause.
-            if !broken {
-                findings.extend(warnings);
-            }
-            check_references(&doc, &assets, &svgs, &mut findings)?;
-            if !broken {
-                check_projection(dir, &doc, &assets, &svgs, &mut findings)?;
+            // bury the cause. Which designs it left out is not an echo.
+            findings.extend(
+                evidence
+                    .warnings
+                    .into_iter()
+                    .filter(|finding| !broken || finding.code == DESIGN_UNAVAILABLE),
+            );
+            let left_out = left_out_components(&evidence.unavailable);
+            check_references(&doc, &assets, &sources, &left_out, &mut findings)?;
+            // Only web storage has a projection on disk to compare with.
+            if !broken && web {
+                check_projection(dir, &doc, &assets, &sources, &mut findings)?;
             }
         }
         // A load that fails after a file error is that error's consequence.
         Err(_) if broken => {}
         Err(error) => findings.push(SourceDiagnostic::error(
             LOAD_FAILED,
-            format!("the project does not load: {error}"),
+            format!(
+                "the project does not load: {}",
+                without_project_path(dir, &error.to_string())
+            ),
         )),
     }
 
@@ -111,15 +126,16 @@ pub(crate) fn unparsable_designs(dir: &Path) -> Result<(BTreeSet<PathBuf>, Vec<S
     let mut unavailable = BTreeSet::new();
     let mut findings = Vec::new();
     let files = source_files(dir)?;
+    let web = web_storage(dir);
     // A design whose records file is gone cannot be read either.
     let mut without_records = Vec::new();
-    check_design_records(dir, &files, &mut without_records);
+    check_design_records(dir, &files, web, &mut without_records);
     for finding in without_records {
         let Some(design_name) = finding
             .file
             .as_deref()
-            .and_then(|file| file.strip_suffix("/nodes.json"))
-            .map(str::to_owned)
+            .and_then(|file| file.rsplit_once('/'))
+            .map(|(design_name, _)| design_name.to_owned())
         else {
             continue;
         };
@@ -137,18 +153,29 @@ pub(crate) fn unparsable_designs(dir: &Path) -> Result<(BTreeSet<PathBuf>, Vec<S
         };
         let mut found = Vec::new();
         check_file(&name, &text, &mut found);
-        found.retain(|finding| finding.code.starts_with("parse."));
+        // The loader refuses FNX source that repeats an explicit id; it reads
+        // past a repeated SVG id.
+        found.retain(|finding| {
+            finding.code.starts_with("parse.")
+                || (finding.code == ID_DUPLICATE && name.ends_with(".fnx"))
+        });
         let (Some(design), Some((design_name, file))) = (path.parent(), name.rsplit_once('/'))
         else {
             continue;
         };
         // Only the files a design cannot be read without. A damaged id
-        // sidecar of a legacy project, for one, is rebuilt on load.
-        let needed = matches!(
-            file,
-            "page.json" | "def.json" | "nodes.json" | "page.svg" | "page.css" | "master.svg" | "master.css"
-        );
-        if found.is_empty() || !needed {
+        // sidecar, for one, is rebuilt on load, and the loader reads the SVG
+        // and CSS only in web storage. A source the loader finds is read
+        // whatever the storage, and FNX source is read alone.
+        let needed = || match file {
+            "page.json" | "def.json" | PAGE_FNX | MASTER_FNX => true,
+            "nodes.json" => !holds_fnx_source(&TreeSource::Dir, design),
+            "page.svg" | "page.css" | "master.svg" | "master.css" => {
+                web && !holds_fnx_source(&TreeSource::Dir, design)
+            }
+            _ => false,
+        };
+        if found.is_empty() || !needed() {
             continue;
         }
         findings.extend(found);
@@ -157,6 +184,18 @@ pub(crate) fn unparsable_designs(dir: &Path) -> Result<(BTreeSet<PathBuf>, Vec<S
         }
     }
     Ok((unavailable, findings))
+}
+
+/// Whether the project keeps its designs as web files (spec 0007), which the
+/// loader then reads beside the records. An unreadable manifest counts as
+/// web storage, so every file a design could need is required.
+fn web_storage(dir: &Path) -> bool {
+    // Not `read_manifest`: its transaction recovery takes the project lock,
+    // which the writer already holds when it calls `unparsable_designs`.
+    fs::read_to_string(dir.join(FANTA_JSON))
+        .ok()
+        .and_then(|text| serde_json::from_str::<ProjectManifest>(&text).ok())
+        .is_none_or(|manifest| manifest.storage.as_deref() == Some(STORAGE_WEB))
 }
 
 fn design_unavailable(design_name: &str) -> SourceDiagnostic {
@@ -193,7 +232,7 @@ fn source_files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
                 }
                 let checked = matches!(
                     path.extension().and_then(|extension| extension.to_str()),
-                    Some("json" | "svg" | "css")
+                    Some("json" | "svg" | "css" | "fnx")
                 ) && path.file_name().is_some_and(|file| file != "map.json");
                 if checked && let Ok(relative) = path.strip_prefix(dir) {
                     let name = relative.to_string_lossy().replace('\\', "/");
@@ -227,6 +266,8 @@ fn check_file(name: &str, text: &str, findings: &mut Vec<SourceDiagnostic>) {
         }
     } else if name.ends_with(".svg") {
         check_svg(name, text, findings);
+    } else if name.ends_with(".fnx") {
+        check_fnx(name, text, findings);
     } else if name.ends_with(".css")
         && let Some((offset, problem)) = css_problem(text)
     {
@@ -296,6 +337,46 @@ fn check_svg(name: &str, text: &str, findings: &mut Vec<SourceDiagnostic>) {
             .at_offset(text, offset),
         );
     }
+    duplicate_ids(name, text, seen, findings);
+}
+
+/// Syntax and duplicate explicit ids, which the loader refuses: it parses
+/// the file with the same parser.
+fn check_fnx(name: &str, text: &str, findings: &mut Vec<SourceDiagnostic>) {
+    let root = match fanta_fnx::parse_doc(text) {
+        Ok(root) => root,
+        Err(error) => {
+            let finding = SourceDiagnostic::error(
+                PARSE_FNX,
+                format!("{name}: its design is not loaded until this is repaired: {error}"),
+            )
+            .in_file(name);
+            findings.push(match error.position() {
+                Some((line, column)) => finding.at(line, column),
+                None => finding,
+            });
+            return;
+        }
+    };
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut pending = vec![&root];
+    while let Some(element) = pending.pop() {
+        if let Some(id) = element.attrs.get("id").and_then(Value::as_str) {
+            *seen.entry(id.to_owned()).or_default() += 1;
+        }
+        pending.extend(&element.children);
+    }
+    duplicate_ids(name, text, seen, findings);
+}
+
+/// An `id.duplicate` error for each id counted more than once, at its second
+/// `id="…"` in the file.
+fn duplicate_ids(
+    name: &str,
+    text: &str,
+    seen: BTreeMap<String, usize>,
+    findings: &mut Vec<SourceDiagnostic>,
+) {
     for (id, count) in seen {
         if count < 2 {
             continue;
@@ -373,53 +454,86 @@ fn check_asset_index(dir: &Path, text: &str, findings: &mut Vec<SourceDiagnostic
     }
 }
 
-/// A design folder (one holding `page.json` or `def.json`) without its
-/// `nodes.json` has lost its nodes: the SVG beside it is a view, not the
-/// record, and the load fails.
+/// A design folder (one holding `page.json` or `def.json`) without the file
+/// that holds its nodes has lost them, and the load fails: its FNX source,
+/// or `nodes.json` in web storage, where the SVG beside it is a view and not
+/// the record.
 fn check_design_records(
     dir: &Path,
     files: &[(String, PathBuf)],
+    web: bool,
     findings: &mut Vec<SourceDiagnostic>,
 ) {
     for (name, _) in files {
-        let Some(folder) = name
-            .strip_suffix("/page.json")
-            .or_else(|| name.strip_suffix("/def.json"))
-        else {
+        let (folder, source) = if let Some(folder) = name.strip_suffix("/page.json") {
+            (folder, PAGE_FNX)
+        } else if let Some(folder) = name.strip_suffix("/def.json") {
+            (folder, MASTER_FNX)
+        } else {
             continue;
         };
-        let records = format!("{folder}/{NODES_JSON}");
-        // A legacy design keeps its nodes in an `.fnx` source, or in a
-        // `nodes` folder before that.
-        let legacy = fs::read_dir(dir.join(folder)).is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                let path = entry.path();
-                path.extension().is_some_and(|extension| extension == "fnx")
-                    || path.file_name().is_some_and(|name| name == "nodes")
-            })
-        });
-        if !legacy && !files.iter().any(|(other, _)| *other == records) {
-            findings.push(
-                SourceDiagnostic::error(
-                    MANIFEST_FILE_MISSING,
-                    format!(
-                        "{records} is missing: it holds this design's nodes, and the SVG beside it cannot replace it"
-                    ),
-                )
-                .in_file(records),
-            );
+        let nodes_json = format!("{folder}/{NODES_JSON}");
+        // Either storage reads an FNX source, `nodes.json` or, in the oldest
+        // layout, a `nodes` folder, whichever the design has.
+        let held = files.iter().any(|(other, _)| *other == nodes_json)
+            || fs::read_dir(dir.join(folder)).is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    let path = entry.path();
+                    path.extension().is_some_and(|extension| extension == "fnx")
+                        || path.file_name().is_some_and(|name| name == "nodes")
+                })
+            });
+        if held {
+            continue;
         }
+        let finding = if web {
+            SourceDiagnostic::error(
+                MANIFEST_FILE_MISSING,
+                format!(
+                    "{nodes_json} is missing: it holds this design's nodes, and the SVG beside it cannot replace it"
+                ),
+            )
+            .in_file(nodes_json)
+        } else {
+            let source = format!("{folder}/{source}");
+            SourceDiagnostic::error(
+                MANIFEST_FILE_MISSING,
+                format!("{source} is missing: it holds this design's nodes"),
+            )
+            .in_file(source)
+        };
+        findings.push(finding);
     }
 }
 
+/// The ids of the components the load left out, in the bare form `def.json`
+/// holds. Their instances are not of a missing component: `design.unavailable`
+/// already says why they do not resolve.
+fn left_out_components(unavailable: &BTreeSet<PathBuf>) -> BTreeSet<String> {
+    unavailable
+        .iter()
+        .filter_map(|design| fs::read_to_string(design.join(DEF_JSON)).ok())
+        .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter_map(|def| Some(def.get("id")?.as_str()?.to_owned()))
+        .collect()
+}
+
 /// Instances of components and paints of assets the project does not hold.
+/// A file linked by path that the load could not read is the load's finding,
+/// which names the path.
 fn check_references(
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
-    svgs: &BTreeMap<String, String>,
+    sources: &BTreeMap<String, String>,
+    left_out: &BTreeSet<String>,
     findings: &mut Vec<SourceDiagnostic>,
 ) -> Result<()> {
-    let held: Vec<String> = assets.keys().map(json_key).collect::<Result<_>>()?;
+    let mut held: Vec<String> = assets.keys().map(json_key).collect::<Result<_>>()?;
+    for (id, asset) in &doc.asset_library {
+        if asset.path.is_some() {
+            held.push(json_key(id)?);
+        }
+    }
     let mut pending: Vec<NodeId> = doc.scene.roots().to_vec();
     while let Some(id) = pending.pop() {
         pending.extend_from_slice(doc.scene.children_of(Some(id)));
@@ -427,8 +541,12 @@ fn check_references(
             continue;
         };
         let display = id.to_string();
+        // An instance may name a variant set, which resolves to one of its
+        // variants.
         if let NodeData::Instance(instance) = &node.data
             && !doc.components.defs.contains_key(&instance.component)
+            && !doc.components.sets.contains_key(&instance.component)
+            && !left_out.contains(&json_key(&instance.component)?)
         {
             findings.push(locate_node(
                 SourceDiagnostic::error(
@@ -439,8 +557,9 @@ fn check_references(
                     ),
                 )
                 .for_node(&display),
-                svgs,
-            ));
+                id,
+                sources,
+            )?);
         }
         let mut painted = Vec::new();
         image_assets(&serde_json::to_value(node)?, &mut painted);
@@ -455,8 +574,9 @@ fn check_references(
                         ),
                     )
                     .for_node(&display),
-                    svgs,
-                ));
+                    id,
+                    sources,
+                )?);
             }
         }
     }
@@ -494,14 +614,23 @@ fn check_projection(
     dir: &Path,
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
-    svgs: &BTreeMap<String, String>,
+    sources: &BTreeMap<String, String>,
     findings: &mut Vec<SourceDiagnostic>,
 ) -> Result<()> {
-    let projection = web_project_files(doc, &asset_hrefs(assets), None, &[])?;
+    let projection = web_project_files(doc, &asset_hrefs(doc, assets), None, &[])?;
     for (path, bytes) in &projection.files {
         let name = path.to_string_lossy().replace('\\', "/");
         let design = name.starts_with(PAGES_DIR) || name.starts_with(COMPONENTS_DIR);
         if !design || !(name.ends_with(".svg") || name.ends_with(".css")) {
+            continue;
+        }
+        // A design a save already converted while another stayed web storage
+        // (spec 0015 R11) has no web files to compare.
+        if dir
+            .join(path)
+            .parent()
+            .is_some_and(|design| holds_fnx_source(&TreeSource::Dir, design))
+        {
             continue;
         }
         if !dir.join(path).is_file() {
@@ -509,14 +638,14 @@ fn check_projection(
                 SourceDiagnostic::warning(
                     MANIFEST_FILE_MISSING,
                     format!(
-                        "{name} is missing; the next save writes it again from nodes.json, without any hand edits it held"
+                        "{name} is missing, so the design loads from nodes.json without any hand edits it held; the next save writes it as FNX source"
                     ),
                 )
                 .in_file(name),
             );
             continue;
         }
-        let Some(on_disk) = svgs.get(&name) else {
+        let Some(on_disk) = sources.get(&name) else {
             continue;
         };
         let expected = String::from_utf8_lossy(bytes);
@@ -536,7 +665,7 @@ fn check_projection(
                 SourceDiagnostic::warning(
                     RECORD_NO_ELEMENT,
                     format!(
-                        "{id}: \"{label}\" has no element in {name}; removing an element does not delete the node, and the next save draws it again"
+                        "{id}: \"{label}\" has no element in {name}; removing an element does not delete the node, and the next save keeps it"
                     ),
                 )
                 .for_node(id)
@@ -554,18 +683,22 @@ fn element_ids(svg: &str) -> impl Iterator<Item = &str> {
         .filter_map(|rest| rest.split('"').next())
 }
 
-/// Point a finding about a node at its element, in whichever design draws it.
-fn locate_node(finding: SourceDiagnostic, svgs: &BTreeMap<String, String>) -> SourceDiagnostic {
-    let Some(id) = finding.node_id.clone() else {
-        return finding;
-    };
-    let needle = format!("id=\"{id}\"");
-    for (name, text) in svgs {
-        if let Some(offset) = text.find(&needle) {
-            return finding.in_file(name.clone()).at_offset(text, offset);
+/// Point a finding about a node at its element, in whichever design draws
+/// it: an SVG names the node by its prefixed id, FNX source by the bare one.
+fn locate_node(
+    finding: SourceDiagnostic,
+    node: NodeId,
+    sources: &BTreeMap<String, String>,
+) -> Result<SourceDiagnostic> {
+    let in_svg = format!("id=\"{node}\"");
+    let in_fnx = format!("id=\"{}\"", json_key(&node)?);
+    for (name, text) in sources {
+        let needle = if name.ends_with(".fnx") { &in_fnx } else { &in_svg };
+        if let Some(offset) = text.find(needle.as_str()) {
+            return Ok(finding.in_file(name.clone()).at_offset(text, offset));
         }
     }
-    finding
+    Ok(finding)
 }
 
 #[cfg(test)]
@@ -644,6 +777,22 @@ mod tests {
         assert_eq!(found, vec![(ID_DUPLICATE, Some(1))]);
         // A duplicate check that compares every pair takes minutes here.
         assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
+    }
+
+    #[test]
+    fn an_fnx_syntax_error_and_a_repeated_id_are_errors_with_a_line() {
+        assert_eq!(
+            codes("a.fnx", "<Frame name=\"a\">\n  <Text name=b />\n</Frame>\n"),
+            vec![(PARSE_FNX, Some(2))]
+        );
+        assert_eq!(
+            codes(
+                "a.fnx",
+                "<Frame id=\"a\">\n  <Text id=\"b\" />\n  <Text id=\"b\" />\n</Frame>\n"
+            ),
+            vec![(ID_DUPLICATE, Some(3))]
+        );
+        assert_eq!(codes("a.fnx", "<Frame id=\"a\">\n  <Text />\n</Frame>\n"), vec![]);
     }
 
     #[test]
