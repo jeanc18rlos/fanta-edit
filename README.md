@@ -95,6 +95,18 @@ Without the app, the same 15 tools run headlessly: `fanta-mcp <project-dir>`
 (built with `cargo build -p fanta-mcp`) serves them over stdio straight from the
 project directory, saving each edit to disk.
 
+## From design to code
+
+The current source, not yet the Public Alpha build, takes a design further.
+**Design › Export Website…** writes a static website that plays the prototype
+and its motion and asks visitors for a password. **Design › Export Code…**
+writes React components with a theme from the design's variables, Storybook
+stories and tests that compare the code with the engine's render of every
+story; `fanta-codegen` adds a React Native app with Expo. Both are exports
+written into the project's git-ignored `exports/`: the FNX stays the source.
+Run the generated code in the app's terminal (**View › Terminal**). See
+[From design to code](docs/fanta/design-to-code.md).
+
 ## Build from source
 
 ```sh

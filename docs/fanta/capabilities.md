@@ -589,8 +589,8 @@ toggling and the resolved picker, Detach/Undo and strict restart. See the
 [coverage report](../alpha/CAPABILITY_COVERAGE.md) for exact builds and limits.
 
 Implementation: [component actions](../../crates/fig_viewer/src/component_actions.rs),
-[component properties](../../crates/fig_viewer/src/component_properties.rs),
-[variants](../../crates/fig_viewer/src/variant_sets.rs), and
+[component properties](../../crates/fanta-headless/src/component_properties.rs),
+[variants](../../crates/fanta-headless/src/variant_sets.rs), and
 [variables](../../crates/fig_viewer/src/variables_workspace.rs).
 
 ## Motion, prototypes and design review
@@ -678,6 +678,21 @@ its full image; this does not establish clipped parent-frame export. General
 JPEG fidelity, advanced effects and broader batches remain format-specific
 checks, and higher quality can increase file size.
 
+**Design › Export Website…** and **Design › Export Code…** write the design
+open on the canvas, unsaved edits included, into the project's git-ignored
+`exports/`. Export Website writes a [website](website-export.md) that shows
+every page, plays the prototype and its motion, and asks visitors for a
+password on Vercel, Cloudflare Pages, Netlify (adapters not yet deployed) or
+a local preview; until spec 0016 Q1 is decided it needs a `fanta-runtime`
+build named by `FANTA_RUNTIME_DIR`. Export Code writes a React package: a
+Tailwind theme from the design's variables and modes, components by atomic
+level, screens, Storybook stories, the engine's golden render of every story
+and tests that compare the code with those renders. Its notice's **Open in
+Terminal** opens a shell in `exports/code/`. `fanta-codegen` also writes the
+React Native package with Expo. A rerun keeps the files edited since the
+last one. See [from design to code](design-to-code.md). Mounted app tests
+cover both actions; no installed build has run them.
+
 The built-in designer can inspect/edit the canvas, use project `fanta.md`
 instructions, prepare design assets, follow source edits and report agent
 activity. Plan/Review and editing modes have distinct write permissions. See
@@ -756,6 +771,8 @@ unchanged and the balance remained 338. Cold import restoration and other models
 remain unverified.
 
 Implementation: [export](../../crates/fig_viewer/src/export.rs),
+[website and code exports](../../crates/fanta/src/fanta/design_exports.rs),
+[code generator](../../crates/fanta-codegen/src/fanta_codegen.rs),
 [agent operations](../../crates/fig_viewer/src/agent_surface.rs),
 [live MCP tools](../../crates/fig_viewer/src/live_mcp.rs),
 [generation workspace](../../crates/fig_viewer/src/generation_workspace.rs), and
