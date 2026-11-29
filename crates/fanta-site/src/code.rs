@@ -81,7 +81,8 @@ pub fn export_code(
     check_location(project, output)?;
     let previous = previous_generation(output)?;
     let doc = document.doc();
-    let (registrations, fonts) = FontLibrary::new(options)?.embed(&requested_faces(doc)?)?;
+    let (registrations, fonts) =
+        FontLibrary::new(options, project)?.embed(&requested_faces(doc)?)?;
     let mut warnings = Vec::new();
     let codegen_options = Options {
         targets: targets.clone(),
@@ -895,6 +896,53 @@ mod tests {
             ["web/src/components/atoms/Chip/Chip.tsx"],
             "the edit stays the team's"
         );
+        Ok(())
+    }
+
+    /// Spec 0015 R9 and A4 for the code: the face the project's `fonts/`
+    /// folder provides ships in `theme/fonts/` with an `@font-face` rule, and
+    /// each package carries the image the design links by path.
+    #[test]
+    fn project_fonts_and_linked_media_reach_the_code() -> Result<()> {
+        let (project, photo) = crate::tests::fonts_and_media_project()?;
+        let output = tempfile::tempdir()?;
+        let report = generate(project.path(), output.path())?;
+        assert_eq!(
+            report
+                .fonts
+                .iter()
+                .map(|face| (face.family.as_str(), &face.source))
+                .collect::<Vec<_>>(),
+            [(
+                crate::tests::FAMILY,
+                &crate::FontSource::File {
+                    path: "fonts/Fixture.ttf".into()
+                }
+            )]
+        );
+        let files = snapshot(output.path())?;
+        let (font, _) = files
+            .iter()
+            .find(|(path, bytes)| path.starts_with("theme/fonts") && *bytes == crate::tests::FONT)
+            .context("the project's font file is in theme/fonts/")?;
+        let tokens = String::from_utf8_lossy(&files[Path::new("theme/tokens.css")]).into_owned();
+        assert!(
+            tokens.contains(&format!(
+                "font-family: '{}';\n  src: url(\"{}\");",
+                crate::tests::FAMILY,
+                font.strip_prefix("theme")?.display()
+            )),
+            "{tokens}"
+        );
+        for package in ["web", "native"] {
+            assert!(
+                files.iter().any(|(path, bytes)| {
+                    path.starts_with(Path::new(package).join("src/assets")) && *bytes == photo
+                }),
+                "{package} carries the linked photo: {:?}",
+                files.keys()
+            );
+        }
         Ok(())
     }
 

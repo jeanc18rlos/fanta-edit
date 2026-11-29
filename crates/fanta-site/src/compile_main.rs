@@ -16,7 +16,8 @@ struct Arguments {
     /// The bundle file to write, conventionally `program.fanta`. Missing parent
     /// directories are created.
     output: PathBuf,
-    /// Directory of font files that may be embedded in the bundle (repeatable).
+    /// Directory of font files that may be embedded in the bundle (repeatable),
+    /// searched after the fonts/ folder of the project.
     #[arg(long = "font-dir")]
     font_directories: Vec<PathBuf>,
     /// Render FAMILY with REPLACEMENT's faces, as FAMILY=REPLACEMENT (repeatable).
@@ -67,6 +68,9 @@ fn main() -> Result<()> {
                 face.family, face.weight
             );
         }
+    }
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
     }
     Ok(())
 }

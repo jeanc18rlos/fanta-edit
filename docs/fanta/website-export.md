@@ -37,13 +37,15 @@ script that reads them always match. The runtime files are copied from the
 runtime directory at export time.
 
 ```sh
-cargo run --locked -p fanta-site -- \
+cargo run --locked -p fanta-site --bin fanta-site -- \
   "/path/to/My Design" "/path/to/site-output" \
   --runtime "/path/to/Fanta-JS/packages/runtime" \
   --offline
 ```
 
 The project argument is the saved project directory containing `fanta.json`.
+The exporter opens it as Fanta does, so images the design links by path are
+embedded, and a file the loader refuses is a warning, not part of the site.
 The output must be empty or a previous Fanta website export. Re-exporting
 replaces generated files, removes obsolete page HTML and preserves other
 hosting files such as `CNAME`. Before writing anything, the exporter opens
@@ -51,9 +53,12 @@ every page and every flow's start frame in the native runtime: a flow whose
 start cannot be played fails the export and names the flow. The same project
 and runtime always give the same bytes.
 
-Text faces are embedded in the runtime bundle. Add repeatable
-`--font-dir "/path/to/licensed-fonts"` arguments for fonts you may publish, or
-`--substitute "Brand Font=Source Sans 3"` to choose a replacement. Without
+Text faces are embedded in the runtime bundle. The project's own `fonts/`
+folder comes first, read by the rules Fanta follows when it opens the project:
+a linked folder, a link to a file outside the project and a file over 32 MiB
+are left out. Add repeatable `--font-dir "/path/to/licensed-fonts"` arguments
+for other fonts you may publish, or `--substitute "Brand Font=Source Sans 3"`
+to choose a replacement. Without
 `--offline`, missing open-licensed fonts may be downloaded. Otherwise unavailable
 families use bundled substitutes; the export report identifies substitutions.
 If no embedded face can render the text, the exporter reports the missing
@@ -166,4 +171,7 @@ same input, refusal to overwrite an unrelated folder, and a `--basic-auth` run w
 `FANTA_SITE_PASSWORD` set that writes the password into no file. `node --test`
 runs the password check through each host's adapter and starts `serve.mjs`;
 `script/gate` runs both test files. The runtime's browser playback is tested
-in the `Fanta-JS` repository; the site viewer has no browser test here yet.
+in the `Fanta-JS` repository. `script/prove-share-flow --runtime <dir>` runs the
+share end to end on this computer only, since CI has no runtime: it exports
+both samples with `--basic-auth`, checks the password through `serve.mjs`, and
+clicks through each prototype in Chromium.

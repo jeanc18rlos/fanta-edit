@@ -9,7 +9,8 @@ starts, again when the page is loaded or polled after the project changed,
 and serves that temporary folder. Nothing is written into the project.
 `--exporter` takes a command line; the default is `$FANTA_SITE_BIN`, else
 `fanta-site` on PATH (build it with `cargo build -p fanta-site`). In a
-checkout, `--exporter "cargo run --locked -q -p fanta-site --"` works too.
+checkout, `--exporter "cargo run --locked -q -p fanta-site --bin fanta-site --"`
+works too.
 GET answers 404 for `.git/`, `.fanta/`, links that leave the export and
 folder listings.
 On top of the export (spec 0008 T3):
@@ -47,7 +48,10 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 # Not design sources: changes here do not call for a new export.
-SKIPPED_DIRECTORIES = {".git", ".fanta", "exports", "previews", "node_modules"}
+SKIPPED_DIRECTORIES = {".git", ".fanta"}
+# The same, at the project root only: a page or a component may be named
+# after one of them.
+SKIPPED_ROOT_DIRECTORIES = {"exports", "previews", "node_modules"}
 # Never served: git's own data and the snapshot store hold every past version
 # of the project, and no page needs them.
 PRIVATE_DIRECTORIES = {".git", ".fanta"}
@@ -145,9 +149,10 @@ def project_stamp(root: Path):
     files and folders, so that adding or removing a file moves it too."""
     stamp = 0
     for directory, directory_names, file_names in os.walk(root):
-        directory_names[:] = [
-            name for name in directory_names if name not in SKIPPED_DIRECTORIES
-        ]
+        skipped = SKIPPED_DIRECTORIES
+        if Path(directory) == root:
+            skipped = skipped | SKIPPED_ROOT_DIRECTORIES
+        directory_names[:] = [name for name in directory_names if name not in skipped]
         for path in [directory, *(os.path.join(directory, name) for name in file_names)]:
             try:
                 stamp = max(stamp, os.stat(path).st_mtime_ns)

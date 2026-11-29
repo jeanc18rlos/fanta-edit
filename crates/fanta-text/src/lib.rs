@@ -65,7 +65,7 @@ pub use font_resolver::{
     INTER_FAMILY, ProjectFontReport, ProjectFonts, SOURCE_CODE_FAMILY, SOURCE_SANS_FAMILY,
     SOURCE_SERIF_FAMILY,
     bundled_family_names, bundled_font_files, bundled_preview_bytes, font_family_names,
-    prewarm_font_downloads, register_project_fonts,
+    prewarm_font_downloads, read_project_fonts, register_project_fonts,
 };
 pub use layout::{
     LayoutEngine, LayoutOptions, LineMetrics, ShapedGlyph, ShapedGlyphError, ShapedGlyphRun,

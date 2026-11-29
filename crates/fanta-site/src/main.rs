@@ -23,7 +23,8 @@ struct Arguments {
     /// Built fanta-runtime package directory, containing dist/ and src/.
     #[arg(long, required_unless_present = "plain")]
     runtime: Option<PathBuf>,
-    /// Directory of font files that may be published with the site (repeatable).
+    /// Directory of font files that may be published with the site (repeatable),
+    /// searched after the fonts/ folder of the project.
     #[arg(long = "font-dir")]
     font_directories: Vec<PathBuf>,
     /// Render FAMILY with REPLACEMENT's faces, as FAMILY=REPLACEMENT (repeatable).
@@ -113,6 +114,9 @@ fn main() -> Result<()> {
                 face.family, face.weight
             );
         }
+    }
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
     }
     println!(
         "Runtime bundle: {} KiB.",

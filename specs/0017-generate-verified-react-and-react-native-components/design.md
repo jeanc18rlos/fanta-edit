@@ -290,9 +290,10 @@ then:
    offset in it, and the manifest hashes every file, goldens and fonts
    included.
 4. Resolve the faces the text uses with `FontLibrary` and `requested_faces`
-   (bundled faces, `--font-dir` files and, without `--offline`,
-   open-licensed downloads, as a shared website embeds them) and pass them
-   to `generate` as `Options::fonts`.
+   (the project's `fonts/` files by spec 0015's rules, `--font-dir` files,
+   bundled faces and, without `--offline`, open-licensed downloads, as a
+   shared website embeds them) and pass them to `generate` as
+   `Options::fonts`.
 
 `fanta_site::code::export_code(&HeadlessDocument, project, out, targets,
 &SiteOptions)` runs the same steps on a document already in memory.

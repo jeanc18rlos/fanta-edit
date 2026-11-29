@@ -135,6 +135,27 @@ class ServeProjectTest(unittest.TestCase):
         self.assertEqual(self.request('GET', '/'), 200)
         self.assertEqual(self.fetch('/fanta.json'), (200, b'{"edited": 2}'))
 
+    def test_exports_previews_and_node_modules_are_skipped_at_the_project_root_only(self):
+        for folder in ('exports', 'previews', 'node_modules', 'pages/exports', 'components/previews'):
+            (self.project / folder).mkdir(parents=True)
+
+        def stamp_after_writing(relative):
+            """The stamp once `relative` holds a file newer than any other."""
+            before = serve_project.project_stamp(self.project)
+            path = self.project / relative
+            path.write_text('changed')
+            later = before + 10_000_000_000
+            os.utime(path, ns=(later, later))
+            return before, serve_project.project_stamp(self.project)
+
+        for relative in ('exports/index.html', 'previews/claude-pane.png', 'node_modules/package.json'):
+            before, after = stamp_after_writing(relative)
+            self.assertEqual(after, before, relative)
+        # A page slugged "exports" and a component named "previews" are sources.
+        for relative in ('pages/exports/page.fnx', 'components/previews/master.fnx'):
+            before, after = stamp_after_writing(relative)
+            self.assertGreater(after, before, relative)
+
     def test_a_failed_export_leaves_the_previous_one_served(self):
         self.change_project('{"fail": true}')
         self.assertEqual(self.request('GET', '/'), 200)

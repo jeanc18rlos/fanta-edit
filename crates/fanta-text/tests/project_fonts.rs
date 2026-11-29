@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Barrier},
 };
 
-use fanta_text::{LayoutEngine, TextBuffer, TextStyle, register_project_fonts};
+use fanta_text::{LayoutEngine, TextBuffer, TextStyle, read_project_fonts, register_project_fonts};
 
 const FAMILY: &str = "Fanta Project Fixture";
 /// An original font of box glyphs for printable ASCII, built with fontTools'
@@ -134,6 +134,13 @@ fn project_fonts_reach_engines_built_before_the_project_opened() {
         ),
     ]);
     assert_eq!(unused, expected);
+    // Exports read the folder by the same rules, without registering it.
+    let (read, left_out) = read_project_fonts(&project);
+    assert_eq!(
+        read,
+        [("fonts/FantaProjectFixture.ttf".to_owned(), FIXTURE.to_vec())]
+    );
+    assert_eq!(left_out, brand.report.unused);
 
     let engine = LayoutEngine::new();
     assert_eq!(painted_family(&engine).as_deref(), Some(FAMILY));

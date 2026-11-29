@@ -21,7 +21,8 @@ struct Arguments {
     /// The packages to generate: React for the web, React Native with Expo, or both.
     #[arg(long, value_enum, default_value_t = TargetArgument::All)]
     target: TargetArgument,
-    /// Directory of font files that may be published with the code (repeatable).
+    /// Directory of font files that may be published with the code (repeatable),
+    /// searched after the fonts/ folder of the project.
     #[arg(long = "font-dir")]
     font_directories: Vec<PathBuf>,
     /// Render FAMILY with REPLACEMENT's faces, as FAMILY=REPLACEMENT (repeatable).

@@ -71,7 +71,7 @@ pub use bundled::{
     INTER_FAMILY, SOURCE_CODE_FAMILY, SOURCE_SANS_FAMILY, SOURCE_SERIF_FAMILY,
     bundled_family_names, bundled_font_files, bundled_preview_bytes,
 };
-pub use external::{ProjectFontReport, ProjectFonts, register_project_fonts};
+pub use external::{ProjectFontReport, ProjectFonts, read_project_fonts, register_project_fonts};
 pub use generic::GenericFamily;
 pub use resolver::{
     FontCoverageError, FontGenerationObserver, FontRegistration, FontRegistrationError,
