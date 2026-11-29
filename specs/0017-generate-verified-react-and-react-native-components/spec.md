@@ -100,8 +100,8 @@ Generation:
   listed per node in the manifest's findings.
 - **R8.** Text: content, family, size, weight, line height, letter spacing,
   alignment, decoration, case, truncation and auto-resize. The font files the
-  design uses (bundled or project fonts) are copied and declared with
-  `@font-face`.
+  design uses (bundled fonts, project fonts and, unless `--offline` is given,
+  open-licensed downloads) are copied and declared with `@font-face`.
 - **R9.** Screens compose the generated components. Prototype reactions that
   navigate between frames on click become links between routes, so flows
   can be clicked; every generated element carries `data-fanta-id` (web) or
@@ -138,8 +138,10 @@ Verification in the package:
   NativeWind, the theme, the components and one route per screen; `npx expo
   start` runs it and `npx expo export --platform web` builds it.
 - **R17.** The generated workspace carries a CI workflow that runs R14 and
-  uploads both Storybooks to Chromatic when `CHROMATIC_PROJECT_TOKEN` is set,
-  and skips that step otherwise.
+  uploads each Storybook to its own Chromatic project, since both have the
+  same story ids: the web one when `CHROMATIC_PROJECT_TOKEN` is set and the
+  React Native one when `CHROMATIC_NATIVE_PROJECT_TOKEN` is set. An upload
+  whose token is not set is skipped.
 
 In the app and the repository:
 
@@ -173,7 +175,8 @@ In the app and the repository:
 - **A6 (R9, R14).** The flow test clicks through the sample's navigation on
   the web screens.
 - **A7 (R15, R16, R17).** Both Storybooks build, the Expo app exports for
-  the web, and the Chromatic step is skipped without a token.
+  the web, and each Storybook's Chromatic upload is skipped without its
+  token.
 - **A8 (R11, R12).** Editing a generated component and regenerating keeps
   the edit, lists the file, and refreshes the goldens.
 - **A9 (R13).** A seeded low-contrast text node appears in the findings.

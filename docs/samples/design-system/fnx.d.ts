@@ -100,6 +100,11 @@ declare global {
     | { kind: "gradient"; gradient: FnxGradient; blend?: FnxBlendMode }
     | {
         kind: "image";
+        /**
+         * An asset id, or the path of the image file relative to the project
+         * root (`"images/photo.png"`). A path stays as written; the file is
+         * never copied into `assets/`.
+         */
         asset: string;
         mode: FnxImageFitMode;
         opacity?: number;
@@ -275,6 +280,10 @@ declare global {
   interface FnxNodeProps {
     [attribute: string]: unknown;
     children?: JSX.Element | readonly JSX.Element[];
+    /**
+     * The node's stable id, a bare ULID. Leave it off an element you add: the
+     * load gives the element an id and the next save writes it here.
+     */
     id?: string;
     name?: string;
     opacity?: number;
@@ -397,7 +406,18 @@ declare global {
   }
 
   interface FnxMediaProps extends FnxNodeProps {
+    /**
+     * An asset id, or the path of the media file relative to the project
+     * root (`"images/photo.png"`). A path stays as written; the file is never
+     * copied into `assets/`.
+     */
     asset?: string;
+    /**
+     * `<Image>` and `<Video>`: the file's pixel size. Optional: when it is
+     * left out the node's own size stands in, and the engine reads an
+     * image's size from its file.
+     */
+    natural_size?: FnxSize;
     local_size?: FnxSize;
   }
 

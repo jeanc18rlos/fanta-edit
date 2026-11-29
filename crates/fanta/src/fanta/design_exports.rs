@@ -188,7 +188,7 @@ fn export_code(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
                 &document,
                 &project,
                 &output,
-                &BTreeSet::from([fanta_codegen::Target::Web]),
+                &BTreeSet::from([fanta_codegen::Target::Web, fanta_codegen::Target::Native]),
                 &site_options(),
             )
         }
@@ -640,10 +640,12 @@ mod tests {
         })
         .await;
         assert!(code.join("fanta-codegen.json").is_file());
-        assert!(
-            code.join("web/src/components/atoms/Chip/Chip.tsx")
-                .is_file()
-        );
+        for package in ["web", "native"] {
+            let component = code
+                .join(package)
+                .join("src/components/atoms/Chip/Chip.tsx");
+            assert!(component.is_file(), "{} is written", component.display());
+        }
 
         // What the notice's Open in Terminal button runs.
         cx.update(|window, cx| open_in_terminal(code.clone())(window, cx));
