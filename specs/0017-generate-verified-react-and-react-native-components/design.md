@@ -253,10 +253,11 @@ draws text in the platform font until its fonts are embedded.
 Stories run in Storybook's react-native-web framework
 (`@storybook/react-native-web-vite`, `jsxImportSource: "nativewind"`,
 PostCSS running Tailwind 3 over `global.css`), so the golden and
-accessibility tests and Chromatic work as on the web. Chromatic keeps one
-project per Storybook and both Storybooks have the same story ids, so the
-native one uploads with its own secret, `CHROMATIC_NATIVE_PROJECT_TOKEN`;
-without either token every Chromatic step skips.
+accessibility tests and Chromatic work as on the web. Both Storybooks have
+the same story ids, so each uploads to its own Chromatic project: the web
+one with `CHROMATIC_PROJECT_TOKEN` and the native one with its own secret,
+`CHROMATIC_NATIVE_PROJECT_TOKEN`. An upload without its token is skipped,
+and without either token every Chromatic step is.
 
 Versions (`npx expo install --check` passes): Expo 58.1.0 with React Native
 0.88.1 and React 19.3.0, which the web package now pins too so the
@@ -289,10 +290,12 @@ then:
    Each package's `stories.json` takes each golden's size and the node's
    offset in it, and the manifest hashes every file, goldens and fonts
    included.
-4. Resolve the faces the text uses with `FontLibrary` and `requested_faces`
-   (bundled faces, `--font-dir` files and, without `--offline`,
-   open-licensed downloads, as a shared website embeds them) and pass them
-   to `generate` as `Options::fonts`.
+4. Resolve the faces the text uses with `FontLibrary` and `requested_faces`:
+   bundled faces, project fonts (the project's `fonts/`, spec 0015 R9, and
+   `--font-dir` files) and open-licensed downloads, as a shared website
+   embeds them. `--offline` keeps the downloads out, so a family no local or
+   bundled face has renders with a bundled substitute. Pass the faces to
+   `generate` as `Options::fonts`.
 
 `fanta_site::code::export_code(&HeadlessDocument, project, out, targets,
 &SiteOptions)` runs the same steps on a document already in memory.
@@ -302,9 +305,9 @@ then:
 `ExportCode` and `ExportWebsite` (spec 0016) live in `fanta_actions::fanta`
 and the Design menu, handled in the `fanta` crate because `fig_viewer` may
 not depend on hosts. Export Code clones the open document and assets,
-generates in the background into `<project>/exports/code/`, shows a notice,
-and offers "Open in Terminal", which calls `Workspace::spawn_in_terminal`
-in the export folder.
+generates both targets in the background into `<project>/exports/code/`,
+shows a notice, and offers "Open in Terminal", which calls
+`Workspace::spawn_in_terminal` in the export folder.
 
 The terminal: `TerminalPanel::load` returns to `initialize_panels` under
 `not(feature = "mac_app_store")`; View › Terminal; `terminal_panel` and

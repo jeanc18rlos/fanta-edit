@@ -543,7 +543,11 @@ fn css_string(text: &str) -> String {
         match character {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            // CSS reads a raw carriage return or form feed as a line break
+            // too, which ends the string as invalid and drops the declaration.
             '\n' => out.push_str("\\A "),
+            '\r' => out.push_str("\\D "),
+            '\x0C' => out.push_str("\\C "),
             other => out.push(other),
         }
     }
@@ -573,5 +577,18 @@ fn suffixed(name: &str, attempt: u32) -> String {
     match attempt {
         1 => name.to_owned(),
         _ => format!("{name}-{attempt}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::css_string;
+
+    #[test]
+    fn css_strings_escape_quotes_backslashes_and_every_line_break() {
+        assert_eq!(
+            css_string("a\"b\\c\nd\re\x0Cf\r\n1"),
+            "\"a\\\"b\\\\c\\A d\\D e\\C f\\D \\A 1\""
+        );
     }
 }
