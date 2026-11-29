@@ -408,7 +408,7 @@ jobs:
 
       # Specs 0016 and 0017: the terminal panel, Export Website and Export Code.
       - name: Test the terminal panel and the design exports
-        run: cargo test --locked -p fanta --bin fanta -- terminal_panel_ design_exports::
+        run: cargo test --locked -p fanta --bin fanta -- terminal_panel_ design_exports
 
       - name: Test design prompt preparation
         run: |
