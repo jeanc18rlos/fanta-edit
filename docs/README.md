@@ -18,6 +18,7 @@ How Fanta is built and decided:
 - [`alpha/PUBLIC_ALPHA.md`](./alpha/PUBLIC_ALPHA.md) — current 1.0.0 installation, requirements, manual updates, limitations and support.
 - [`alpha/DEMO_GUIDE.md`](./alpha/DEMO_GUIDE.md) — three launch demos and the common ten-minute exercise.
 - [`fanta/agent-quickstart.md`](./fanta/agent-quickstart.md) — current local connection, 15-tool interface, scopes and a bounded first task.
+- [`fanta/design-to-code.md`](./fanta/design-to-code.md) — from a design to a password-protected website and to verified React and React Native code, run in the app's terminal.
 
 - [`alpha/`](./alpha) — what ships in the alpha: [`SMOKE.md`](./alpha/SMOKE.md)
   (the manual pass before a build goes out), [`RELEASE_NOTES.md`](./alpha/RELEASE_NOTES.md)

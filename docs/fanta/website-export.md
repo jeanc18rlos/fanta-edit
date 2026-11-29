@@ -17,7 +17,10 @@ label and the canvas is named after what it shows. Trigger inputs and a
 state-machine view are deferred.
 
 With `--basic-auth` the site asks for a password before it serves any file;
-see [Share it with a password](#share-it-with-a-password).
+see [Share it with a password](#share-it-with-a-password). In the app,
+**Design › Export Website…** writes the same password-protected site for
+the open design ([From the app](#from-the-app)).
+[From design to code](design-to-code.md) puts the website in the whole flow.
 
 ## Export
 
@@ -37,7 +40,7 @@ script that reads them always match. The runtime files are copied from the
 runtime directory at export time.
 
 ```sh
-cargo run --locked -p fanta-site -- \
+cargo run --locked -p fanta-site --bin fanta-site -- \
   "/path/to/My Design" "/path/to/site-output" \
   --runtime "/path/to/Fanta-JS/packages/runtime" \
   --offline
@@ -158,12 +161,31 @@ tests do not deploy them. Deploy once and check that the site asks for the
 password before you share the link, and on Cloudflare Pages that the project
 fails closed.
 
+## From the app
+
+**Design › Export Website…** exports the design open on the canvas, unsaved
+edits included, as `--basic-auth` does, into the project's git-ignored
+`exports/website/`. The design must be saved as a Fanta project first. Until
+[spec 0016](../../specs/0016-share-a-project-as-a-password-protected-website/spec.md)
+Q1 decides how the app ships the runtime, the app reads it from the folder
+that `FANTA_RUNTIME_DIR` names, a built `packages/runtime` as for
+`--runtime`. Fanta takes the variable from the terminal it starts in or,
+opened from the Finder, from your login shell; without it the export writes
+nothing and its notice names the variable. Fonts are chosen as without
+`--offline`, and the notice names any substituted family. When the export
+finishes, the folder is shown in the Finder and the notice says how to set
+the password and preview the site with `serve.mjs`. A second export into the
+folder while one runs is refused, and so is a linked `exports/` or
+`exports/website/`.
+
 ## Tests
 
 The Rust tests cover page naming, HTML escaping, font registration, native
 bundle loading, flow starts, the play page, byte-identical output for the
 same input, refusal to overwrite an unrelated folder, and a `--basic-auth` run with
 `FANTA_SITE_PASSWORD` set that writes the password into no file. `node --test`
-runs the password check through each host's adapter and starts `serve.mjs`;
-`script/gate` runs both test files. The runtime's browser playback is tested
-in the `Fanta-JS` repository; the site viewer has no browser test here yet.
+runs the password check through each host's adapter, starts `serve.mjs` and
+drives the site viewer with a stand-in player; `script/gate` runs the three
+test files. A mounted app test runs Export Website without and with
+`FANTA_RUNTIME_DIR`. The runtime's browser playback is tested in the
+`Fanta-JS` repository; the site viewer has no browser test here yet.
