@@ -1,0 +1,59 @@
+{
+  "ids": [
+    {
+      "id": "00000000000000000000000HJH",
+      "index": 1.0,
+      "name": "App",
+      "tag": "Frame"
+    },
+    {
+      "id": "00000000000000000000000HJJ",
+      "index": 1.0,
+      "name": "Login",
+      "parent_index": 0,
+      "tag": "Frame"
+    },
+    {
+      "id": "00000000000000000000000HKN",
+      "index": 1.0,
+      "name": "Login card",
+      "parent_index": 1,
+      "tag": "Instance"
+    },
+    {
+      "id": "00000000000000000000000HJK",
+      "index": 2.0,
+      "name": "Welcome",
+      "parent_index": 0,
+      "tag": "Frame"
+    },
+    {
+      "id": "00000000000000000000000HKP",
+      "index": 1.0,
+      "name": "Status",
+      "parent_index": 3,
+      "tag": "Instance"
+    },
+    {
+      "id": "00000000000000000000000HKQ",
+      "index": 2.0,
+      "name": "Heading",
+      "parent_index": 3,
+      "tag": "Text"
+    },
+    {
+      "id": "00000000000000000000000HKR",
+      "index": 3.0,
+      "name": "Message",
+      "parent_index": 3,
+      "tag": "Text"
+    },
+    {
+      "id": "00000000000000000000000HKS",
+      "index": 4.0,
+      "name": "Sign out",
+      "parent_index": 3,
+      "tag": "Instance"
+    }
+  ]
+}

@@ -1,21 +1,22 @@
-//! Generates a React design-system package from a settled Fanta document
-//! (spec 0017, ADR 0034): a Tailwind theme from the variables, one component
-//! per component set or master grouped by atomic level, one screen per
-//! top-level frame of a page, a Storybook story per variant and screen, and a
-//! manifest with a hash per file.
+//! Generates React and React Native design-system packages from a settled
+//! Fanta document (spec 0017, ADR 0034): a Tailwind theme from the variables,
+//! one component per component set or master grouped by atomic level, one
+//! screen per top-level frame of a page, a Storybook story per variant and
+//! screen, and a manifest with a hash per file.
 //!
 //! Pure over the document, like the web export it shares helpers with: the
 //! caller renders the goldens [`Generation::goldens`] asks for, and supplies a
 //! [`WebRenderSource`] for what Tailwind cannot express.
 
 mod ir;
+mod native;
 mod react;
 mod tailwind;
 mod theme;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use fanta_doc::{AssetId, Doc, ModeId, NodeId, VariableCollectionId};
 use fanta_format::WebRenderSource;
 use serde::{Deserialize, Serialize};
@@ -27,8 +28,147 @@ pub const MANIFEST_FILE: &str = "fanta-codegen.json";
 pub const MANIFEST_FORMAT: &str = "fanta-codegen";
 /// Story ids, golden file names and story boxes, for the package's tests.
 pub const STORIES_FILE: &str = "web/tests/stories.json";
+/// The React Native package's copy of [`STORIES_FILE`].
+pub const NATIVE_STORIES_FILE: &str = "native/tests/stories.json";
 /// Where the caller writes each golden, as `<story id>.png`.
 pub const GOLDENS_DIR: &str = "goldens";
+
+/// The npm workspace around the generated packages (ADR 0036): its scripts
+/// and the lockfile of both packages, which `npm ci` also installs one of,
+/// and the CI workflow with its Chromatic job.
+const HARNESS: [(&str, &str); 5] = [
+    ("package.json", include_str!("../assets/package.json")),
+    (
+        "package-lock.json",
+        include_str!("../assets/package-lock.json"),
+    ),
+    (".gitignore", include_str!("../assets/gitignore")),
+    ("README.md", include_str!("../assets/README.md")),
+    (
+        ".github/workflows/design-system.yml",
+        include_str!("../assets/.github/workflows/design-system.yml"),
+    ),
+];
+/// The web package's Vite, Storybook and Playwright configuration and its
+/// golden, accessibility and flow tests.
+const WEB_HARNESS: [(&str, &str); 12] = [
+    (
+        "web/package.json",
+        include_str!("../assets/web/package.json"),
+    ),
+    ("web/index.html", include_str!("../assets/web/index.html")),
+    (
+        "web/vite.config.ts",
+        include_str!("../assets/web/vite.config.ts"),
+    ),
+    (
+        "web/tsconfig.json",
+        include_str!("../assets/web/tsconfig.json"),
+    ),
+    (
+        "web/src/main.tsx",
+        include_str!("../assets/web/src/main.tsx"),
+    ),
+    (
+        "web/src/styles.css",
+        include_str!("../assets/web/src/styles.css"),
+    ),
+    (
+        "web/.storybook/main.ts",
+        include_str!("../assets/web/.storybook/main.ts"),
+    ),
+    (
+        "web/.storybook/preview.tsx",
+        include_str!("../assets/web/.storybook/preview.tsx"),
+    ),
+    (
+        "web/playwright.config.ts",
+        include_str!("../assets/web/playwright.config.ts"),
+    ),
+    (
+        "web/tests/golden.spec.ts",
+        include_str!("../assets/web/tests/golden.spec.ts"),
+    ),
+    (
+        "web/tests/a11y.spec.ts",
+        include_str!("../assets/web/tests/a11y.spec.ts"),
+    ),
+    (
+        "web/tests/flows.spec.ts",
+        include_str!("../assets/web/tests/flows.spec.ts"),
+    ),
+];
+/// The Expo app's configuration (Metro and Babel with NativeWind, Tailwind 3
+/// over the shared theme), its root layout, the Storybook on
+/// react-native-web, and the golden and accessibility tests against it.
+const NATIVE_HARNESS: [(&str, &str); 16] = [
+    (
+        "native/package.json",
+        include_str!("../assets/native/package.json"),
+    ),
+    ("native/app.json", include_str!("../assets/native/app.json")),
+    (
+        "native/babel.config.js",
+        include_str!("../assets/native/babel.config.js"),
+    ),
+    (
+        "native/metro.config.js",
+        include_str!("../assets/native/metro.config.js"),
+    ),
+    (
+        "native/tailwind.config.js",
+        include_str!("../assets/native/tailwind.config.js"),
+    ),
+    (
+        "native/postcss.config.js",
+        include_str!("../assets/native/postcss.config.js"),
+    ),
+    (
+        "native/nativewind-env.d.ts",
+        include_str!("../assets/native/nativewind-env.d.ts"),
+    ),
+    (
+        "native/tsconfig.json",
+        include_str!("../assets/native/tsconfig.json"),
+    ),
+    (
+        "native/app/_layout.tsx",
+        include_str!("../assets/native/app/_layout.tsx"),
+    ),
+    (
+        "native/src/lib/golden-frame.tsx",
+        include_str!("../assets/native/src/lib/golden-frame.tsx"),
+    ),
+    (
+        "native/src/lib/svg.ts",
+        include_str!("../assets/native/src/lib/svg.ts"),
+    ),
+    (
+        "native/.storybook/main.ts",
+        include_str!("../assets/native/.storybook/main.ts"),
+    ),
+    (
+        "native/.storybook/preview.tsx",
+        include_str!("../assets/native/.storybook/preview.tsx"),
+    ),
+    (
+        "native/playwright.config.ts",
+        include_str!("../assets/native/playwright.config.ts"),
+    ),
+    (
+        "native/tests/golden.spec.ts",
+        include_str!("../assets/native/tests/golden.spec.ts"),
+    ),
+    (
+        "native/tests/a11y.spec.ts",
+        include_str!("../assets/native/tests/a11y.spec.ts"),
+    ),
+];
+/// The packages' names in the templates, replaced by ones after the project.
+const TEMPLATE_PACKAGES: [(Target, &str); 2] = [
+    (Target::Web, "design-system-web"),
+    (Target::Native, "design-system-native"),
+];
 
 /// A node the target cannot express, drawn by the engine into an image.
 pub const RASTERIZED: &str = "paint.rasterized";
@@ -57,6 +197,16 @@ pub enum Target {
     Web,
     /// React Native with Expo and NativeWind (spec 0017 T4).
     Native,
+}
+
+impl Target {
+    /// The workspace folder of the target's package.
+    pub(crate) fn package(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Native => "native",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -191,18 +341,28 @@ pub fn generate(
     options: &Options,
     render: Option<&dyn WebRenderSource>,
 ) -> Result<Generation> {
-    if options.targets.contains(&Target::Native) {
-        bail!("the React Native target is not generated yet (spec 0017 T4)");
-    }
     let mut findings = Vec::new();
     let theme = theme::Theme::new(doc, &mut findings);
-    let module = ir::build(doc, assets, render, &theme, &mut findings);
+    let mut modules = Vec::new();
+    for target in &options.targets {
+        let module = ir::build(doc, assets, render, &theme, &mut findings, *target);
+        modules.push((*target, module));
+    }
+    // Every target's IR has the same components, screens and stories.
+    let fallback;
+    let primary = match modules.first() {
+        Some((_, module)) => module,
+        None => {
+            fallback = ir::build(doc, assets, render, &theme, &mut findings, Target::Web);
+            &fallback
+        }
+    };
 
     let mut files = BTreeMap::new();
     files.insert(
         "theme/tokens.css".to_owned(),
         theme
-            .tokens_css(doc, &options.fonts, &mut findings)
+            .tokens_css(doc, &options.fonts, &mut findings, Target::Web)
             .into_bytes(),
     );
     for face in &options.fonts {
@@ -213,17 +373,41 @@ pub fn generate(
         theme.tailwind_theme().into_bytes(),
     );
     files.insert("theme/tokens.json".to_owned(), theme.tokens_json(doc)?);
-    if options.targets.contains(&Target::Web) {
-        react::emit(&module, &theme, &mut files, &mut findings);
+    let slug = fanta_format::slugify(&options.project_name, "design-system");
+    let named = |template: &str| {
+        TEMPLATE_PACKAGES
+            .iter()
+            .fold(template.to_owned(), |text, (target, name)| {
+                text.replace(name, &format!("{slug}-{}", target.package()))
+            })
+    };
+    for (index, (target, module)) in modules.iter().enumerate() {
+        let harness: &[(&str, &str)] = match target {
+            Target::Web => {
+                react::emit(module, &theme, &mut files, &mut findings);
+                &WEB_HARNESS
+            }
+            Target::Native => {
+                native::emit(module, doc, &theme, &mut files, &mut findings);
+                &NATIVE_HARNESS
+            }
+        };
+        let workspace: &[(&str, &str)] = if index == 0 { &HARNESS } else { &[] };
+        for &(path, template) in workspace.iter().chain(harness) {
+            files.insert(path.to_owned(), named(template).into_bytes());
+        }
+    }
+    if let Some(package) = files.get_mut("package.json") {
+        *package = root_package(&String::from_utf8_lossy(package), &options.targets).into_bytes();
     }
 
     let mut frames = Vec::new();
     let mut goldens = Vec::new();
-    for story in module
+    for story in primary
         .components
         .iter()
         .flat_map(|component| &component.stories)
-        .chain(module.screens.iter().flat_map(|screen| &screen.stories))
+        .chain(primary.screens.iter().flat_map(|screen| &screen.stories))
     {
         frames.push(StoryFrame {
             id: story.id.clone(),
@@ -241,8 +425,12 @@ pub fn generate(
     }
     frames.sort_by(|left, right| left.id.cmp(&right.id));
     goldens.sort_by(|left, right| left.story.cmp(&right.story));
-    if options.targets.contains(&Target::Web) {
-        files.insert(STORIES_FILE.to_owned(), json_bytes(&frames)?);
+    for (target, _) in &modules {
+        let path = match target {
+            Target::Web => STORIES_FILE,
+            Target::Native => NATIVE_STORIES_FILE,
+        };
+        files.insert(path.to_owned(), json_bytes(&frames)?);
     }
 
     findings.sort();
@@ -251,12 +439,18 @@ pub fn generate(
         .iter()
         .map(|(path, bytes)| (path.clone(), sha256_hex(bytes)))
         .collect();
-    let components = module
+    let packages: Vec<&str> = modules.iter().map(|(target, _)| target.package()).collect();
+    let directories = |under: &str| -> Vec<String> {
+        packages
+            .iter()
+            .map(|package| format!("{package}/src/{under}/"))
+            .collect()
+    };
+    let components = primary
         .components
         .iter()
         .map(|component| {
-            let directory = format!("web/src/{}/", component.directory());
-            let (files, hash) = files_under(&hashes, &directory);
+            let (files, hash) = files_under(&hashes, &directories(&component.directory()));
             ManifestComponent {
                 name: component.name.clone(),
                 level: component.level.folder().to_owned(),
@@ -266,11 +460,12 @@ pub fn generate(
             }
         })
         .collect();
-    let screens = module
+    let screens = primary
         .screens
         .iter()
         .map(|screen| {
-            let (files, hash) = files_under(&hashes, &format!("web/src/screens/{}/", screen.name));
+            let (files, hash) =
+                files_under(&hashes, &directories(&format!("screens/{}", screen.name)));
             ManifestScreen {
                 name: screen.name.clone(),
                 design: screen.root.id.to_string(),
@@ -306,18 +501,37 @@ pub fn generate(
     })
 }
 
-fn files_under(hashes: &BTreeMap<String, String>, directory: &str) -> (Vec<String>, String) {
+/// The workspace's `package.json` with only the generated packages: the
+/// template lists both, and its lockfile locks both, which `npm ci` accepts
+/// with one package missing.
+fn root_package(template: &str, targets: &BTreeSet<Target>) -> String {
+    let workspaces: Vec<String> = targets
+        .iter()
+        .map(|target| format!("    \"{}\"", target.package()))
+        .collect();
+    let package = template.replace("    \"web\",\n    \"native\"", &workspaces.join(",\n"));
+    if targets.contains(&Target::Web) {
+        package
+    } else {
+        package.replace("--workspace=web", "--workspace=native")
+    }
+}
+
+/// The files under `directories` and one hash over their paths and hashes.
+fn files_under(hashes: &BTreeMap<String, String>, directories: &[String]) -> (Vec<String>, String) {
     let mut hasher = Sha256::new();
     let mut files = Vec::new();
-    for (path, hash) in hashes.range(directory.to_owned()..) {
-        if !path.starts_with(directory) {
-            break;
+    for directory in directories {
+        for (path, hash) in hashes.range(directory.clone()..) {
+            if !path.starts_with(directory.as_str()) {
+                break;
+            }
+            hasher.update(path.as_bytes());
+            hasher.update([0]);
+            hasher.update(hash.as_bytes());
+            hasher.update([0]);
+            files.push(path.clone());
         }
-        hasher.update(path.as_bytes());
-        hasher.update([0]);
-        hasher.update(hash.as_bytes());
-        hasher.update([0]);
-        files.push(path.clone());
     }
     (files, hex(&hasher.finalize()))
 }

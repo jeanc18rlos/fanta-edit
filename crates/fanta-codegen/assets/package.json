@@ -1,0 +1,13 @@
+{
+  "name": "design-system",
+  "private": true,
+  "workspaces": [
+    "web",
+    "native"
+  ],
+  "scripts": {
+    "test": "npm test --workspaces",
+    "storybook": "npm run storybook --workspace=web",
+    "build-storybook": "npm run build-storybook --workspaces"
+  }
+}

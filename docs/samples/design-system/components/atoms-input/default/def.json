@@ -1,0 +1,34 @@
+{
+  "id": "00000000000000000000000GQ1",
+  "name": "State=Default",
+  "props": [
+    {
+      "bindings": [
+        {
+          "path": [
+            "00000000000000000000000HK5"
+          ],
+          "prop": {
+            "prop": "text_content"
+          }
+        }
+      ],
+      "default": {
+        "kind": "string",
+        "value": "you@example.com"
+      },
+      "id": "00000000000000000000000GST",
+      "kind": {
+        "kind": "text"
+      },
+      "name": "Placeholder"
+    }
+  ],
+  "root": "00000000000000000000000HK4",
+  "variant_of": {
+    "axis_values": {
+      "State": "Default"
+    },
+    "set": "00000000000000000000000GQ0"
+  }
+}

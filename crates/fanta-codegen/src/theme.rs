@@ -13,7 +13,7 @@ use fanta_doc::{
 use fanta_format::{css_color, number, slugify};
 use serde::Serialize;
 
-use crate::{Finding, FontFace, TOKEN_SKIPPED, first_free, json_bytes};
+use crate::{Finding, FontFace, TOKEN_SKIPPED, Target, first_free, json_bytes};
 
 /// The custom properties a typography variable splits into, as name suffixes.
 pub(crate) const TYPOGRAPHY_PARTS: [&str; 5] =
@@ -208,6 +208,7 @@ impl Theme {
         variable: &Variable,
         token: &Token,
         mode: ModeId,
+        target: Target,
     ) -> std::result::Result<Vec<(String, String)>, String> {
         let default_mode = doc
             .variables
@@ -251,13 +252,32 @@ impl Theme {
             VarValue::TextStyle { value } => TYPOGRAPHY_PARTS
                 .iter()
                 .zip(typography_values(value))
-                .map(|(part, value)| (format!("{name}-{part}"), value))
+                .map(|(part, value)| {
+                    let value = if target == Target::Native
+                        && *part == "line-height"
+                        && value != "normal"
+                    {
+                        format!("{value}em")
+                    } else {
+                        value
+                    };
+                    (format!("{name}-{part}"), value)
+                })
                 .collect(),
             VarValue::Image { .. } => return Err("is an image".to_owned()),
         })
     }
 
-    pub fn tokens_css(&self, doc: &Doc, fonts: &[FontFace], findings: &mut Vec<Finding>) -> String {
+    /// `tokens.css`; for [`Target::Native`] the variables NativeWind reads,
+    /// which resolve to their bare value: a unitless line height would be
+    /// points on a device, so it is in `em`.
+    pub fn tokens_css(
+        &self,
+        doc: &Doc,
+        fonts: &[FontFace],
+        findings: &mut Vec<Finding>,
+        target: Target,
+    ) -> String {
         let mut root = String::new();
         let mut modes = String::new();
         for (collection_id, collection) in &doc.variables.collections {
@@ -274,7 +294,7 @@ impl Theme {
             for mode in &collection.modes {
                 let mut block = String::new();
                 for (variable, token) in &variables {
-                    match self.declarations(doc, variable, token, mode.id) {
+                    match self.declarations(doc, variable, token, mode.id, target) {
                         Ok(declarations) => {
                             for (property, value) in declarations {
                                 block.push_str(&format!("  --{property}: {value};\n"));
@@ -412,7 +432,7 @@ impl Theme {
                 let mut by_property: BTreeMap<String, Vec<ValueJson>> = BTreeMap::new();
                 for mode in &collection.modes {
                     for (property, value) in self
-                        .declarations(doc, variable, token, mode.id)
+                        .declarations(doc, variable, token, mode.id, Target::Web)
                         .unwrap_or_default()
                     {
                         by_property.entry(property).or_default().push(ValueJson {

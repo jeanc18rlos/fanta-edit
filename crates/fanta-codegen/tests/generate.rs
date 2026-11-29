@@ -6,19 +6,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fanta_codegen::{
-    APPROXIMATED, CONTRAST, FontFace, Generation, INSTANCE_INLINED, Options, RASTERIZED,
-    TARGET_SIZE, Target, VARIANT_SWITCH, generate,
+    APPROXIMATED, CONTRAST, FontFace, Generation, INSTANCE_INLINED, INTERACTION_UNSUPPORTED,
+    NATIVE_STORIES_FILE, Options, PROPERTY_UNSUPPORTED, RASTERIZED, STORIES_FILE, TARGET_SIZE,
+    Target, VARIANT_SWITCH, generate,
 };
 use fanta_doc::{
     Action, AssetId, AutoLayout, AxisSizing, BitmapNode, BlendMode, BoundProp, Bounds, CanvasNode,
     Color, ComponentDef, ComponentId, ComponentPropDef, ComponentPropFormatter, ComponentPropId,
     ComponentPropKind, ComponentSet, ComponentSetMembership, ConstraintH, ConstraintV, Constraints,
-    CounterAlign, Doc, EditingRules, Fill, Gradient, GradientStop, GroupNode, ImageFitMode,
-    InstanceNode, LayoutChild, LayoutMode, Mode, ModeId, NodeData, NodeId, Operation, Override,
-    OverrideValue, PathData, Placeholder, PrimaryAlign, ProjectAsset, ProjectAssetKind,
-    PropBindingTarget, Reaction, ReactionId, Shadow, ShadowKind, Stroke, StrokeAlign,
-    TextAutoResize, TextNode, TextPathNode, TextStyle, Transform2D, Trigger, VarValue, Variable,
-    VariableCollection, VariableCollectionId, VariableId, VariableType, VariantAxis, VectorNode,
+    CounterAlign, Doc, EditingRules, Fill, Gradient, GradientStop, GridCell, GridLayout, GridTrack,
+    GroupNode, ImageFitMode, InstanceNode, LayoutChild, LayoutMode, Mode, ModeId, NodeData, NodeId,
+    Operation, Override, OverrideValue, PathData, Placeholder, PrimaryAlign, ProjectAsset,
+    ProjectAssetKind, PropBindingTarget, Reaction, ReactionId, Shadow, ShadowKind, Stroke,
+    StrokeAlign, TextAutoResize, TextNode, TextPathNode, TextStyle, Transform2D, Trigger, VarValue,
+    Variable, VariableCollection, VariableCollectionId, VariableId, VariableType, VariantAxis,
+    VectorNode,
 };
 use fanta_format::{WebRaster, WebRenderSource};
 
@@ -1147,7 +1149,7 @@ fn design_system() -> Doc {
 
 fn options() -> Options {
     Options {
-        targets: BTreeSet::from([Target::Web]),
+        targets: BTreeSet::from([Target::Web, Target::Native]),
         project_name: "Design System".into(),
         fonts: Vec::new(),
     }
@@ -1368,7 +1370,105 @@ fn screens_link_their_routes() {
         .expect("the Home screen");
     assert_eq!(screen.route, "/");
     assert!(screen.links.iter().all(|link| link.to == "/about"));
-    assert_eq!(screen.links.len(), 2);
+    assert_eq!(screen.links.len(), 3, "two of its own and the header's");
+    // The header's link is inside the component, so the flow test clicks the
+    // element the component renders.
+    let header = file(
+        &generation,
+        "web/src/components/organisms/Header/Header.tsx",
+    );
+    let inherited = &screen.links[2].node;
+    assert!(
+        header.contains(&format!("data-fanta-id=\"{inherited}\"")),
+        "{header}"
+    );
+}
+
+/// A click on a component's root is clicked where the screen shows it: the
+/// instance's `data-fanta-id` replaces the root's, whether the instance
+/// renders the component or is written out in place.
+#[test]
+fn links_on_a_component_root_name_the_instance() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let settings = design.frame(Some(app), "Settings", screen_frame(), |node| {
+        node.transform = Transform2D::translation(500.0, 0.0)
+    });
+    let root = design.frame(
+        Some(components),
+        "Back",
+        GroupNode {
+            clip_size: Some([80.0, 40.0]),
+            auto_layout: Some(row([8.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |node| node.reactions.push(click(home, 9200)),
+    );
+    let label = design.text(
+        root,
+        "Label",
+        text(
+            "Back",
+            [40.0, 24.0],
+            style(16.0, 500, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |_| {},
+    );
+    let back = ComponentId::from_u128(5100);
+    design.define(ComponentDef::new(back, root, "Back"));
+    let rendered = design.instance(settings, "Back", back, [80.0, 40.0], |_, _| {});
+    // An override no property exposes writes this one out in place, and it
+    // repeats the root's reaction, as an imported instance can.
+    let inlined = design.instance(settings, "Close", back, [80.0, 40.0], |node, instance| {
+        node.transform = Transform2D::translation(0.0, 60.0);
+        node.reactions.push(click(home, 9201));
+        instance.overrides.push(Override {
+            target_path: std::iter::once(label).collect(),
+            target_prop: BoundProp::TextContent,
+            value: OverrideValue::Text {
+                value: "Close".into(),
+            },
+        });
+    });
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    assert!(
+        generation
+            .findings
+            .iter()
+            .any(|finding| finding.code == INSTANCE_INLINED
+                && finding.node == Some(inlined.to_string())),
+        "{:?}",
+        generation.findings
+    );
+    let screen = generation
+        .manifest
+        .screens
+        .iter()
+        .find(|screen| screen.name == "Settings")
+        .expect("the Settings screen");
+    let links: Vec<(&str, &str)> = screen
+        .links
+        .iter()
+        .map(|link| (link.node.as_str(), link.to.as_str()))
+        .collect();
+    let (rendered, inlined) = (rendered.to_string(), inlined.to_string());
+    assert_eq!(
+        links.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([(rendered.as_str(), "/"), (inlined.as_str(), "/")]),
+        "each instance once, never the master's root {root}"
+    );
+    assert_eq!(links.len(), 2, "{links:?}");
+    let settings = file(&generation, "web/src/screens/Settings/Settings.tsx");
+    for (node, _) in links {
+        assert!(
+            settings.contains(&format!("data-fanta-id=\"{node}\"")),
+            "{settings}"
+        );
+    }
 }
 
 /// R13 (A9) and the findings that explain what code cannot match.
@@ -1491,14 +1591,955 @@ fn supplied_fonts_are_copied_and_declared() {
     );
 }
 
-/// The React Native target is spec 0017 T4.
+/// ADR 0036: the workspace installs with `npm ci`, which refuses a lockfile
+/// out of step with the manifests, so the lockfile names the generated
+/// packages and locks every version they pin.
 #[test]
-fn native_is_refused_until_it_exists() {
+fn the_lockfile_locks_the_pinned_versions() {
     let options = Options {
-        targets: BTreeSet::from([Target::Native]),
+        project_name: "Acme App".into(),
         ..options()
     };
-    assert!(generate(&design_system(), &assets(), &options, None).is_err());
+    let generation = generate(&design_system(), &assets(), &options, None).expect("generate");
+    let json = |path: &str| -> serde_json::Value {
+        serde_json::from_str(file(&generation, path)).expect("a JSON file")
+    };
+    let (root, lock) = (json("package.json"), json("package-lock.json"));
+    assert_eq!(lock["name"], root["name"]);
+    let packages = &lock["packages"];
+    assert_eq!(packages[""]["name"], root["name"]);
+    assert_eq!(packages[""]["workspaces"], root["workspaces"]);
+    for (folder, name) in [("web", "acme-app-web"), ("native", "acme-app-native")] {
+        let package = json(&format!("{folder}/package.json"));
+        assert_eq!(package["name"], name);
+        assert_eq!(packages[folder]["name"], name);
+        assert_eq!(
+            packages[format!("node_modules/{name}").as_str()]["resolved"],
+            folder
+        );
+        for group in ["dependencies", "devDependencies"] {
+            assert_eq!(packages[folder][group], package[group], "{folder} {group}");
+            let pins = package[group].as_object().expect("pinned versions");
+            assert!(!pins.is_empty(), "{folder} {group}");
+            for (dependency, version) in pins {
+                // npm hoists a dependency unless another version is in the way.
+                let locked = packages
+                    .get(format!("{folder}/node_modules/{dependency}").as_str())
+                    .or_else(|| packages.get(format!("node_modules/{dependency}").as_str()));
+                assert_eq!(
+                    locked.map(|entry| &entry["version"]),
+                    Some(version),
+                    "{folder}: {dependency}"
+                );
+            }
+        }
+    }
+}
+
+/// A workspace with one package lists only it. The lockfile of both still
+/// installs it: `npm ci` skips a package the workspace does not have.
+#[test]
+fn a_single_target_workspace_lists_its_package() {
+    for (target, kept, left_out) in [
+        (Target::Web, "web", "native"),
+        (Target::Native, "native", "web"),
+    ] {
+        let options = Options {
+            targets: BTreeSet::from([target]),
+            ..options()
+        };
+        let generation = generate(&design_system(), &assets(), &options, None).expect("generate");
+        let root: serde_json::Value =
+            serde_json::from_str(file(&generation, "package.json")).expect("a JSON file");
+        assert_eq!(root["workspaces"], serde_json::json!([kept]));
+        assert_eq!(
+            root["scripts"]["storybook"],
+            format!("npm run storybook --workspace={kept}")
+        );
+        let prefix = |folder: &str| format!("{folder}/");
+        assert!(
+            generation
+                .files
+                .keys()
+                .any(|path| path.starts_with(&prefix(kept)))
+        );
+        assert!(
+            !generation
+                .files
+                .keys()
+                .any(|path| path.starts_with(&prefix(left_out))),
+            "nothing under {left_out}/"
+        );
+        assert!(generation.files.contains_key("package-lock.json"));
+    }
+}
+
+/// R16 (T4): the React Native package has the web package's components and
+/// screens as React Native elements: pressables with a role, test ids, links
+/// that push Expo Router routes, a route per screen, and NativeWind's
+/// stylesheet with the theme's variables and mode classes.
+#[test]
+fn native_code_uses_react_native_elements() {
+    let generation = generate(&design_system(), &assets(), &options(), None).expect("generate");
+    let button = file(&generation, "native/src/components/atoms/Button/Button.tsx");
+    for expected in [
+        "import { Pressable, Text } from \"react-native\";",
+        "ComponentPropsWithoutRef<typeof Pressable>",
+        "<Pressable\n      role=\"button\"\n      testID={ids[0]}\n      {...props}",
+        "<Text\n        testID={ids[1]}",
+    ] {
+        assert!(button.contains(expected), "{expected} in {button}");
+    }
+    assert!(!button.contains("data-fanta-id"), "{button}");
+    let home = file(&generation, "native/src/screens/Home/Home.tsx");
+    assert!(
+        home.contains("import { router } from \"expo-router\";"),
+        "{home}"
+    );
+    assert!(
+        home.contains("onPress={() => router.push(\"/about\")}"),
+        "{home}"
+    );
+    let header = file(
+        &generation,
+        "native/src/components/organisms/Header/Header.tsx",
+    );
+    assert!(
+        header.contains("role=\"button\"") && header.contains("onPress="),
+        "a clickable text presses: {header}"
+    );
+    assert_eq!(
+        file(&generation, "native/app/index.tsx"),
+        "import { Home } from \"../src/screens/Home/Home\";\n\nexport default Home;\n"
+    );
+    assert_eq!(
+        file(&generation, "native/app/about.tsx"),
+        "import { About } from \"../src/screens/About/About\";\n\nexport default About;\n"
+    );
+    let icon = file(&generation, "native/src/components/atoms/Icon/Icon.tsx");
+    assert!(
+        icon.contains("import { Path, Svg } from \"../../../lib/svg\";"),
+        "{icon}"
+    );
+    let about = file(&generation, "native/src/screens/About/About.tsx");
+    for expected in [
+        "source={heroImage}",
+        "resizeMode=\"cover\"",
+        "role=\"img\"",
+        "aria-label=\"Hero\"",
+    ] {
+        assert!(about.contains(expected), "{expected} in {about}");
+    }
+    let css = file(&generation, "native/global.css");
+    assert!(
+        css.starts_with("@tailwind base;\n@tailwind components;\n@tailwind utilities;\n"),
+        "{css}"
+    );
+    assert!(css.contains(".theme--dark {"), "{css}");
+    assert!(css.contains("--theme-body-line-height: 1.5em;"), "{css}");
+    assert!(!css.contains("@font-face"), "{css}");
+    assert!(
+        file(&generation, "theme/tokens.css").contains("--theme-body-line-height: 1.5;"),
+        "the web keeps the unitless line height"
+    );
+    let stories = file(
+        &generation,
+        "native/src/components/atoms/Button/Button.stories.tsx",
+    );
+    assert!(
+        stories.starts_with(
+            "import type { Meta, StoryObj } from \"@storybook/react-native-web-vite\";"
+        ),
+        "{stories}"
+    );
+    assert_eq!(
+        generation.files[NATIVE_STORIES_FILE],
+        generation.files[STORIES_FILE]
+    );
+    let entry = generation
+        .manifest
+        .components
+        .iter()
+        .find(|component| component.name == "Button")
+        .expect("the Button component");
+    for path in [
+        "web/src/components/atoms/Button/Button.tsx",
+        "native/src/components/atoms/Button/Button.tsx",
+    ] {
+        assert!(entry.files.iter().any(|file| file == path), "{entry:?}");
+    }
+}
+
+/// The React Native fallbacks (spec 0017 design and R7): what React Native
+/// cannot composite, here a blend mode, is the engine's image there, with a
+/// finding, while the web keeps its classes; a gradient is React Native's own
+/// `backgroundImage`. A clickable image stays a named pressable that
+/// navigates.
+#[test]
+fn native_draws_what_nativewind_cannot_as_images() {
+    let mut doc = design_system();
+    let screen = |name: &str| {
+        doc.scene
+            .roots()
+            .iter()
+            .flat_map(|root| doc.scene.descendants_of(*root))
+            .find(|id| doc.scene.get(*id).is_some_and(|node| node.name == name))
+            .expect("a screen")
+    };
+    let (about, home) = (screen("About"), screen("Home"));
+    let mut node = CanvasNode::new(NodeData::Group(GroupNode {
+        clip_size: Some([100.0, 20.0]),
+        background: Some(Fill::solid(Color::BLACK)),
+        ..GroupNode::default()
+    }));
+    node.id = NodeId::from_u128(9100);
+    node.name = "Shade".into();
+    node.blend_mode = BlendMode::Multiply;
+    node.reactions.push(click(home, 9101));
+    node.parent = Some(about);
+    node.index = doc.scene.next_child_index(Some(about));
+    doc.apply(Operation::create_node(node))
+        .expect("add the blended layer");
+
+    let generation = generate(&doc, &assets(), &options(), Some(&StubRender)).expect("generate");
+    let web = file(&generation, "web/src/screens/About/About.tsx");
+    assert!(web.contains("mix-blend-multiply"), "{web}");
+    assert!(web.contains("linear-gradient"), "{web}");
+    assert!(
+        !generation
+            .files
+            .contains_key("web/src/assets/raster-shade.png")
+    );
+    assert!(
+        web.contains("type=\"button\"\n        aria-label=\"Shade\""),
+        "{web}"
+    );
+    let native = file(&generation, "native/src/screens/About/About.tsx");
+    assert!(!native.contains("mix-blend"), "{native}");
+    assert!(
+        native.contains("<Pressable\n        role=\"button\"\n        aria-label=\"Shade\""),
+        "{native}"
+    );
+    assert!(
+        native.contains("onPress={() => router.push(\"/\")}"),
+        "{native}"
+    );
+    assert!(
+        native.contains(
+            "style={{ backgroundImage: \"linear-gradient(90deg, #2563EB 0%, #9333EA 100%)\" }}"
+        ),
+        "{native}"
+    );
+    assert!(
+        native.contains("import rasterShadeImage from \"../../assets/raster-shade.png\";"),
+        "{native}"
+    );
+    assert!(
+        generation
+            .files
+            .contains_key("native/src/assets/raster-shade.png")
+    );
+    let shade = NodeId::from_u128(9100).to_string();
+    assert!(
+        generation
+            .findings
+            .iter()
+            .any(|finding| finding.code == RASTERIZED
+                && finding.node.as_deref() == Some(shade.as_str())
+                && finding.message.starts_with("On React Native")),
+        "{:#?}",
+        generation.findings
+    );
+}
+
+/// React Native has no grid: on React Native a grid frame is a column of flex
+/// rows with each child in its row, while the web keeps CSS grid.
+#[test]
+fn native_grids_become_rows_of_flex_boxes() {
+    let mut design = Design::new();
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let tiles = design.frame(
+        Some(home),
+        "Tiles",
+        GroupNode {
+            clip_size: Some([108.0, 58.0]),
+            auto_layout: Some(AutoLayout {
+                mode: LayoutMode::Grid,
+                ..AutoLayout::default()
+            }),
+            grid: Some(GridLayout {
+                columns: vec![GridTrack::Fixed { size: 50.0 }; 2],
+                rows: vec![GridTrack::Fixed { size: 25.0 }; 2],
+                column_gap: 8.0,
+                row_gap: 8.0,
+            }),
+            ..GroupNode::default()
+        },
+        |_| {},
+    );
+    for (index, (column, row)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+        design.frame(
+            Some(tiles),
+            &format!("Tile {index}"),
+            GroupNode {
+                clip_size: Some([50.0, 25.0]),
+                background: Some(Fill::solid(Color::BLACK)),
+                ..GroupNode::default()
+            },
+            |node| {
+                node.layout_child = Some(LayoutChild {
+                    grid: Some(GridCell {
+                        column,
+                        row,
+                        ..GridCell::default()
+                    }),
+                    ..LayoutChild::default()
+                })
+            },
+        );
+    }
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+    let web = file(&generation, "web/src/screens/Home/Home.tsx");
+    assert!(web.contains("grid grid-cols-[50px_50px]"), "{web}");
+    let native = file(&generation, "native/src/screens/Home/Home.tsx");
+    assert!(!native.contains("grid"), "{native}");
+    assert!(native.contains("flex-col gap-y-[8px]"), "{native}");
+    assert_eq!(
+        native.matches("flex-row gap-x-[8px]").count(),
+        2,
+        "two rows: {native}"
+    );
+    assert!(
+        !generation
+            .findings
+            .iter()
+            .any(|finding| finding.message.contains("rows of flex boxes")),
+        "a full grid of single cells keeps its layout: {:#?}",
+        generation.findings
+    );
+}
+
+fn blue_to_purple() -> Fill {
+    Fill::Gradient {
+        gradient: Gradient::Linear {
+            start: [0.0, 0.5],
+            end: [1.0, 0.5],
+            stops: vec![
+                GradientStop {
+                    position: 0.0,
+                    color: hex("#2563EB"),
+                },
+                GradientStop {
+                    position: 1.0,
+                    color: hex("#9333EA"),
+                },
+            ],
+        },
+        blend: BlendMode::Normal,
+    }
+}
+
+fn shadow(kind: ShadowKind, color: Color, blur: f64, offset_y: f64) -> Shadow {
+    Shadow {
+        kind,
+        color,
+        blur,
+        spread: 0.0,
+        offset: [0.0, offset_y],
+        show_behind_node: false,
+    }
+}
+
+/// A node's own paint that NativeWind cannot map onto a device (a gradient,
+/// an inner shadow) is drawn by React Native from its CSS text, so the node
+/// keeps its children: the instance with its prop, the link and the text
+/// under a gradient stay code, and nothing becomes the engine's image.
+#[test]
+fn native_paint_keeps_the_content_under_it_live() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(
+        Some(app),
+        "Home",
+        GroupNode {
+            clip_size: Some([390.0, 844.0]),
+            background: Some(blue_to_purple()),
+            ..GroupNode::default()
+        },
+        |_| {},
+    );
+    let about = design.frame(Some(app), "About", screen_frame(), |node| {
+        node.transform = Transform2D::translation(500.0, 0.0)
+    });
+    let promo_root = design.frame(
+        Some(components),
+        "Promo",
+        GroupNode {
+            clip_size: Some([200.0, 60.0]),
+            background: Some(blue_to_purple()),
+            auto_layout: Some(row([8.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |_| {},
+    );
+    let promo_title = design.text(
+        promo_root,
+        "Title",
+        text(
+            "Promo title",
+            [100.0, 24.0],
+            style(16.0, 500, Color::WHITE),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |_| {},
+    );
+    let promo = ComponentId::from_u128(5400);
+    let mut def = ComponentDef::new(promo, promo_root, "Promo");
+    def.props
+        .push(text_prop(9400, "Title", "Promo title", promo_title));
+    design.define(def);
+    design.instance(home, "Promo", promo, [200.0, 60.0], |_, instance| {
+        instance.prop_values.insert(
+            ComponentPropId::from_u128(9400),
+            VarValue::String {
+                value: "Big sale".into(),
+            },
+        );
+    });
+    let panel = design.frame(
+        Some(home),
+        "Panel",
+        GroupNode {
+            clip_size: Some([200.0, 48.0]),
+            background: Some(Fill::solid(Color::WHITE)),
+            auto_layout: Some(row([12.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |node| {
+            node.transform = Transform2D::translation(0.0, 200.0);
+            node.reactions.push(click(about, 9401));
+            node.effects
+                .push(shadow(ShadowKind::Inner, Color::rgba(0, 0, 0, 64), 4.0, 2.0));
+        },
+    );
+    design.text(
+        panel,
+        "Label",
+        text(
+            "Continue",
+            [80.0, 24.0],
+            style(16.0, 500, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |_| {},
+    );
+    let generation =
+        generate(&design.doc, &BTreeMap::new(), &options(), Some(&StubRender)).expect("generate");
+
+    let native = file(&generation, "native/src/screens/Home/Home.tsx");
+    for expected in [
+        "style={{ backgroundImage: \"linear-gradient(90deg, #2563EB 0%, #9333EA 100%)\" }}",
+        "<Promo",
+        "title=\"Big sale\"",
+        "onPress={() => router.push(\"/about\")}",
+        "style={{ boxShadow: \"inset 0px 2px 4px 0px rgba(0, 0, 0, 0.251)\" }}",
+        "Continue",
+    ] {
+        assert!(native.contains(expected), "{expected} in {native}");
+    }
+    let promo = file(&generation, "native/src/components/atoms/Promo/Promo.tsx");
+    assert!(promo.contains("{title}"), "{promo}");
+    assert!(promo.contains("backgroundImage: "), "{promo}");
+    assert!(
+        !generation.files.keys().any(|path| path.contains("raster-")),
+        "nothing is the engine's image"
+    );
+    assert!(
+        !generation
+            .findings
+            .iter()
+            .any(|finding| finding.code == RASTERIZED),
+        "{:#?}",
+        generation.findings
+    );
+    let web = file(&generation, "web/src/screens/Home/Home.tsx");
+    assert!(
+        web.contains("[background-image:linear-gradient(90deg,_#2563EB_0%,_#9333EA_100%)]"),
+        "{web}"
+    );
+    assert!(
+        web.contains("shadow-[inset_0px_2px_4px_0px_rgba(0,_0,_0,_0.251)]"),
+        "{web}"
+    );
+}
+
+/// What React Native cannot composite over a subtree (a blend mode) is one
+/// engine image there. The image keeps the box the canvas gives it, a button
+/// drawn so reads the text it shows, and every link and component property
+/// inside it is listed as lost.
+#[test]
+fn native_images_of_a_subtree_list_what_they_lose() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let about = design.frame(Some(app), "About", screen_frame(), |node| {
+        node.transform = Transform2D::translation(500.0, 0.0)
+    });
+    let tag_root = design.frame(
+        Some(components),
+        "Tag",
+        GroupNode {
+            clip_size: Some([120.0, 40.0]),
+            background: Some(Fill::solid(Color::WHITE)),
+            auto_layout: Some(row([8.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |node| node.blend_mode = BlendMode::Multiply,
+    );
+    let tag_label = design.text(
+        tag_root,
+        "Label",
+        text(
+            "Sale",
+            [40.0, 24.0],
+            style(16.0, 500, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |_| {},
+    );
+    let more = design.text(
+        tag_root,
+        "More",
+        text(
+            "More",
+            [40.0, 24.0],
+            style(16.0, 500, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |node| node.reactions.push(click(about, 9501)),
+    );
+    let tag = ComponentId::from_u128(5500);
+    let mut def = ComponentDef::new(tag, tag_root, "Tag");
+    def.props.push(text_prop(9500, "Label", "Sale", tag_label));
+    design.define(def);
+    let cta = design.frame(
+        Some(home),
+        "Call to action",
+        GroupNode {
+            clip_size: Some([120.0, 48.0]),
+            background: Some(Fill::solid(Color::BLACK)),
+            auto_layout: Some(row([12.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |node| {
+            node.blend_mode = BlendMode::Multiply;
+            node.reactions.push(click(about, 9502));
+        },
+    );
+    design.text(
+        cta,
+        "Label",
+        text(
+            "Continue",
+            [80.0, 24.0],
+            style(16.0, 500, Color::WHITE),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |_| {},
+    );
+    let generation =
+        generate(&design.doc, &BTreeMap::new(), &options(), Some(&StubRender)).expect("generate");
+
+    let native_tag = file(&generation, "native/src/components/atoms/Tag/Tag.tsx");
+    assert!(
+        native_tag.contains("cn(\"relative w-[120px] h-[40px]\", className)"),
+        "the hugging root keeps its box: {native_tag}"
+    );
+    let native_home = file(&generation, "native/src/screens/Home/Home.tsx");
+    assert!(
+        native_home.contains("role=\"button\"\n        aria-label=\"Continue\""),
+        "{native_home}"
+    );
+    let lost = |node: NodeId, code: &str| {
+        generation.findings.iter().any(|finding| {
+            finding.node == Some(node.to_string())
+                && finding.code == code
+                && finding.message.starts_with("On React Native")
+                && finding.message.contains("\"Tag\"")
+        })
+    };
+    assert!(
+        lost(tag_label, PROPERTY_UNSUPPORTED),
+        "{:#?}",
+        generation.findings
+    );
+    assert!(
+        lost(more, INTERACTION_UNSUPPORTED),
+        "{:#?}",
+        generation.findings
+    );
+    let web_tag = file(&generation, "web/src/components/atoms/Tag/Tag.tsx");
+    assert!(web_tag.contains("{label}"), "the web keeps them: {web_tag}");
+}
+
+struct RecordingRender(std::cell::RefCell<Vec<NodeId>>);
+
+impl WebRenderSource for RecordingRender {
+    fn design_bounds(&self, _root: NodeId) -> Option<Bounds> {
+        None
+    }
+
+    fn raster(&self, node: NodeId) -> Option<WebRaster> {
+        self.0.borrow_mut().push(node);
+        Some(WebRaster {
+            bytes: b"\x89PNG\r\n\x1a\nraster".to_vec(),
+            bounds: Bounds::from_xywh(0.0, 0.0, 60.0, 24.0),
+        })
+    }
+
+    fn outline(&self, _node: NodeId) -> Option<PathData> {
+        None
+    }
+}
+
+/// The engine draws scene nodes: inside an instance written out in place it
+/// would draw the master, without the instance's overrides. So there React
+/// Native keeps the classes, and the finding names the instance.
+#[test]
+fn native_images_never_stand_in_for_an_inlined_instance() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let root = design.frame(
+        Some(components),
+        "Back",
+        GroupNode {
+            clip_size: Some([80.0, 40.0]),
+            auto_layout: Some(row([8.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |_| {},
+    );
+    let label_box = design.frame(
+        Some(root),
+        "Label box",
+        GroupNode {
+            clip_size: Some([60.0, 24.0]),
+            auto_layout: Some(row([0.0; 4], 0.0)),
+            ..GroupNode::default()
+        },
+        |node| node.blend_mode = BlendMode::Multiply,
+    );
+    let label = design.text(
+        label_box,
+        "Label",
+        text(
+            "Back",
+            [40.0, 24.0],
+            style(16.0, 500, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |_| {},
+    );
+    let back = ComponentId::from_u128(5600);
+    design.define(ComponentDef::new(back, root, "Back"));
+    let inlined = design.instance(home, "Close", back, [80.0, 40.0], |_, instance| {
+        instance.overrides.push(Override {
+            target_path: [label_box, label].into_iter().collect(),
+            target_prop: BoundProp::TextContent,
+            value: OverrideValue::Text {
+                value: "Close".into(),
+            },
+        });
+    });
+    let render = RecordingRender(std::cell::RefCell::new(Vec::new()));
+    let generation =
+        generate(&design.doc, &BTreeMap::new(), &options(), Some(&render)).expect("generate");
+
+    let native = file(&generation, "native/src/screens/Home/Home.tsx");
+    assert!(native.contains("Close"), "{native}");
+    assert!(!native.contains("raster"), "{native}");
+    assert_eq!(
+        render
+            .0
+            .borrow()
+            .iter()
+            .filter(|node| **node == label_box)
+            .count(),
+        1,
+        "only the component's own tree is drawn by the engine"
+    );
+    assert!(
+        generation.findings.iter().any(|finding| {
+            finding.node == Some(inlined.to_string())
+                && finding.code == APPROXIMATED
+                && finding.message.contains("written out in place")
+        }),
+        "{:#?}",
+        generation.findings
+    );
+}
+
+/// A device draws no box-shadow ring and one outer shadow at most through
+/// NativeWind. So on React Native a stroke is a border, which the padding
+/// and the positioned children make room for, and a shadow list NativeWind
+/// cannot map is React Native's own `boxShadow`, while the web keeps rings.
+#[test]
+fn native_strokes_are_borders_and_shadows_are_react_native_styles() {
+    let mut design = Design::new();
+    let (theme, modes) = design.collection(8000, "Theme", &[(8001, "Light"), (8002, "Dark")]);
+    let line = design.variable(
+        8010,
+        theme,
+        "Line",
+        VariableType::Color,
+        vec![
+            (
+                modes[0],
+                VarValue::Color {
+                    value: hex("#E5E7EB"),
+                },
+            ),
+            (
+                modes[1],
+                VarValue::Color {
+                    value: hex("#374151"),
+                },
+            ),
+        ],
+    );
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let field = design.frame(
+        Some(home),
+        "Field",
+        GroupNode {
+            clip_size: Some([200.0, 48.0]),
+            strokes: vec![Stroke {
+                align: StrokeAlign::Inside,
+                ..Stroke::solid(hex("#E5E7EB"), 2.0)
+            }]
+            .into(),
+            auto_layout: Some(row([12.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |node| {
+            node.bindings
+                .insert(BoundProp::StrokeColor { index: 0 }, line);
+        },
+    );
+    design.text(
+        field,
+        "Value",
+        text(
+            "Value",
+            [60.0, 24.0],
+            style(16.0, 400, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |_| {},
+    );
+    let panel = design.frame(
+        Some(home),
+        "Panel",
+        GroupNode {
+            clip_size: Some([200.0, 100.0]),
+            strokes: vec![Stroke::solid(Color::BLACK, 4.0)].into(),
+            ..GroupNode::default()
+        },
+        |node| {
+            node.transform = Transform2D::translation(0.0, 100.0);
+            node.effects.extend([
+                shadow(ShadowKind::Inner, Color::rgba(0, 0, 0, 64), 4.0, 2.0),
+                shadow(ShadowKind::Drop, Color::rgba(0, 0, 0, 31), 2.0, 1.0),
+                shadow(ShadowKind::Drop, Color::BLACK, 8.0, 4.0),
+            ]);
+        },
+    );
+    design.text(
+        panel,
+        "Note",
+        text(
+            "Note",
+            [40.0, 24.0],
+            style(16.0, 400, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |node| node.transform = Transform2D::translation(10.0, 20.0),
+    );
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    let web = file(&generation, "web/src/screens/Home/Home.tsx");
+    for expected in [
+        "p-[12px]",
+        "shadow-[inset_0_0_0_2px_var(--theme-line)]",
+        "left-[10px] top-[20px]",
+    ] {
+        assert!(web.contains(expected), "{expected} in {web}");
+    }
+    let native = file(&generation, "native/src/screens/Home/Home.tsx");
+    for expected in [
+        "p-[10px]",
+        "border-[2px] border-theme-line",
+        "border-[4px] border-[#000000]",
+        // Inside the panel's 4 px border.
+        "left-[6px] top-[16px]",
+        "style={{ boxShadow: \"inset 0px 2px 4px 0px rgba(0, 0, 0, 0.251), 0px 1px 2px 0px rgba(0, 0, 0, 0.122), 0px 4px 8px 0px #000000\" }}",
+    ] {
+        assert!(native.contains(expected), "{expected} in {native}");
+    }
+    assert!(!native.contains("shadow-["), "{native}");
+    assert!(
+        generation.findings.iter().any(|finding| {
+            finding.node == Some(panel.to_string())
+                && finding.code == APPROXIMATED
+                && finding.message.contains("centered or outside stroke")
+        }),
+        "{:#?}",
+        generation.findings
+    );
+}
+
+fn grid(columns: Vec<GridTrack>, rows: Vec<GridTrack>) -> GroupNode {
+    GroupNode {
+        clip_size: Some([108.0, 91.0]),
+        auto_layout: Some(AutoLayout {
+            mode: LayoutMode::Grid,
+            ..AutoLayout::default()
+        }),
+        grid: Some(GridLayout {
+            columns,
+            rows,
+            column_gap: 8.0,
+            row_gap: 8.0,
+        }),
+        ..GroupNode::default()
+    }
+}
+
+/// On React Native each row track is a row, and each row holding a child has
+/// a box per column track: a narrow child leaves the next cell in its
+/// column, an empty row keeps its height, the engine's cell holds a child
+/// that names none, and only the grid's own element carries its test id.
+/// Auto-sized columns over several rows cannot line up there, with a finding.
+#[test]
+fn native_grid_cells_keep_their_tracks() {
+    let mut design = Design::new();
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let tiles = design.frame(
+        Some(home),
+        "Tiles",
+        grid(
+            vec![GridTrack::Fixed { size: 50.0 }; 2],
+            vec![GridTrack::Fixed { size: 25.0 }; 3],
+        ),
+        |_| {},
+    );
+    for (index, (column, row, width)) in [(0, 0, 30.0), (1, 0, 50.0), (0, 2, 50.0), (1, 2, 50.0)]
+        .into_iter()
+        .enumerate()
+    {
+        design.frame(
+            Some(tiles),
+            &format!("Tile {index}"),
+            GroupNode {
+                clip_size: Some([width, 25.0]),
+                background: Some(Fill::solid(Color::BLACK)),
+                ..GroupNode::default()
+            },
+            |node| {
+                node.layout_child = Some(LayoutChild {
+                    grid: Some(GridCell {
+                        column,
+                        row,
+                        ..GridCell::default()
+                    }),
+                    ..LayoutChild::default()
+                })
+            },
+        );
+    }
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+    let native = file(&generation, "native/src/screens/Home/Home.tsx");
+    assert_eq!(
+        native.matches(&format!("testID=\"{tiles}\"")).count(),
+        1,
+        "{native}"
+    );
+    assert_eq!(
+        native
+            .matches("\"flex-row gap-x-[8px] items-stretch shrink-0 h-[25px]\"")
+            .count(),
+        3,
+        "a row per track, the empty one too: {native}"
+    );
+    assert_eq!(
+        native
+            .matches("\"flex-col items-start shrink-0 w-[50px]\"")
+            .count(),
+        4,
+        "a box per column in the two rows with children: {native}"
+    );
+    assert!(
+        !generation
+            .findings
+            .iter()
+            .any(|finding| finding.message.contains("rows of boxes")),
+        "fixed tracks keep the layout: {:#?}",
+        generation.findings
+    );
+
+    let mut design = Design::new();
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    let list = design.frame(
+        Some(home),
+        "List",
+        grid(
+            vec![GridTrack::Hug, GridTrack::Fixed { size: 40.0 }],
+            vec![GridTrack::Hug],
+        ),
+        |_| {},
+    );
+    let mut items = Vec::new();
+    for index in 0..3 {
+        items.push(design.frame(
+            Some(list),
+            &format!("Item {index}"),
+            GroupNode {
+                clip_size: Some([20.0 + 10.0 * f64::from(index), 20.0]),
+                background: Some(Fill::solid(Color::BLACK)),
+                ..GroupNode::default()
+            },
+            |_| {},
+        ));
+    }
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+    let native = file(&generation, "native/src/screens/Home/Home.tsx");
+    let item = |id: NodeId| {
+        native
+            .find(&format!("testID=\"{id}\""))
+            .unwrap_or_else(|| panic!("{id} in {native}"))
+    };
+    let second_row = native
+        .rfind("\"flex-row gap-x-[8px] items-stretch shrink-0 h-fit\"")
+        .expect("a second row");
+    assert!(
+        item(items[1]) < second_row && item(items[2]) > second_row,
+        "auto-placed row by row: {native}"
+    );
+    assert!(
+        generation.findings.iter().any(|finding| {
+            finding.node == Some(list.to_string()) && finding.message.contains("rows of boxes")
+        }),
+        "{:#?}",
+        generation.findings
+    );
 }
 
 fn quoted(text: &str) -> String {

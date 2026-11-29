@@ -635,3 +635,61 @@ fn auth_wizard_sample_loads_in_the_editor_and_compiles_for_the_runtime() {
     let loaded = RuntimeProgram::load_bundle(&bytes).expect("the runtime loads the bundle");
     assert_eq!(loaded.to_bundle().expect("rebundle"), bytes);
 }
+
+/// The design system sample spec 0017's flow script generates code from
+/// (written by `crates/fanta-site/examples/design_system_sample.rs`) opens in
+/// the editor and compiles for the runtime from the same files.
+#[test]
+fn design_system_sample_loads_in_the_editor_and_compiles_for_the_runtime() {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/samples/design-system");
+    let (editor, _) =
+        fanta_format::read_project_tree(&sample).expect("the editor loads the sample");
+    let mut files = BTreeMap::new();
+    collect_files(&sample, &sample, &mut files).expect("sample files");
+    files.retain(|path, _| !path.ends_with(".md"));
+    let program = SourceBundle {
+        files,
+        ..SourceBundle::default()
+    }
+    .compile()
+    .expect("the portable compiler accepts the sample");
+    let runtime = program.document();
+    assert_eq!(runtime.pages, editor.pages);
+    assert_eq!(
+        runtime
+            .scene
+            .roots()
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        editor
+            .scene
+            .roots()
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        "both loaders see the same page and master roots"
+    );
+    assert_eq!(runtime.components.sets.len(), 2, "Button and Input");
+    assert_eq!(
+        runtime.components.defs.len(),
+        14,
+        "eight buttons, three inputs, the badge, the form field and the login card"
+    );
+    let collections = &editor.variables.collections;
+    assert_eq!(collections.len(), 1);
+    assert!(
+        collections
+            .values()
+            .all(|collection| collection.name == "Theme" && collection.modes.len() == 2),
+        "one Theme collection with Light and Dark"
+    );
+    assert_eq!(editor.variables.variables.len(), 13);
+    assert_eq!(
+        runtime.variables.variables.len(),
+        editor.variables.variables.len()
+    );
+    assert_eq!(runtime.motion.clips.len(), 1, "the Welcome clip");
+    assert_eq!(runtime.flows.len(), 1);
+    let bytes = program.to_bundle().expect("bundle");
+    let loaded = RuntimeProgram::load_bundle(&bytes).expect("the runtime loads the bundle");
+    assert_eq!(loaded.to_bundle().expect("rebundle"), bytes);
+}

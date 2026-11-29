@@ -5,6 +5,7 @@
 use fanta_doc::{CounterAlign, GridAlign, GridTrack, PrimaryAlign};
 use fanta_format::number;
 
+use crate::Target;
 use crate::ir::{
     CodeNode, Declaration, Element, FlexLayout, Layout, Pin, Position, Property, Size, Value, px,
     round,
@@ -16,8 +17,10 @@ pub(crate) struct Class {
     pub name: String,
 }
 
-/// The node's classes, one per group.
-pub(crate) fn classes(node: &CodeNode) -> Vec<Class> {
+/// The node's classes, one per group. NativeWind lays out every view as a
+/// flex box (a column unless told otherwise), and images and image fills
+/// take their fit as a prop there.
+pub(crate) fn classes(node: &CodeNode, target: Target) -> Vec<Class> {
     let mut out = Classes(Vec::new());
     for class in &node.mode_classes {
         out.push(&format!("mode {class}"), class.clone());
@@ -37,7 +40,7 @@ pub(crate) fn classes(node: &CodeNode) -> Vec<Class> {
     }
     match &node.layout {
         Layout::None | Layout::Free => {}
-        Layout::Flex(flex) => flex_layout(&mut out, flex, node.hidden),
+        Layout::Flex(flex) => flex_layout(&mut out, flex, node.hidden, target),
         Layout::Grid(grid) => {
             if !node.hidden {
                 out.push("display", "grid");
@@ -131,9 +134,15 @@ pub(crate) fn classes(node: &CodeNode) -> Vec<Class> {
         }
     }
     for declaration in &node.declarations {
+        if target == Target::Native && declaration.property == Property::ObjectFit {
+            continue;
+        }
         if let Some(class) = declaration_class(declaration) {
             out.push(declaration.property.group(), class);
         }
+    }
+    if target == Target::Native {
+        return out.0;
     }
     if let Some(image) = &node.background_image {
         out.push(
@@ -212,11 +221,12 @@ fn pin(out: &mut Classes, pin: &Pin, [start, end]: [&str; 2], axis: &str) {
     }
 }
 
-fn flex_layout(out: &mut Classes, flex: &FlexLayout, hidden: bool) {
-    if !hidden {
+fn flex_layout(out: &mut Classes, flex: &FlexLayout, hidden: bool, target: Target) {
+    if !hidden && target == Target::Web {
         out.push("display", "flex");
     }
     match (flex.row, flex.reverse) {
+        (true, false) if target == Target::Native => out.push("flex-direction", "flex-row"),
         (true, false) => {}
         (true, true) => out.push("flex-direction", "flex-row-reverse"),
         (false, false) => out.push("flex-direction", "flex-col"),
@@ -352,6 +362,12 @@ impl Property {
             Self::BorderTopRightRadius => "border-top-right-radius",
             Self::BorderBottomRightRadius => "border-bottom-right-radius",
             Self::BorderBottomLeftRadius => "border-bottom-left-radius",
+            Self::BorderWidth => "border-width",
+            Self::BorderTopWidth => "border-top-width",
+            Self::BorderRightWidth => "border-right-width",
+            Self::BorderBottomWidth => "border-bottom-width",
+            Self::BorderLeftWidth => "border-left-width",
+            Self::BorderColor => "border-color",
             Self::BoxShadow => "box-shadow",
             Self::Opacity => "opacity",
             Self::MixBlendMode => "mix-blend-mode",
@@ -376,6 +392,7 @@ pub(crate) fn declaration_class(declaration: &Declaration) -> Option<String> {
                 Property::Color | Property::FontSize => "text",
                 Property::FontFamily => "font",
                 Property::BorderRadius => "rounded",
+                Property::BorderWidth | Property::BorderColor => "border",
                 Property::Opacity => "opacity",
                 _ => return Some(format!("[{}:var(--{key})]", property.group())),
             };
@@ -422,6 +439,14 @@ pub(crate) fn declaration_class(declaration: &Declaration) -> Option<String> {
         Property::BorderTopRightRadius => format!("rounded-tr-[{value}]"),
         Property::BorderBottomRightRadius => format!("rounded-br-[{value}]"),
         Property::BorderBottomLeftRadius => format!("rounded-bl-[{value}]"),
+        // A `var()` is ambiguous between `border-[…]`'s width and color.
+        Property::BorderWidth if literal.starts_with("var(") => format!("border-[length:{value}]"),
+        Property::BorderColor if literal.starts_with("var(") => format!("border-[color:{value}]"),
+        Property::BorderWidth | Property::BorderColor => format!("border-[{value}]"),
+        Property::BorderTopWidth => format!("border-t-[{value}]"),
+        Property::BorderRightWidth => format!("border-r-[{value}]"),
+        Property::BorderBottomWidth => format!("border-b-[{value}]"),
+        Property::BorderLeftWidth => format!("border-l-[{value}]"),
         Property::BoxShadow => format!("shadow-[{value}]"),
         Property::Opacity => format!("opacity-[{value}]"),
         Property::MixBlendMode => format!("mix-blend-{literal}"),
@@ -462,6 +487,12 @@ pub(crate) fn reset(group: &str, node: &CodeNode) -> Option<&'static str> {
         "border-top-right-radius" => "rounded-tr-none",
         "border-bottom-right-radius" => "rounded-br-none",
         "border-bottom-left-radius" => "rounded-bl-none",
+        "border-width" => "border-0",
+        "border-top-width" => "border-t-0",
+        "border-right-width" => "border-r-0",
+        "border-bottom-width" => "border-b-0",
+        "border-left-width" => "border-l-0",
+        "border-color" => "border-transparent",
         "font-style" => "not-italic",
         "text-decoration-line" => "no-underline",
         "overflow" => "overflow-visible",
@@ -493,7 +524,11 @@ mod tests {
     }
 
     fn names(node: &CodeNode) -> String {
-        classes(node)
+        target_names(node, Target::Web)
+    }
+
+    fn target_names(node: &CodeNode, target: Target) -> String {
+        classes(node, target)
             .into_iter()
             .map(|class| class.name)
             .collect::<Vec<_>>()
@@ -560,6 +595,35 @@ mod tests {
             code.layout = Layout::Flex(layout);
             assert_eq!(names(&code), expected);
         }
+    }
+
+    /// A React Native view is a column flex box: a row says so, and nothing
+    /// sets the display. Images take their fit as a prop.
+    #[test]
+    fn native_views_name_their_direction() {
+        let mut code = node();
+        code.layout = Layout::Flex(FlexLayout {
+            gap: 8.0,
+            ..flex(true)
+        });
+        assert_eq!(
+            target_names(&code, Target::Native),
+            "flex-row gap-x-[8px] items-start"
+        );
+        code.layout = Layout::Flex(flex(false));
+        assert_eq!(target_names(&code, Target::Native), "flex-col items-start");
+
+        let mut image = node();
+        image.element = Element::Image {
+            import: "hero.png".into(),
+            alt: String::new(),
+        };
+        image.declarations.push(Declaration {
+            property: Property::ObjectFit,
+            value: Value::Literal("cover".into()),
+        });
+        assert_eq!(names(&image), "object-cover max-w-none");
+        assert_eq!(target_names(&image, Target::Native), "");
     }
 
     #[test]
@@ -773,6 +837,19 @@ mod tests {
                 "[transform:matrix(1,0,0,-1,0,0)]",
             ),
             (token(Property::BoxShadow, "x"), "[box-shadow:var(--x)]"),
+            (literal(Property::BorderWidth, "1px"), "border-[1px]"),
+            (
+                literal(Property::BorderWidth, "var(--theme-stroke)"),
+                "border-[length:var(--theme-stroke)]",
+            ),
+            (token(Property::BorderWidth, "theme-stroke"), "border-theme-stroke"),
+            (literal(Property::BorderTopWidth, "2px"), "border-t-[2px]"),
+            (literal(Property::BorderColor, "#E5E7EB"), "border-[#E5E7EB]"),
+            (
+                literal(Property::BorderColor, "var(--theme-line)"),
+                "border-[color:var(--theme-line)]",
+            ),
+            (token(Property::BorderColor, "theme-line"), "border-theme-line"),
         ];
         for (declaration, expected) in cases {
             assert_eq!(

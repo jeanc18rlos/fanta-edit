@@ -1,0 +1,11 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function Variant_Secondary__State_Hover() {
+  return (
+    <Frame auto_layout={{"child_layout": true, "counter_align": "center", "counter_sizing": "hug", "counter_spacing": 0.0, "flow_reverse": false, "mode": "horizontal", "padding": [12.0, 16.0, 12.0, 16.0], "primary_align": "center", "primary_sizing": "hug", "reverse_z": false, "spacing": 8.0, "wrap": false}} background={{"color": fnxColor("#FFFFFF"), "kind": "solid"}} bindings={{"corner_radius": "$Theme/radius/md", "fill_color": "$Theme/surface", "stroke_color": "$Theme/border"}} blend_mode="normal" clip_size={[75.8388671875, 45.0]} corner_radius={10.0} effects={[{"blur": 8.0, "color": fnxColor("#0F172A40"), "kind": "drop", "offset": [0.0, 2.0], "spread": 0.0}]} id="00000000000000000000000HJY" name="Variant=Secondary, State=Hover" opacity={1.0} scrollable={false} strokes={[{"align": "inside", "cap": "butt", "dash": [], "join": "miter", "miter_limit": 4.0, "paint": {"color": fnxColor("#D1D5DB"), "kind": "solid"}, "width": 1.0}]} x={-1060.0} y={80.0}>
+      <Text align="left" auto_resize="width_and_height" bindings={{"fill_color": "$Theme/on-surface", "text_style": "$Theme/label"}} blend_mode="normal" content="Button" id="00000000000000000000000HJZ" local_size={[43.8388671875, 21.0]} name="Label" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.5, "size_px": 14.0, "weight": 500}} vertical_align="top" x={16.0} y={12.0} />
+    </Frame>
+  );
+}

@@ -1,0 +1,17 @@
+{
+  "ids": [
+    {
+      "id": "00000000000000000000000HK0",
+      "index": 8.0,
+      "name": "Variant=Secondary, State=Pressed",
+      "tag": "Frame"
+    },
+    {
+      "id": "00000000000000000000000HK1",
+      "index": 1.0,
+      "name": "Label",
+      "parent_index": 0,
+      "tag": "Text"
+    }
+  ]
+}

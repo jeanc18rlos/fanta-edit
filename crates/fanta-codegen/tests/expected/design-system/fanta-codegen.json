@@ -10,9 +10,12 @@
       "files": [
         "web/src/components/atoms/Button/Button.stories.tsx",
         "web/src/components/atoms/Button/Button.tsx",
-        "web/src/components/atoms/Button/index.ts"
+        "web/src/components/atoms/Button/index.ts",
+        "native/src/components/atoms/Button/Button.stories.tsx",
+        "native/src/components/atoms/Button/Button.tsx",
+        "native/src/components/atoms/Button/index.ts"
       ],
-      "hash": "fbb68fff79e28dcc486bddb20f348f8c3d3ff4961410253565b26edde5f412b0"
+      "hash": "9cdb3b7e2a2d35a1c3cfb52c644668e040c17bb72a2c568bf1d550e242a8197e"
     },
     {
       "name": "Icon",
@@ -21,9 +24,12 @@
       "files": [
         "web/src/components/atoms/Icon/Icon.stories.tsx",
         "web/src/components/atoms/Icon/Icon.tsx",
-        "web/src/components/atoms/Icon/index.ts"
+        "web/src/components/atoms/Icon/index.ts",
+        "native/src/components/atoms/Icon/Icon.stories.tsx",
+        "native/src/components/atoms/Icon/Icon.tsx",
+        "native/src/components/atoms/Icon/index.ts"
       ],
-      "hash": "450240b0f2ef0696b9bc1d6bc740636fec1e4f88f3fe7d17fcead667d491e246"
+      "hash": "34b7e62b2a0108dddd5316f3ce955ff0cb4831dde4273bba146cc24d4cf05eba"
     },
     {
       "name": "Check",
@@ -32,9 +38,12 @@
       "files": [
         "web/src/components/atoms/Check/Check.stories.tsx",
         "web/src/components/atoms/Check/Check.tsx",
-        "web/src/components/atoms/Check/index.ts"
+        "web/src/components/atoms/Check/index.ts",
+        "native/src/components/atoms/Check/Check.stories.tsx",
+        "native/src/components/atoms/Check/Check.tsx",
+        "native/src/components/atoms/Check/index.ts"
       ],
-      "hash": "e7ec16bfc7ccbfb3c46c723fa667a692e4196cd24f75273aa1a6f027fe1a3b4d"
+      "hash": "0057e0aa5fdc1c805282d13b3f05523c859ec3d70510abb668b1ea949252b4ab"
     },
     {
       "name": "Card",
@@ -43,9 +52,12 @@
       "files": [
         "web/src/components/molecules/Card/Card.stories.tsx",
         "web/src/components/molecules/Card/Card.tsx",
-        "web/src/components/molecules/Card/index.ts"
+        "web/src/components/molecules/Card/index.ts",
+        "native/src/components/molecules/Card/Card.stories.tsx",
+        "native/src/components/molecules/Card/Card.tsx",
+        "native/src/components/molecules/Card/index.ts"
       ],
-      "hash": "879643fd72d9372c33852af567a8c4e7503bbb5efac4435afce488926e2e0372"
+      "hash": "908107f8e380d3e829f1e0f22e3868289c6143ec25f6edf85aaf89aee3b77cd6"
     },
     {
       "name": "Header",
@@ -54,9 +66,12 @@
       "files": [
         "web/src/components/organisms/Header/Header.stories.tsx",
         "web/src/components/organisms/Header/Header.tsx",
-        "web/src/components/organisms/Header/index.ts"
+        "web/src/components/organisms/Header/index.ts",
+        "native/src/components/organisms/Header/Header.stories.tsx",
+        "native/src/components/organisms/Header/Header.tsx",
+        "native/src/components/organisms/Header/index.ts"
       ],
-      "hash": "968da1b99f4743738911e93ee38df4cfe04070eebb3aa892a9ef86c6e861a690"
+      "hash": "5658d7e0d8f8d4ec4caf4d36bb2dea30ba7faa427dec4c01e4b90bc7fed4f967"
     },
     {
       "name": "PageLayout",
@@ -65,9 +80,12 @@
       "files": [
         "web/src/components/templates/PageLayout/PageLayout.stories.tsx",
         "web/src/components/templates/PageLayout/PageLayout.tsx",
-        "web/src/components/templates/PageLayout/index.ts"
+        "web/src/components/templates/PageLayout/index.ts",
+        "native/src/components/templates/PageLayout/PageLayout.stories.tsx",
+        "native/src/components/templates/PageLayout/PageLayout.tsx",
+        "native/src/components/templates/PageLayout/index.ts"
       ],
-      "hash": "04964940a12fda6a1fcf90fe2da36b843b75b4e398a3314fa0026204fd5aa4ee"
+      "hash": "b61b7637cf2f789f7b674e77dc0af6e1ea8df84f218732004ffce48b57429199"
     },
     {
       "name": "Badge",
@@ -76,9 +94,12 @@
       "files": [
         "web/src/components/atoms/Badge/Badge.stories.tsx",
         "web/src/components/atoms/Badge/Badge.tsx",
-        "web/src/components/atoms/Badge/index.ts"
+        "web/src/components/atoms/Badge/index.ts",
+        "native/src/components/atoms/Badge/Badge.stories.tsx",
+        "native/src/components/atoms/Badge/Badge.tsx",
+        "native/src/components/atoms/Badge/index.ts"
       ],
-      "hash": "f73f4fd944c7d54bcdd76ddcdf8c268e922ead23ac9e04856902da5d2178277a"
+      "hash": "fc051059f751f98a087c1ba757b9842d2a94fe2efa36f49cfa5f89d5ecb33952"
     }
   ],
   "screens": [
@@ -88,9 +109,11 @@
       "route": "/",
       "files": [
         "web/src/screens/Home/Home.stories.tsx",
-        "web/src/screens/Home/Home.tsx"
+        "web/src/screens/Home/Home.tsx",
+        "native/src/screens/Home/Home.stories.tsx",
+        "native/src/screens/Home/Home.tsx"
       ],
-      "hash": "0c05e25a52ea5d6eb4fcdbed4d3b3250d075b8361d1b3cb15796d5ca333a771c",
+      "hash": "899a510b058c6bdd0ffe63b0da85a485fd62b2132b6af2989af3e663897be62d",
       "links": [
         {
           "node": "n_00000000000000000000000018",
@@ -98,6 +121,10 @@
         },
         {
           "node": "n_0000000000000000000000001A",
+          "to": "/about"
+        },
+        {
+          "node": "n_0000000000000000000000000S",
           "to": "/about"
         }
       ]
@@ -108,9 +135,11 @@
       "route": "/about",
       "files": [
         "web/src/screens/About/About.stories.tsx",
-        "web/src/screens/About/About.tsx"
+        "web/src/screens/About/About.tsx",
+        "native/src/screens/About/About.stories.tsx",
+        "native/src/screens/About/About.tsx"
       ],
-      "hash": "e717b18186701f76a551cd17e7594afdc58b38c11f82526a985daed1863b48ea",
+      "hash": "64a73d16d6aae6e5619021daa992eaacccbc5d1de9e4e5074404494612637fe7",
       "links": [
         {
           "node": "n_0000000000000000000000001D",
@@ -120,9 +149,67 @@
     }
   ],
   "files": {
+    ".github/workflows/design-system.yml": "7aca5e0f342180b6f906caf2a1e9eab8c314a1d007c8571505500dfd77e17529",
+    ".gitignore": "c2bb4f7669326b2906702f0d9d425dad1a0160522e7e42d10e0583edfd1dd535",
+    "README.md": "267c88b624b1273bd9a4549f55dffa4d344b080d239c0a5046a4d9ac264a125b",
+    "native/.storybook/main.ts": "c596ee10c6d27ecd626462882eb5c85e38482f98c0c3485f37d4b15bb9006e63",
+    "native/.storybook/preview.tsx": "e3db6875ad835c65ddbb8309f492febd913e5d69ef55b068683f2bb636e2534c",
+    "native/app.json": "f2f977c2c37935d19d109e0d2ed4bd28373090cb76120449e66da2398813ad83",
+    "native/app/_layout.tsx": "e3dfd41ff957be1a4c98443830f29bb3ffdd54283d68b9c572d82ad79251317b",
+    "native/app/about.tsx": "35b32b52ae2a5cb470ab1dd4e2ad7e81b968b768a426b79cb5bc91d6163799d1",
+    "native/app/index.tsx": "531c01c6c6e9fb9d1c55ede426fa350f865672e0dbbca0c4dee251eb68d0d169",
+    "native/babel.config.js": "e4816f1c21a8198f90d7840f2f97d576e47e007f2c75ec75681d95306aaddc64",
+    "native/global.css": "3425ce783264b4207b5319aca522045e35e89a4ecfd324da205bb6257163c91c",
+    "native/metro.config.js": "7d6f7f1070dc3347e0f6a6f806e421d4c99a4b64b328610d253fa4f1147e9162",
+    "native/nativewind-env.d.ts": "8b571828d6e0f1acbb2582a0103dd36997aca36f840e77d959a86ec706a4737c",
+    "native/package.json": "4b0e78a6529434c692ea185d3663d5965b922f331738f4b7c3a504ccebed9af3",
+    "native/playwright.config.ts": "44871cc49c688c01d7320cbf55fd4397e3dd3927f0b5bde338ddc8d39f330df0",
+    "native/postcss.config.js": "ca72ed86f5047e78d1d327285945c8d01db0916b2c278dea288b4b77dbd65522",
+    "native/src/assets/hero.png": "96a89aedaa591e812929132e8b23f8baf3920cedf38f9d2d5c86fc81b9dc862e",
+    "native/src/components/atoms/Badge/Badge.stories.tsx": "8da236cfb57859ce7e72d67d5bb76962d5f79f71a57ec80a4587b83db7c78a64",
+    "native/src/components/atoms/Badge/Badge.tsx": "9ba527d987c95fe74fee0db88185013236ef75b3d42061c102fcb6625a73ac2a",
+    "native/src/components/atoms/Badge/index.ts": "86848a8356755e24fdfdff3d542b1555613c14b715132c8e7f1928600605bce9",
+    "native/src/components/atoms/Button/Button.stories.tsx": "3956a52d82b00c5ef769038d09f22116bf3fd3b000c543953d8b0364d9fbdc30",
+    "native/src/components/atoms/Button/Button.tsx": "916d3c81a9741a281408a85bd789fda8a8549089228149c5fddb2fb7a04f6f66",
+    "native/src/components/atoms/Button/index.ts": "3723c99ca55b2c62a17d407edfa668c85856888d2a37368bb04b43b2c91c2a1d",
+    "native/src/components/atoms/Check/Check.stories.tsx": "70f67e1a38700da679e98c195b6384db023b8db26e5c1bd41744260c27ceabfb",
+    "native/src/components/atoms/Check/Check.tsx": "e0c8d8b5c8a4db1e256deafe53e0a34114742b357eb27c4d900acc3f259feaf9",
+    "native/src/components/atoms/Check/index.ts": "f659dd919496eeac33b2d11b23a266b678224fffe4a03b1605bd04edfb33dfb5",
+    "native/src/components/atoms/Icon/Icon.stories.tsx": "f14db937db664f986d677f0f40a995d07239722b0a28b4ac4bafb1933b75ec1f",
+    "native/src/components/atoms/Icon/Icon.tsx": "7aa6c4bfee8aef54cd829fc0d17b304bb163f0309996538e4df2bcd543248a0d",
+    "native/src/components/atoms/Icon/index.ts": "8e3e6c888a72b672b0db7f52a6199ba8afb9c150cabecb6001143ed5a06009d6",
+    "native/src/components/molecules/Card/Card.stories.tsx": "450a414d1b7587018b0084749a133da4f97ef66a59a6b849b67a5d1853441b6c",
+    "native/src/components/molecules/Card/Card.tsx": "c7063b75fb6d27bcae5f53c33aacba7616bc066b63221695b4e96e4809af7e28",
+    "native/src/components/molecules/Card/index.ts": "5dd3b4b30400aef3175d962c75d5d10eccd40573c9d8508c14fc40095d6b2832",
+    "native/src/components/organisms/Header/Header.stories.tsx": "3f3ec656f8af3111a0edf193b37b4bd23de83cea3889b602d8b1c13abc615091",
+    "native/src/components/organisms/Header/Header.tsx": "086e880b07e3e669b5f628f3d2f79e6389d4bd725de4541d93e149025e93ffbe",
+    "native/src/components/organisms/Header/index.ts": "bb4477dd737999a9506d4df29fb8cc3239347ffc23a253305b28d2c7064d561f",
+    "native/src/components/templates/PageLayout/PageLayout.stories.tsx": "88ebfa9b33f8845a653988343f02e4f91cb9dcdfeaf399e13a3244f982de7e58",
+    "native/src/components/templates/PageLayout/PageLayout.tsx": "93a89015d533cacf7fe18ed28aeb373baed2ef8324997fbad258893b91c5a532",
+    "native/src/components/templates/PageLayout/index.ts": "91f36d88612ff0183761f7b0237a76460d72a8430319a954297b58167988c2c6",
+    "native/src/index.ts": "b70a5c3ffd2b3c64d07aefda1a98672946609cfd74d1b4e9dfafb29ae7565564",
+    "native/src/lib/cn.ts": "f3f47c68a4b42dd745e7316e36304967ed88ec64c280a83fb8bf6da29f792c3d",
+    "native/src/lib/golden-frame.tsx": "972f5f1c4005fc973185523f4bbc70fcd566c1309f0819e964b08b56e2b9744d",
+    "native/src/lib/svg.ts": "8afaf61a481208b5dd4cad84f1512ebf4b3b75bbcd45d253dfa14b4bbc22fcbe",
+    "native/src/screens/About/About.stories.tsx": "7941461e2673c36c47ffef6cf28c2a8ee7d7cfe8aa0f6e971adfca32c161aac2",
+    "native/src/screens/About/About.tsx": "ee75ef7494b7c05cbbabe03f0bcf8c967bbff1f68626567a833f819dae20a6eb",
+    "native/src/screens/Home/Home.stories.tsx": "6f476846a45184a98138c518cd5cd7f2fb2df08c4811d5102bfd1ddf1dc52645",
+    "native/src/screens/Home/Home.tsx": "c21b53124a2e93da04e6b8afa5a5ec139d7f9b3d0103d5ab14a3c9387c3446ca",
+    "native/tailwind.config.js": "1374b863acfc5b2e22cc6c5c8fcee1fb29ca6a0c07d687dcdbc852200a3361a1",
+    "native/tests/a11y.spec.ts": "8e9da1f4efdb9636a74e3167571fe0084bf87dd11fb0ded4e322088956d58fae",
+    "native/tests/golden.spec.ts": "ba84df8f8c6985f4aa11c92cb5c0f3ab8d4758186898da4e30755f3d4a373520",
+    "native/tests/stories.json": "3e54b897f6355f768e04552a1420cbbffaa89152455a8ee9ad3bd111e7312a84",
+    "native/tsconfig.json": "d6f1643932d0f33463fdc2ffb1051117936541154e06275e65af62f13eedfa71",
+    "package-lock.json": "17596247f4dcc0cf39753547d850a2b7c07bb70d1d8d082c09aab6549992a0f2",
+    "package.json": "7bc9ca66e4dd04a577594c5fb103e8a8ccc6eb26c87f5ca41100aef714fb95e8",
     "theme/tailwind.theme.cjs": "7c06a90b5249c7dc4d9ff4a074a111423fd2ac70ea0671add14c2dd54c262f49",
     "theme/tokens.css": "45b7ab9bf777d7c33636420b40cfe9afceab2b3bd641cd86aa238890a1b3281d",
     "theme/tokens.json": "df2d5b791590f4add2f162e83b74234655e708177ddb0873b24377e7f4f41430",
+    "web/.storybook/main.ts": "a0653f9443be76fc72412669ff00199a537dbbbbcd03275e3ad8d42ec932839d",
+    "web/.storybook/preview.tsx": "20b44ef9e984b6c9b5038c636fb2349c3a4b9f4b29b14cc8c7140b8bd2cba310",
+    "web/index.html": "b496f71b5354c42c20e2847c7de6fb42b791d717d09ae3f952bbbac6ca5921a1",
+    "web/package.json": "e61aa4b9408e09f8d3ea46108a686dc0c064d0981fbe423f989c6de01cde1cba",
+    "web/playwright.config.ts": "bef110c19918c877c0f68925b300241ceb2a7522516ce1bfb7424468b879388b",
     "web/src/app/App.tsx": "db6c79ef744de359a8f56dfc50ee5dc43b7b45fd33c57a96d07dab905a970baa",
     "web/src/app/routes.ts": "f2cf6a0af722c3cdfe71cefbae84ceb610dd83459805106050d08251ec50f744",
     "web/src/assets/hero.png": "96a89aedaa591e812929132e8b23f8baf3920cedf38f9d2d5c86fc81b9dc862e",
@@ -150,11 +237,18 @@
     "web/src/index.ts": "b70a5c3ffd2b3c64d07aefda1a98672946609cfd74d1b4e9dfafb29ae7565564",
     "web/src/lib/cn.ts": "f3f47c68a4b42dd745e7316e36304967ed88ec64c280a83fb8bf6da29f792c3d",
     "web/src/lib/golden-frame.tsx": "e67f6f438893a1d63f57fd335cfa6e8b5203b05e677b840a17fe296bd794bb7d",
+    "web/src/main.tsx": "bc69f6e5ce60777fb2e057c0707b3361ffce6192f78e6bb546cb62934a968197",
     "web/src/screens/About/About.stories.tsx": "5e80b2866ed38825753dec3101a09d9abe69f77084ccfa846f4e24c343938fc1",
     "web/src/screens/About/About.tsx": "bd52c434b256f4b1b55e647ca7c22a9b1d019b9a41ecd2ed6265f3cf61b8f6c1",
     "web/src/screens/Home/Home.stories.tsx": "1578c417752d05505b528937732c3b29966f7e8657558de91c933c1f2cc02848",
     "web/src/screens/Home/Home.tsx": "934070e09f9fa1f78ebaa4885a874e614ba25dce0e4ddd142043191d452540fa",
-    "web/tests/stories.json": "3e54b897f6355f768e04552a1420cbbffaa89152455a8ee9ad3bd111e7312a84"
+    "web/src/styles.css": "481014884b3ef24ae0f9b195506d7a130b7d55dff26dd972e9e7a4dbc9dae3e9",
+    "web/tests/a11y.spec.ts": "0176d51f60683325cdd3ed3b099c1fbab65eb51e2e16ae57c12879a5333ef392",
+    "web/tests/flows.spec.ts": "63e050ba1e92fa728da0dada07948b9d24dbef4c50aab5199d39340e0134ccaf",
+    "web/tests/golden.spec.ts": "846e6590ccfde1283443b12face61f2e472a2664ea81ed3a533fe144630436a9",
+    "web/tests/stories.json": "3e54b897f6355f768e04552a1420cbbffaa89152455a8ee9ad3bd111e7312a84",
+    "web/tsconfig.json": "5a71c634330a673066671149239eba8d2adb671e9132d855df91d811fb6bb72b",
+    "web/vite.config.ts": "bb86efeb11e83afcc5bf8a83127418024746b107a60ba6c7ccc187dca9cd1b5d"
   },
   "findings": [
     {
@@ -196,6 +290,11 @@
       "node": "n_0000000000000000000000001A",
       "code": "interaction.unsupported",
       "message": "Icon is not a button, so this click target cannot be reached with the keyboard"
+    },
+    {
+      "node": "n_0000000000000000000000001A",
+      "code": "interaction.unsupported",
+      "message": "On React Native this click target cannot be pressed, so its navigation is left out"
     },
     {
       "node": "n_0000000000000000000000001D",

@@ -1,0 +1,17 @@
+{
+  "ids": [
+    {
+      "id": "00000000000000000000000HKA",
+      "index": 13.0,
+      "name": "Atoms/Badge",
+      "tag": "Frame"
+    },
+    {
+      "id": "00000000000000000000000HKB",
+      "index": 1.0,
+      "name": "Text",
+      "parent_index": 0,
+      "tag": "Text"
+    }
+  ]
+}

@@ -71,19 +71,26 @@ Shared by both targets, under `theme/` in the workspace:
 
 The web package loads it with Tailwind 4's `@config`; the native package
 spreads it into a Tailwind 3 configuration with `nativewind/preset`. A mode
-pin on a frame becomes its mode class.
+pin on a frame becomes its mode class. NativeWind reads the variables from
+its own input stylesheet, so the native package gets them again in a
+generated `native/global.css` (see React Native).
 
 ### Generated workspace
 
 ```
 <out>/
-  package.json            npm workspaces: web, native; scripts test, storybook
+  package.json            npm workspaces: the generated packages; scripts test, storybook
+  package-lock.json       the dependency tree of both packages, a template too;
+                          `npm ci` installs it with one package missing
   fanta-codegen.json      manifest: components, screens, file hashes, findings
   README.md               how to run, regenerate, and what is generated
+  .gitignore              node_modules, builds and test output
   .github/workflows/design-system.yml
   theme/                  tokens.css, tailwind.theme.cjs, tokens.json, fonts/
   goldens/<story-id>.png  engine renders, scale 1
   web/                    React 19, Vite, Tailwind 4, Storybook 10, Playwright
+    package.json          `<project slug>-web`, exact versions, exports src/index.ts
+    index.html vite.config.ts tsconfig.json src/styles.css
     src/components/<level>/<Name>/{<Name>.tsx,<Name>.stories.tsx,index.ts}
     src/screens/<Screen>/{<Screen>.tsx,<Screen>.stories.tsx}
     src/app/{App.tsx,routes.ts} src/main.tsx src/index.ts src/lib/cn.ts
@@ -91,11 +98,19 @@ pin on a frame becomes its mode class.
     src/assets/               copied images and engine rasters
     .storybook/{main.ts,preview.tsx}
     tests/{golden,a11y,flows}.spec.ts tests/stories.json playwright.config.ts
-  native/                 Expo (pinned SDK), NativeWind 4, expo-router,
+  native/                 Expo SDK 58, NativeWind 4, expo-router,
                           react-native-svg, Storybook on react-native-web
-    app/{_layout.tsx,index.tsx,<screen>.tsx}
-    src/components/..., src/screens/...
-    .storybook/ tests/ playwright.config.ts
+    package.json          `<project slug>-native`, exact versions, main
+                          expo-router/entry, exports src/index.ts
+    app.json babel.config.js metro.config.js tailwind.config.js
+    postcss.config.js nativewind-env.d.ts tsconfig.json
+    global.css            the @tailwind directives and the theme's variables
+    app/_layout.tsx       a Stack without headers
+    app/{index.tsx,<route>.tsx}  one Expo Router route per screen
+    src/components/..., src/screens/..., src/index.ts, src/assets/
+    src/lib/{cn.ts,golden-frame.tsx,svg.ts}
+    .storybook/{main.ts,preview.tsx}
+    tests/{golden,a11y}.spec.ts tests/stories.json playwright.config.ts
 ```
 
 Story ids are computed by the generator with Storybook's rule,
@@ -127,27 +142,137 @@ variable changes by mode.
   transparent background, and compare with `goldens/<id>.png` through
   Playwright's `toHaveScreenshot` (`snapshotPathTemplate` points at
   `goldens/`, `updateSnapshots: "none"`, so a run never rewrites a design
-  golden). The threshold and mismatch budget are A4's calibration.
-- `a11y.spec.ts`: `@axe-core/playwright` on every story; serious and
-  critical violations fail and name the rule.
+  golden). The threshold and mismatch budgets are A4's calibration on the
+  sample, on macOS: per-pixel threshold 0.1, `maxDiffPixelRatio` 0.02 (the
+  worst small story, antialiased text on a 51 by 25 px badge, differs in
+  1.73% of its pixels) and `maxDiffPixels` 200, as Playwright applies the
+  smaller. The worst screen differs in 96 pixels; removing Welcome's
+  outlined Sign out button changes 433 and swapping its variant 3,633, both
+  under the 6,583 that 2% of a 390 by 844 screen would allow. The `web` job
+  is the first run on Linux, whose text rasterization is not measured yet.
+- `a11y.spec.ts`: `@axe-core/playwright` on every story's
+  `#storybook-root`; serious and critical violations fail and name the rule.
 - `flows.spec.ts`: one test per navigate-on-click reaction: open the source
-  screen's route, click `[data-fanta-id=…]`, expect the target screen.
+  screen's route, click `[data-fanta-id=…]`, expect the target screen. It
+  reads the links from `fanta-codegen.json`, whose screens also inherit the
+  reactions inside the components they render (components without variants:
+  a variant member's elements carry that member's ids). A reaction on a
+  component's root is clicked through the instance, whose `data-fanta-id`
+  the root takes.
+
+The tests and Storybook are fixed templates (`crates/fanta-codegen/assets/`,
+ADR 0036). Playwright serves the built Storybook and the built screens with
+`vite preview`, one project each.
+
+The native package runs `golden.spec.ts` and `a11y.spec.ts` against its own
+Storybook (port 6107) with the same goldens and a copy of `stories.json`,
+in a Playwright project named `react-native-web` and a describe block "React
+Native in a browser (react-native-web)", so every result says it is a
+browser rendering. Its tolerance was calibrated apart from the web's on the
+sample (macOS, Chromium 159): react-native-web draws the web's classes but
+strokes as borders, and the differences measured the same (22 pixels on the
+badge, 96 on the worst screen and 57 on the worst bordered story at
+threshold 0.1), so the budget is the web's. Changing the primary
+button's fill class in the native Button fails six stories (3,025 to 3,115
+pixels), named and with difference images. Its `npm test` is
+`tsc --noEmit && expo export --platform web`, then the Storybook build and
+Playwright.
 
 ### React Native
 
-Same IR. Elements map to `View`, `Text` (all text inside `Text`), `Image`,
-`Pressable` and `react-native-svg`; `className` through NativeWind; modes by
-the mode class on the root; `data-fanta-id` becomes `testID`. Grid becomes
-nested flex rows; inset shadows, blend modes, masks and filters fall back to
-the engine image. Stories run in Storybook's react-native-web framework, so
-the golden, accessibility tests and Chromatic work as on the web, labelled
-as a browser rendering.
+Same IR, built once per target: on React Native what NativeWind cannot draw
+on a device takes another form. Elements map to `View`, `Text` (all text
+inside `Text`, styled runs as nested `Text`), `Pressable` with
+`role="button"` for buttons, `Image` with `resizeMode` (and `role="img"`
+and `aria-label` when it has alternative text), `ImageBackground` for an
+image fill, and react-native-svg's `Svg` and `Path` through
+`src/lib/svg.ts`, which registers `Svg` with NativeWind's `cssInterop` so
+its classes size it and its text color reaches `currentColor`.
+`data-fanta-id` becomes `testID` (`data-testid` in a browser). A
+navigate-on-click reaction becomes `onPress={() => router.push(route)}`
+from `expo-router` where the element takes a press (a pressable, text, an
+SVG, a component whose root is a button); elsewhere it is left out with a
+finding. A component or screen named like a React Native element keeps its
+name, and the element is imported as `Native<Name>`. Classes are the web's,
+except that every view is a flex column: a row says `flex-row`, no class
+sets `display`, and images take their fit as `resizeMode`. Each screen is an
+Expo Router route, `app/index.tsx` for the start screen and
+`app/<route>.tsx` for the others (`index` is reserved among route slugs).
+
+Paint a device would not draw from the web's classes takes React Native's
+own forms. A stroke is a border (`border-[1px] border-theme-border`, so a
+bound color still follows the mode classes), not a box-shadow ring, which
+NativeWind cannot map: a border takes layout space the canvas's stroke does
+not, so the padding gives up its width and absolutely positioned children
+are placed inside it. Only the top stroke is drawn, and a centered or
+outside one is drawn inside; both with a finding, as is a border wider than
+the padding. A shadow list NativeWind maps onto a device, one outer shadow
+without spread, stays a class, so pseudo-class variants change it. Any
+other list, and a gradient or a fill stack over its background color, is a
+`boxShadow` or `backgroundImage` style prop, which React Native draws from
+the CSS text on the New Architecture (0.76 and later; the only architecture
+since 0.82) and react-native-web passes to the browser. Shadow colors and
+gradient stops are never variables, so no class needs to resolve them; a
+fill bound to a variable over another fill draws the color the design
+stores, with a finding. A style prop has no pseudo-class form, so
+interaction states that differ in one get the approximation finding.
+
+Fallbacks, with findings that start "On React Native": a grid is a column
+of rows, one per row track, and each row holding a child has a box per
+column track, sized as the track sizes it, with the cell's child aligned in
+it, so empty cells and rows keep their space. Cells are the engine's
+(`grid_cells`, auto-placed children included), and the boxes carry no
+`testID`. Spans, auto-sized columns over several rows and children sharing
+a cell are approximated. A blend mode and a layer blur or filter,
+which composite the subtree, are the engine's image of the subtree, in the
+box the canvas gives it. Every link, button and component property inside
+that image is listed as lost, and a button drawn so is named by the text it
+shows. Inside an instance written out in place the engine would draw the
+master, without the instance's overrides, so there the classes stay, with
+a finding on the instance. A background blur is drawn in a browser only:
+React Native has no form for it, and the engine's image of the layer alone
+holds no backdrop either. Masks are images on both targets.
+
+`native/global.css` holds the `@tailwind` directives and the theme's
+variables, `:root` and one class per mode, as in `tokens.css`. Checked
+against NativeWind 4.2.7's compiler (react-native-css-interop 0.2.7, on an
+iOS bundle of the sample): variables on `:root` and on class selectors
+compile, a class's variables apply to its subtree, and `hover:`, `active:`,
+`disabled:` and `group-` variants compile. A variable resolves to its bare
+value, so typography line heights are `em` there (`1.5em`, the same in a
+browser) where `tokens.css` has a unitless `1.5`. On a device NativeWind
+drops `w-fit`, `h-fit` and `whitespace-nowrap`, with a development warning,
+and the view sizes to its content, as hugging does: every flex container
+gets its `items-*` and every stretched child its `self-*` or fill, so no
+parent stretches a hugging child. What differs is hugging text in a parent
+too narrow for it, which wraps on a device and overflows on the canvas.
+The font faces stay in `tokens.css`, which the native Storybook
+imports: Metro does not load the files a CSS `url()` names, so the Expo app
+draws text in the platform font until its fonts are embedded.
+
+Stories run in Storybook's react-native-web framework
+(`@storybook/react-native-web-vite`, `jsxImportSource: "nativewind"`,
+PostCSS running Tailwind 3 over `global.css`), so the golden and
+accessibility tests and Chromatic work as on the web. Chromatic keeps one
+project per Storybook and both Storybooks have the same story ids, so the
+native one uploads with its own secret, `CHROMATIC_NATIVE_PROJECT_TOKEN`;
+without either token every Chromatic step skips.
+
+Versions (`npx expo install --check` passes): Expo 58.1.0 with React Native
+0.88.1 and React 19.3.0, which the web package now pins too so the
+workspace has one React; expo-router 58.0.33; NativeWind 4.2.7 with
+Tailwind 3.4.19 and tailwind-merge 2.6.2, the line for Tailwind 3;
+react-native-svg 15.16.0 with @react-native/assets-registry 0.88.1, which
+its web build imports and React Native 0.88 no longer brings; Reanimated
+4.7.1 and Worklets 0.13.0 for NativeWind; TypeScript 6.0.3, the version
+Expo 58 expects (Storybook's Vite plugin gets its TypeScript 5 peer nested);
+Storybook 10.6.9, Playwright 1.65.1 and @axe-core/playwright 4.14.1.
 
 ### CLI
 
 `fanta-codegen <project> <out> [--target web|native|all] [--offline]
 [--font-dir <dir>] [--substitute FAMILY=REPLACEMENT]` in `crates/fanta-site`
-(`--target` defaults to `web` until T4; the font flags are `fanta-site`'s):
+(`--target` defaults to `all`; the font flags are `fanta-site`'s):
 open with `HeadlessProject`, build `ProjectRenderSource`, call `generate`,
 then:
 
@@ -161,8 +286,9 @@ then:
 3. Render each `GoldenRequest` with `fanta_headless::export::export_node`
    (`ExportSizing::Scale(1.0)`, a clone of the document with the story's
    modes active), offline: text draws with exactly the faces step 4 copies.
-   `stories.json` takes each golden's size and the node's offset in it, and
-   the manifest hashes every file, goldens and fonts included.
+   Each package's `stories.json` takes each golden's size and the node's
+   offset in it, and the manifest hashes every file, goldens and fonts
+   included.
 4. Resolve the faces the text uses with `FontLibrary` and `requested_faces`
    (bundled faces, `--font-dir` files and, without `--offline`,
    open-licensed downloads, as a shared website embeds them) and pass them
@@ -191,16 +317,29 @@ item leaves the terminal's "+" menu.
 `script/prove-design-flow` builds the two CLIs, generates the sample design
 system (`docs/samples/design-system`, an FNX project with light and dark
 tokens, text styles, atoms, a molecule, an organism, two screens and the
-navigation between them), installs with frozen lockfiles, builds both
-Storybooks, runs the package tests on both, and exports the Expo web build.
-The `web` job in Check runs it on Ubuntu.
+navigation between them) for both targets, installs with frozen lockfiles,
+then runs each package's `npm test`: the web's builds the screens and
+Storybook and runs the golden, accessibility and flow tests; the native
+one's typechecks, exports the Expo app for the web (the script checks
+`native/dist/index.html`), builds its Storybook and runs the golden and
+accessibility tests. The `web` job in Check runs it on Ubuntu.
+`crates/fanta-site/examples/design_system_sample.rs` writes the sample with
+layout solved by the engine's text shaper, as the editor saves it. The
+lockfile is a template like the manifests it locks
+(`crates/fanta-codegen/assets/package-lock.json`), so the script, the
+generated workspace's CI and its team install the same packages with
+`npm ci`; a `fanta-codegen` test checks it against the pinned versions.
 
 ## Interfaces and data
 
 - `fanta_codegen::generate(&Doc, &BTreeMap<AssetId, Vec<u8>>, &Options, Option<&dyn WebRenderSource>) -> anyhow::Result<Generation>`
-- `Options { targets, project_name, fonts }`; `Target::Native` is refused
-  until T4. Each `FontFace { family, weight, italic, file, bytes }` is
+- `Options { targets, project_name, fonts }`; each target writes its
+  package (`web/`, `native/`), and either alone gets a workspace that lists
+  only it. Each `FontFace { family, weight, italic, file, bytes }` is
   written to `theme/fonts/<file>` and declared in `tokens.css`.
+- `STORIES_FILE` (`web/tests/stories.json`) and `NATIVE_STORIES_FILE`
+  (`native/tests/stories.json`) hold the same story boxes; the CLI rewrites
+  both from the goldens, and both always follow the design.
 - Manifest `fanta-codegen.json`: `{ "format": "fanta-codegen", "version": 1,
   "project": …, "components": [{ "name", "level", "design": "n_…", "files",
   "hash" }], "screens": [{ "name", "design", "route", "files", "hash",

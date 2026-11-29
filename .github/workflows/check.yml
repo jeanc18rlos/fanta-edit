@@ -34,6 +34,7 @@ jobs:
     outputs:
       docs: ${{ steps.classify.outputs.docs }}
       rust: ${{ steps.classify.outputs.rust }}
+      web: ${{ steps.classify.outputs.web }}
       workflows: ${{ steps.classify.outputs.workflows }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -51,12 +52,18 @@ jobs:
           set -euo pipefail
           docs=false
           rust=false
+          web=false
           workflows=false
           if [[ "$EVENT_NAME" != pull_request ]]; then
             # shortcut: pushes to main and manual runs test everything; classify them when main runs become the bottleneck.
             rust=true
+            web=true
           else
             while IFS= read -r path; do
+              # The code generator, its templates and the sample it proves on.
+              case "$path" in
+                crates/fanta-codegen/*|crates/fanta-site/*|docs/samples/design-system/*|script/prove-design-flow|web/*) web=true ;;
+              esac
               case "$path" in
                 # crates/fanta-format includes this file with include_str!.
                 docs/fanta/project-schema.md) rust=true ;;
@@ -68,7 +75,7 @@ jobs:
               esac
             done < <(git diff --name-only HEAD^1 HEAD)
           fi
-          printf 'docs=%s\nrust=%s\nworkflows=%s\n' "$docs" "$rust" "$workflows" | tee -a "$GITHUB_OUTPUT"
+          printf 'docs=%s\nrust=%s\nweb=%s\nworkflows=%s\n' "$docs" "$rust" "$web" "$workflows" | tee -a "$GITHUB_OUTPUT"
 
   # Everything that needs no compile. Runs on every pull request, drafts and docs-only included.
   hygiene:
@@ -155,6 +162,66 @@ jobs:
         with:
           name: linux-release-verification-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/fanta-release-verification
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Generates the sample design system's React code and goldens, then runs the
+  # generated package's build, golden, accessibility and flow tests (spec 0017,
+  # ADR 0036).
+  web:
+    needs: changes
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) && (needs.changes.outputs.web == 'true' || needs.changes.outputs.workflows == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install native Skia dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev
+
+      - name: Install Rust 1.95
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+
+      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          shared-key: web
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: $/.github/actions/prepare-skia-source
+        with:
+          offline: 'true'
+
+      # The generator writes this lockfile into the workspace it installs.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/fanta-codegen/assets/package-lock.json
+
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('crates/fanta-codegen/assets/web/package.json') }}
+
+      - name: Prove the design flow
+        run: script/prove-design-flow --out "${RUNNER_TEMP}/design-system"
+
+      - name: Upload the difference images
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: design-flow-differences-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/design-system/web/test-results
+            ${{ runner.temp }}/design-system/web/playwright-report
+            ${{ runner.temp }}/design-system/native/test-results
+            ${{ runner.temp }}/design-system/native/playwright-report
           if-no-files-found: ignore
           retention-days: 14
 
@@ -643,7 +710,8 @@ jobs:
     if: ${{ always() }}
     # Every job a pull request must pass. `native-video` is manual only, and
     # `linux-test` joins when it loses `continue-on-error` (spec 0012, T2).
-    needs: [changes, hygiene, check, mac-app-store-runtime, release-blocker-regressions]
+    # `web` skips when nothing it covers changed.
+    needs: [changes, hygiene, check, mac-app-store-runtime, release-blocker-regressions, web]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

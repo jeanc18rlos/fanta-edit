@@ -1,0 +1,14 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function Organisms_LoginCard() {
+  return (
+    <Frame auto_layout={{"child_layout": true, "counter_align": "start", "counter_sizing": "fixed", "counter_spacing": 0.0, "flow_reverse": false, "mode": "vertical", "padding": [24.0, 24.0, 24.0, 24.0], "primary_align": "start", "primary_sizing": "hug", "reverse_z": false, "spacing": 16.0, "wrap": false}} background={{"color": fnxColor("#FFFFFF"), "kind": "solid"}} bindings={{"corner_radius": "$Theme/radius/md", "fill_color": "$Theme/surface", "stroke_color": "$Theme/border"}} blend_mode="normal" clip_size={[342.0, 367.0]} corner_radius={10.0} id="00000000000000000000000HKG" name="Organisms/LoginCard" opacity={1.0} scrollable={false} strokes={[{"align": "inside", "cap": "butt", "dash": [], "join": "miter", "miter_limit": 4.0, "paint": {"color": fnxColor("#D1D5DB"), "kind": "solid"}, "width": 1.0}]} x={-1200.0} y={480.0}>
+      <Text align="left" auto_resize="width_and_height" bindings={{"fill_color": "$Theme/on-surface", "text_style": "$Theme/heading"}} blend_mode="normal" content="Sign in" id="00000000000000000000000HKH" local_size={[78.59765625, 30.0]} name="Title" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.25, "size_px": 24.0, "weight": 600}} vertical_align="top" x={24.0} y={24.0} />
+      <Instance blend_mode="normal" component="Molecules/FormField" id="00000000000000000000000HKJ" local_size={[294.0, 98.0]} name="Email" opacity={1.0} prop_values={{"00000000000000000000000GTE": {"kind": "string", "value": "Email"}, "00000000000000000000000GTF": {"kind": "string", "value": "We never share your email."}}} x={24.0} y={70.0} />
+      <Instance blend_mode="normal" component="Molecules/FormField" id="00000000000000000000000HKK" local_size={[294.0, 98.0]} name="Password" opacity={1.0} prop_values={{"00000000000000000000000GTE": {"kind": "string", "value": "Password"}, "00000000000000000000000GTF": {"kind": "string", "value": "At least 8 characters."}}} x={24.0} y={184.0} />
+      <Instance blend_mode="normal" component="Variant=Primary, State=Default" id="00000000000000000000000HKM" local_size={[77.349609375, 45.0]} name="Submit" opacity={1.0} prop_values={{"00000000000000000000000GSG": {"kind": "string", "value": "Sign in"}}} reactions={[{"action": {"kind": "navigate", "to": "00000000000000000000000HJK"}, "id": "00000000000000000000000GWM", "trigger": {"kind": "click"}}]} x={24.0} y={298.0} />
+    </Frame>
+  );
+}

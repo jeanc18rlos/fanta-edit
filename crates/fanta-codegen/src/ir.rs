@@ -8,20 +8,20 @@ use std::str::FromStr as _;
 use fanta_doc::{
     Action as DesignAction, AssetId, AxisSizing, BlendMode, BlurKind, BoundProp, Bounds,
     CanvasNode, Color, ComponentId, ComponentPropId, ComponentPropKind, ConstraintH, ConstraintV,
-    CounterAlign, Doc, Fill, FillRule, Gradient, GradientStop, GridCell, GridTrack, GroupNode,
-    ImageFitMode, InstanceNode, LayoutMode, ModeId, NodeData, NodeFlags, NodeId, OverrideValue,
-    PathData, PrimaryAlign, ResolvedVarValue, ShadowKind, Stroke, StrokeAlign, StrokeCap,
-    StrokeJoin, TextAlign, TextAutoResize, TextNode, TextStyle, Trigger, VAlign, VarValue,
-    VariableCollectionId, VariableId, VectorNode, apply_text_tokens, boolean_geometry_signature,
-    displayed_text_node, expand_instance, parse_variant_name, resolve_bound_value,
-    resolved_component,
+    CounterAlign, Doc, Fill, FillRule, Gradient, GradientStop, GridAlign, GridCell, GridTrack,
+    GroupNode, ImageFitMode, InstanceNode, LayoutMode, ModeId, NodeData, NodeFlags, NodeId,
+    OverrideValue, PathData, PrimaryAlign, ResolvedVarValue, ShadowKind, Stroke, StrokeAlign,
+    StrokeCap, StrokeJoin, TextAlign, TextAutoResize, TextNode, TextStyle, Trigger, VAlign,
+    VarValue, VariableCollectionId, VariableId, VectorNode, apply_text_tokens,
+    boolean_geometry_signature, displayed_text_node, expand_instance, grid_cells,
+    parse_variant_name, resolve_bound_value, resolved_component,
 };
 use fanta_format::{WebRenderSource, css_blend_mode, css_color, number, slugify};
 
 use crate::theme::{Theme, TokenGroup, line_height, unique};
 use crate::{
     APPROXIMATED, ASSET_MISSING, CONTRAST, Finding, INSTANCE_INLINED, INTERACTION_UNSUPPORTED,
-    PROPERTY_UNSUPPORTED, RASTERIZED, TARGET_SIZE, VARIANT_SWITCH, first_free, story_id,
+    PROPERTY_UNSUPPORTED, RASTERIZED, TARGET_SIZE, Target, VARIANT_SWITCH, first_free, story_id,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,7 +55,8 @@ impl Level {
 pub(crate) struct CodeModule {
     pub components: Vec<CodeComponent>,
     pub screens: Vec<CodeScreen>,
-    /// Workspace path to bytes: copied images and engine rasters.
+    /// File name under the package's `src/assets/` to bytes: copied images
+    /// and engine rasters.
     pub assets: BTreeMap<String, Vec<u8>>,
 }
 
@@ -71,13 +72,16 @@ pub(crate) struct CodeComponent {
     /// Every member has the default member's structure, so one tree with
     /// per-member classes renders them all; otherwise a switch.
     pub aligned: bool,
-    /// The root is a `<button>`.
+    /// The root is a button: `<button>` on the web, `Pressable` on native.
     pub interactive: bool,
     pub stories: Vec<Story>,
+    /// Navigate-on-click reactions inside the component, which every screen
+    /// that renders it inherits.
+    pub links: Vec<(NodeId, String)>,
 }
 
 impl CodeComponent {
-    /// `components/<level>/<Name>`, under `web/src/`.
+    /// `components/<level>/<Name>`, under each package's `src/`.
     pub fn directory(&self) -> String {
         format!("components/{}/{}", self.level.folder(), self.name)
     }
@@ -194,6 +198,10 @@ pub(crate) struct CodeNode {
     pub flex: Option<FlexItem>,
     pub grid_cell: Option<GridCell>,
     pub declarations: Vec<Declaration>,
+    /// React Native style props (`boxShadow`, `backgroundImage`) for what
+    /// NativeWind cannot map onto a device: the New Architecture draws them
+    /// from their CSS text, and react-native-web passes them to the browser.
+    pub style: BTreeMap<&'static str, String>,
     /// An image fill, drawn through the element's inline style.
     pub background_image: Option<BackgroundImage>,
     pub hidden: bool,
@@ -202,12 +210,15 @@ pub(crate) struct CodeNode {
     pub slot: Option<Slot>,
     pub mode_classes: Vec<String>,
     pub action: Option<NodeAction>,
-    /// Rendered as a `<button>`.
+    /// Rendered as a button: `<button>` on the web, `Pressable` on native.
     pub button: bool,
     /// The button's accessible name when nothing inside it is text.
     pub label: Option<String>,
     /// Has absolutely positioned children, so it is their containing block.
     pub positioned_children: bool,
+    /// A box the generator adds (a React Native grid's rows and cells), which
+    /// no design node is, so it carries no test id.
+    pub synthesized: bool,
     pub children: Vec<CodeNode>,
 }
 
@@ -418,6 +429,13 @@ pub(crate) enum Property {
     BorderTopRightRadius,
     BorderBottomRightRadius,
     BorderBottomLeftRadius,
+    /// React Native draws strokes as borders; the web as box-shadow rings.
+    BorderWidth,
+    BorderTopWidth,
+    BorderRightWidth,
+    BorderBottomWidth,
+    BorderLeftWidth,
+    BorderColor,
     BoxShadow,
     Opacity,
     MixBlendMode,
@@ -442,6 +460,7 @@ impl CodeNode {
             flex: None,
             grid_cell: None,
             declarations: Vec::new(),
+            style: BTreeMap::new(),
             background_image: None,
             hidden: false,
             visible_prop: None,
@@ -451,6 +470,7 @@ impl CodeNode {
             button: false,
             label: None,
             positioned_children: false,
+            synthesized: false,
             children: Vec::new(),
         }
     }
@@ -510,12 +530,15 @@ pub(crate) fn test_node(id: NodeId) -> CodeNode {
     CodeNode::new(id, "")
 }
 
-/// Where a node's data comes from: the scene, or the clones of an instance
+/// Where a node's data comes from: the scene, or the clones of `instance`
 /// being inlined, keyed by the master node each one copies.
 #[derive(Clone, Copy)]
 enum Source<'a> {
     Scene,
-    Expansion(&'a BTreeMap<NodeId, CanvasNode>),
+    Expansion {
+        clones: &'a BTreeMap<NodeId, CanvasNode>,
+        instance: NodeId,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -543,7 +566,7 @@ impl<'a> Context<'a> {
 fn lookup<'s>(doc: &'s Doc, id: NodeId, source: Source<'s>) -> Option<&'s CanvasNode> {
     match source {
         Source::Scene => doc.scene.get(id),
-        Source::Expansion(clones) => clones.get(&id),
+        Source::Expansion { clones, .. } => clones.get(&id),
     }
 }
 
@@ -613,6 +636,7 @@ struct ScreenFrame {
 
 struct Builder<'a> {
     doc: &'a Doc,
+    target: Target,
     assets: &'a BTreeMap<AssetId, Vec<u8>>,
     render: Option<&'a dyn WebRenderSource>,
     theme: &'a Theme,
@@ -627,17 +651,19 @@ struct Builder<'a> {
     links: Vec<(NodeId, String)>,
 }
 
-const ASSETS_DIR: &str = "web/src/assets";
-
+/// The IR for one target: the native one draws what NativeWind cannot (a
+/// grid, blend modes, blurs, inner shadows) another way.
 pub(crate) fn build(
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,
     render: Option<&dyn WebRenderSource>,
     theme: &Theme,
     findings: &mut Vec<Finding>,
+    target: Target,
 ) -> CodeModule {
     let mut builder = Builder {
         doc,
+        target,
         assets,
         render,
         theme,
@@ -663,12 +689,65 @@ pub(crate) fn build(
     }
     let mut screens = Vec::new();
     for index in 0..builder.screens.len() {
-        screens.push(builder.screen(index));
+        let mut screen = builder.screen(index);
+        let mut inherited = Vec::new();
+        component_links(
+            &screen.root,
+            &components,
+            &mut BTreeSet::new(),
+            &mut inherited,
+        );
+        for link in inherited {
+            if !screen.links.contains(&link) {
+                screen.links.push(link);
+            }
+        }
+        screens.push(screen);
     }
     CodeModule {
         components,
         screens,
         assets: builder.files,
+    }
+}
+
+/// The links of every component `node` renders, through nested instances and
+/// slot fills, each component once.
+fn component_links(
+    node: &CodeNode,
+    components: &[CodeComponent],
+    seen: &mut BTreeSet<usize>,
+    links: &mut Vec<(NodeId, String)>,
+) {
+    if let Element::Instance(instance) = &node.element {
+        let slots = instance.props.iter().filter_map(|(_, value)| match value {
+            PropValue::Slot(slot) => Some(slot.component),
+            _ => None,
+        });
+        for index in std::iter::once(instance.component).chain(slots) {
+            if seen.insert(index)
+                && let Some(component) = components.get(index)
+            {
+                for (id, route) in &component.links {
+                    // The instance's `data-fanta-id` replaces its root's; a
+                    // slot fill is written without one, so it keeps the root's.
+                    let shown = if index == instance.component
+                        && component.members.iter().any(|member| member.root.id == *id)
+                    {
+                        node.id
+                    } else {
+                        *id
+                    };
+                    links.push((shown, route.clone()));
+                }
+                for member in &component.members {
+                    component_links(&member.root, components, seen, links);
+                }
+            }
+        }
+    }
+    for child in &node.children {
+        component_links(child, components, seen, links);
     }
 }
 
@@ -1106,7 +1185,8 @@ impl Builder<'_> {
             .values()
             .filter_map(|set| set.root)
             .collect();
-        let mut routes = BTreeSet::new();
+        // `index` is the start screen's file among Expo Router's routes.
+        let mut routes = BTreeSet::from(["index".to_owned()]);
         let mut frames = Vec::new();
         for id in candidates {
             let Some(node) = doc.scene.get(id) else {
@@ -1168,6 +1248,7 @@ impl Builder<'_> {
             Some(last) if !last.is_empty() => last.to_owned(),
             _ => self.entries[index].name.clone(),
         };
+        self.links.clear();
         let mut members = Vec::new();
         for (member_index, member) in self.entries[index].members.clone().into_iter().enumerate() {
             let Some(root_id) = self.doc.components.def(member).map(|def| def.root) else {
@@ -1187,20 +1268,27 @@ impl Builder<'_> {
             }
             // A button with nothing to read is named after the component,
             // not after its variant layer.
-            if root.label.is_some() {
-                root.label = Some(
-                    self.doc
-                        .scene
-                        .get(root_id)
-                        .and_then(meta_label)
-                        .unwrap_or_else(|| label.clone()),
-                );
+            if let Some(node) = self.doc.scene.get(root_id)
+                && meta_label(node).is_none()
+                && root.label.as_deref() == Some(node.name.as_str())
+            {
+                root.label = Some(label.clone());
             }
             members.push(Member {
                 values: self.entries[index].member_values[member_index].clone(),
                 root,
             });
         }
+        // shortcut: a variant member's elements carry that member's ids, which
+        // a screen shows only for the member its instance picks, so links
+        // inside variant sets are not inherited; follow the picked member when
+        // a design needs it.
+        let links = std::mem::take(&mut self.links);
+        let links = if members.len() == 1 {
+            links
+        } else {
+            Vec::new()
+        };
         let entry = &self.entries[index];
         let default_member = entry.default_member.min(members.len().saturating_sub(1));
         let aligned = members.iter().all(|member| {
@@ -1229,6 +1317,7 @@ impl Builder<'_> {
             aligned,
             interactive,
             stories: Vec::new(),
+            links,
         };
         if !aligned {
             self.findings.push(Finding::new(
@@ -1642,10 +1731,15 @@ impl Builder<'_> {
                         let (origin, size) = path_box(&vector.path);
                         self.vector(&mut code, &node, &vector, origin, size);
                     }
-                    None => self.raster(&mut code, id, "A boolean operation without its outline"),
+                    None => self.raster(
+                        &mut code,
+                        id,
+                        size,
+                        "A boolean operation without its outline",
+                    ),
                 }
             }
-            NodeData::TextPath(_) => self.raster(&mut code, id, "Text on a path"),
+            NodeData::TextPath(_) => self.raster(&mut code, id, size, "Text on a path"),
             NodeData::Video(_)
             | NodeData::Audio(_)
             | NodeData::NodeGraph(_)
@@ -1653,10 +1747,27 @@ impl Builder<'_> {
             | NodeData::AiArtifact(_)
             | NodeData::Embed(_) => {
                 let what = format!("A {} layer", node.data.kind_tag().replace('_', " "));
-                self.raster(&mut code, id, &what)
+                self.raster(&mut code, id, size, &what)
             }
         }
 
+        if self.target == Target::Native
+            && !matches!(code.element, Element::Raster { .. })
+            && let Some(what) = native_raster(&node, &code)
+        {
+            match context.source {
+                Source::Scene => self.raster(&mut code, id, size, what),
+                // The engine draws scene nodes: here it would draw the master,
+                // without the overrides this instance shows.
+                Source::Expansion { instance, .. } => self.findings.push(Finding::new(
+                    Some(instance),
+                    APPROXIMATED,
+                    format!(
+                        "{what} inside this instance, which is written out in place, keeps its classes, which a device does not draw"
+                    ),
+                )),
+            }
+        }
         // Images and SVGs keep their own width between two insets, so they
         // need their size where other elements stretch.
         if matches!(code.element, Element::Image { .. } | Element::Svg { .. })
@@ -1681,13 +1792,40 @@ impl Builder<'_> {
                 ));
             }
         }
+        let raster = matches!(code.element, Element::Raster { .. });
         code.button = clickable
             && !context.inside_button
-            && matches!(code.element, Element::Box | Element::Text(_));
-        if code.button && !self.names_itself(id, &mut BTreeSet::new()) {
-            code.label = Some(meta_label(&node).unwrap_or_else(|| node.name.clone()));
+            && (raster || matches!(code.element, Element::Box | Element::Text(_)));
+        // An engine image carries no text, so it reads the text it shows.
+        if code.button && (raster || !self.names_itself(id, &mut BTreeSet::new())) {
+            code.label = Some(
+                meta_label(&node)
+                    .or_else(|| raster.then(|| self.design_text(id)).flatten())
+                    .unwrap_or_else(|| node.name.clone()),
+            );
         }
         Some(code)
+    }
+
+    /// The visible text the design shows under `id`, the name of an engine
+    /// image that is a button.
+    fn design_text(&self, id: NodeId) -> Option<String> {
+        let doc = self.doc;
+        let texts: Vec<String> = doc
+            .scene
+            .descendants_of(id)
+            .filter_map(|descendant| {
+                let shown =
+                    displayed_text_node(&doc.scene, &doc.variables, &doc.active_modes, descendant)?;
+                let NodeData::Text(text) = &shown.data else {
+                    return None;
+                };
+                let content = text.content.trim();
+                (!shown.flags.contains(NodeFlags::HIDDEN) && !content.is_empty())
+                    .then(|| content.to_owned())
+            })
+            .collect();
+        (!texts.is_empty()).then(|| texts.join(" "))
     }
 
     /// Whether the design under `id` holds text or an image with alternative
@@ -1877,7 +2015,16 @@ impl Builder<'_> {
             let radius = px(blur.radius.max(0.0) * 0.5);
             match blur.kind {
                 BlurKind::Layer => code.literal(Property::Filter, format!("blur({radius})")),
-                BlurKind::Background => code.literal(Property::BackdropFilter, radius),
+                BlurKind::Background => {
+                    code.literal(Property::BackdropFilter, radius);
+                    // Nor would the engine's image: it draws the layer alone.
+                    if self.target == Target::Native {
+                        self.approximate(
+                            node.id,
+                            "on React Native, a background blur is drawn in a browser only; a device does not blur what is behind the layer",
+                        );
+                    }
+                }
             }
         }
     }
@@ -1900,7 +2047,8 @@ impl Builder<'_> {
         if self.box_paint(code, node, &fills, size).is_err() {
             self.approximate(node.id, "a fill CSS cannot draw (pattern, shader, video, angular or diamond gradient) is left out");
         }
-        self.box_strokes(code, node, &group.strokes);
+        let [border_top, border_right, border_bottom, border_left] =
+            self.box_strokes(code, node, &group.strokes);
         self.radius(
             code,
             node,
@@ -1938,7 +2086,7 @@ impl Builder<'_> {
             lookup(self.doc, *child, context.source).is_some_and(|child| child.is_mask)
         });
         if masked && matches!(context.source, Source::Scene) && self.render.is_some() {
-            self.raster(code, node.id, "A layer with a mask");
+            self.raster(code, node.id, size, "A layer with a mask");
             return;
         }
         if masked {
@@ -1948,7 +2096,7 @@ impl Builder<'_> {
             );
         }
 
-        let (parent, layout) = match &group.auto_layout {
+        let (parent, mut layout) = match &group.auto_layout {
             Some(auto_layout) if auto_layout.mode == LayoutMode::Grid => {
                 let grid = group.grid.clone().unwrap_or_default();
                 (
@@ -2014,12 +2162,29 @@ impl Builder<'_> {
             }
             None => (Parent::Free, Layout::Free),
         };
+        // A border takes layout space the canvas's stroke does not.
+        let mut short_padding = false;
+        if let Layout::Flex(FlexLayout { padding, .. }) | Layout::Grid(GridSpec { padding, .. }) =
+            &mut layout
+        {
+            for (side, border) in padding
+                .iter_mut()
+                .zip([border_top, border_right, border_bottom, border_left])
+            {
+                short_padding |= *side < border;
+                *side = (*side - border).max(0.0);
+            }
+        }
         code.layout = layout;
         let (origin, _) = self.node_box(node, node.id);
+        // Absolutely positioned children are placed inside the border.
         let child_place = Place {
             parent,
-            parent_size: size,
-            parent_origin: origin,
+            parent_size: [
+                size[0] - border_left - border_right,
+                size[1] - border_top - border_bottom,
+            ],
+            parent_origin: [origin[0] + border_left, origin[1] + border_top],
         };
         let child_context = Context {
             inside_button: context.inside_button || clickable,
@@ -2035,6 +2200,168 @@ impl Builder<'_> {
                 code.children.push(child);
             }
         }
+        if short_padding
+            && code
+                .children
+                .iter()
+                .any(|child| child.position == Position::Flow)
+        {
+            self.approximate(
+                node.id,
+                "on React Native, the stroke is a border wider than the padding, so the children sit further in than on the canvas",
+            );
+        }
+        if self.target == Target::Native
+            && let Layout::Grid(grid) = &code.layout
+        {
+            let grid = grid.clone();
+            self.grid_rows(code, &grid);
+        }
+    }
+
+    /// React Native has no grid: the grid becomes a column of rows, one per
+    /// row track, and each row holding a child gets a box per column track,
+    /// sized as the track sizes it, with the cell's child aligned in it. So
+    /// cells line up across rows, and empty cells and rows keep their space.
+    /// Cells are the engine's, auto-placed children included.
+    fn grid_rows(&mut self, code: &mut CodeNode, grid: &GridSpec) {
+        let placed: BTreeMap<NodeId, GridCell> = grid_cells(&self.doc.scene, code.id)
+            .into_iter()
+            .collect();
+        let mut cells: BTreeMap<(u16, u16), Vec<CodeNode>> = BTreeMap::new();
+        let mut positioned = Vec::new();
+        let mut approximated = false;
+        for mut child in std::mem::take(&mut code.children) {
+            if matches!(child.position, Position::Absolute { .. }) {
+                positioned.push(child);
+                continue;
+            }
+            let cell = placed.get(&child.id).copied().or(child.grid_cell.take());
+            approximated |= cell.is_none();
+            let cell = cell.unwrap_or_default();
+            approximated |= cell.column_span > 1 || cell.row_span > 1;
+            child.grid_cell = Some(cell);
+            cells.entry((cell.row, cell.column)).or_default().push(child);
+        }
+        let flex = |row: bool, gap: f64, padding: [f64; 4], justify, align| {
+            Layout::Flex(FlexLayout {
+                row,
+                reverse: false,
+                wrap: false,
+                gap,
+                line_gap: 0.0,
+                padding,
+                justify,
+                align,
+                content_between: false,
+                min: [None, None],
+                max: [None, None],
+            })
+        };
+        let track = |track: Option<&GridTrack>| match track {
+            Some(GridTrack::Fixed { size }) => (Size::Px(round(*size)), 0.0),
+            Some(GridTrack::Flex { fr }) => (Size::Fill, *fr),
+            Some(GridTrack::Hug) | None => (Size::Hug, 0.0),
+        };
+        let (id, name) = (code.id, code.name.clone());
+        let synthesized = |name: String| CodeNode {
+            synthesized: true,
+            ..CodeNode::new(id, &name)
+        };
+        let extent = |tracks: usize, used: Option<u16>| {
+            used.map_or(0, |used| usize::from(used) + 1).max(tracks)
+        };
+        let rows = extent(grid.rows.len(), cells.keys().map(|(row, _)| *row).max());
+        let columns = extent(grid.columns.len(), cells.keys().map(|(_, column)| *column).max());
+        let occupied: BTreeSet<u16> = cells.keys().map(|(row, _)| *row).collect();
+        for row in 0..rows {
+            let Ok(row_track) = u16::try_from(row) else {
+                break;
+            };
+            let mut line = synthesized(format!("{name} row {}", row + 1));
+            line.layout = flex(
+                true,
+                grid.column_gap,
+                [0.0; 4],
+                PrimaryAlign::Start,
+                CounterAlign::Stretch,
+            );
+            let (height, grow) = track(grid.rows.get(row));
+            line.size = [Size::Fill, height];
+            line.flex = Some(FlexItem {
+                grow,
+                row: false,
+                align_self: None,
+            });
+            if occupied.contains(&row_track) {
+                for column in 0..columns {
+                    let Ok(column_track) = u16::try_from(column) else {
+                        break;
+                    };
+                    let column_size = grid.columns.get(column);
+                    // An auto column is as wide as each row's own child.
+                    approximated |= !matches!(
+                        column_size,
+                        Some(GridTrack::Fixed { .. } | GridTrack::Flex { .. })
+                    ) && occupied.len() > 1;
+                    let (width, grow) = track(column_size);
+                    let mut cell = synthesized(format!("{name} cell {}, {}", row + 1, column + 1));
+                    cell.size = [width, Size::Fill];
+                    cell.flex = Some(FlexItem {
+                        grow,
+                        row: true,
+                        align_self: None,
+                    });
+                    let children = cells.remove(&(row_track, column_track)).unwrap_or_default();
+                    approximated |= children.len() > 1;
+                    let mut alignment = (GridAlign::Start, GridAlign::Start);
+                    for mut child in children {
+                        if let Some(placed) = child.grid_cell.take() {
+                            alignment = (placed.horizontal, placed.vertical);
+                        }
+                        child.flex = Some(FlexItem {
+                            grow: if child.size[1] == Size::Fill { 1.0 } else { 0.0 },
+                            row: false,
+                            align_self: (child.size[0] == Size::Fill)
+                                .then_some(CounterAlign::Stretch),
+                        });
+                        cell.children.push(child);
+                    }
+                    let (horizontal, vertical) = alignment;
+                    cell.layout = flex(
+                        false,
+                        0.0,
+                        [0.0; 4],
+                        match vertical {
+                            GridAlign::Start => PrimaryAlign::Start,
+                            GridAlign::Center => PrimaryAlign::Center,
+                            GridAlign::End => PrimaryAlign::End,
+                        },
+                        match horizontal {
+                            GridAlign::Start => CounterAlign::Start,
+                            GridAlign::Center => CounterAlign::Center,
+                            GridAlign::End => CounterAlign::End,
+                        },
+                    );
+                    line.children.push(cell);
+                }
+            }
+            code.children.push(line);
+        }
+        code.children.extend(positioned);
+        code.layout = flex(
+            false,
+            grid.row_gap,
+            grid.padding,
+            PrimaryAlign::Start,
+            CounterAlign::Stretch,
+        );
+        if approximated {
+            self.approximate(
+                code.id,
+                "on React Native, a grid is drawn as rows of boxes, which lose spans, auto-sized columns over several rows and children that share a cell",
+            );
+        }
     }
 
     fn vector(
@@ -2047,9 +2374,10 @@ impl Builder<'_> {
     ) {
         if vector.path.is_rect() {
             if self.box_paint(code, node, &vector.fills, size).is_err() {
-                self.raster(code, node.id, "A fill CSS cannot draw");
+                self.raster(code, node.id, size, "A fill CSS cannot draw");
                 return;
             }
+            // A rectangle has no children for its border to push in.
             self.box_strokes(code, node, &vector.strokes);
             self.radius(
                 code,
@@ -2077,6 +2405,7 @@ impl Builder<'_> {
                 self.raster(
                     code,
                     node.id,
+                    size,
                     "A vector filled with a gradient, image or pattern",
                 );
                 return;
@@ -2095,7 +2424,12 @@ impl Builder<'_> {
         let mut strokes = Vec::new();
         for (index, stroke) in vector.strokes.iter().enumerate() {
             let Fill::Solid { color, .. } = &stroke.paint else {
-                self.raster(code, node.id, "A vector stroked with a gradient or image");
+                self.raster(
+                    code,
+                    node.id,
+                    size,
+                    "A vector stroked with a gradient or image",
+                );
                 return;
             };
             if stroke.align != StrokeAlign::Center {
@@ -2185,7 +2519,7 @@ impl Builder<'_> {
                 &self.doc.active_modes,
                 node.id,
             ),
-            Source::Expansion(_) => {
+            Source::Expansion { .. } => {
                 let mut clone = node.clone();
                 if let Some(variable) = node.bindings.get(&BoundProp::TextContent)
                     && let Some(value) = self.resolve(*variable, node.id)
@@ -2577,14 +2911,24 @@ impl Builder<'_> {
             })
             .collect();
         let inner = Context {
-            source: Source::Expansion(&clones),
+            source: Source::Expansion {
+                clones: &clones,
+                instance: node.id,
+            },
             wiring: None,
             inside_button: context.inside_button,
             root_button: false,
         };
+        let first_link = self.links.len();
         let Some(mut expanded) = self.node(root, inner, &Place::root()) else {
             return;
         };
+        // The element carries the instance's id, so the root's links name it.
+        for link in self.links.iter_mut().skip(first_link) {
+            if link.0 == expanded.id {
+                link.0 = node.id;
+            }
+        }
         expanded.id = node.id;
         expanded.hidden = code.hidden;
         expanded.visible_prop = code.visible_prop.clone();
@@ -2612,7 +2956,12 @@ impl Builder<'_> {
                         match self.screens.iter().find(|screen| screen.frame == *to) {
                             Some(screen) => {
                                 code.action = Some(NodeAction::Navigate(screen.route.clone()));
-                                self.links.push((code.id, screen.route.clone()));
+                                let link = (code.id, screen.route.clone());
+                                // The flow tests are named by node and route,
+                                // and Playwright refuses two tests of one name.
+                                if !self.links.contains(&link) {
+                                    self.links.push(link);
+                                }
                             }
                             None => self.findings.push(Finding::new(
                                 Some(node.id),
@@ -2643,7 +2992,8 @@ impl Builder<'_> {
         size: [f64; 2],
     ) -> Result<(), ()> {
         enum Layer {
-            Color(Value),
+            /// The class value and the color the design stores.
+            Color(Value, Color),
             Image(String),
             Asset(BackgroundImage),
         }
@@ -2661,10 +3011,13 @@ impl Builder<'_> {
                     if *blend != BlendMode::Normal {
                         self.approximate(node.id, "a per-paint blend mode draws as normal");
                     }
-                    layers.push(Layer::Color(match bound {
-                        Some(variable) => self.token_value(*variable, TokenGroup::Color),
-                        None => Value::Literal(css_color(*color)),
-                    }));
+                    layers.push(Layer::Color(
+                        match bound {
+                            Some(variable) => self.token_value(*variable, TokenGroup::Color),
+                            None => Value::Literal(css_color(*color)),
+                        },
+                        *color,
+                    ));
                 }
                 Fill::Gradient { gradient, .. } => match gradient_css(gradient, size) {
                     Some(css) => layers.push(Layer::Image(css)),
@@ -2715,13 +3068,13 @@ impl Builder<'_> {
             .iter()
             .rposition(|layer| matches!(layer, Layer::Asset(_)))
         {
-            if layers.len() > 2 || (layers.len() == 2 && !matches!(layers[0], Layer::Color(_))) {
+            if layers.len() > 2 || (layers.len() == 2 && !matches!(layers[0], Layer::Color(..))) {
                 self.approximate(
                     node.id,
                     "only an image and the color under it are drawn of this fill stack",
                 );
             }
-            if let Some(Layer::Color(color)) = layers.first() {
+            if let Some(Layer::Color(color, _)) = layers.first() {
                 code.declare(Property::BackgroundColor, color.clone());
             }
             if let Layer::Asset(image) = layers.swap_remove(position) {
@@ -2731,7 +3084,41 @@ impl Builder<'_> {
         }
         match layers.as_slice() {
             [] => {}
-            [Layer::Color(color)] => code.declare(Property::BackgroundColor, color.clone()),
+            [Layer::Color(color, _)] => code.declare(Property::BackgroundColor, color.clone()),
+            // NativeWind maps no background image; React Native draws
+            // gradients over the background color from their CSS text.
+            layers if self.target == Target::Native => {
+                let (bottom, above) = match layers {
+                    [Layer::Color(color, _), above @ ..] => (Some(color), above),
+                    _ => (None, layers),
+                };
+                if let Some(color) = bottom {
+                    code.declare(Property::BackgroundColor, color.clone());
+                }
+                let mut images = Vec::new();
+                for layer in above.iter().rev() {
+                    match layer {
+                        Layer::Color(Value::Literal(css), _)
+                            if !css.is_empty() && !css.starts_with("var(") =>
+                        {
+                            images.push(format!("linear-gradient({css}, {css})"));
+                        }
+                        Layer::Color(_, color) => {
+                            self.approximate(
+                                node.id,
+                                "on React Native, a fill bound to a variable over another fill draws the color the design stores",
+                            );
+                            let css = css_color(*color);
+                            images.push(format!("linear-gradient({css}, {css})"));
+                        }
+                        Layer::Image(css) => images.push(css.clone()),
+                        Layer::Asset(_) => {}
+                    }
+                }
+                if !images.is_empty() {
+                    code.style.insert("backgroundImage", images.join(", "));
+                }
+            }
             [Layer::Image(css)] => code.literal(Property::BackgroundImage, css.clone()),
             layers => {
                 let css: Vec<String> = layers
@@ -2739,8 +3126,8 @@ impl Builder<'_> {
                     .enumerate()
                     .rev()
                     .map(|(index, layer)| match layer {
-                        Layer::Color(value) if index == 0 => self.css_value(value),
-                        Layer::Color(value) => {
+                        Layer::Color(value, _) if index == 0 => self.css_value(value),
+                        Layer::Color(value, _) => {
                             let color = self.css_value(value);
                             format!("linear-gradient({color}, {color})")
                         }
@@ -2755,8 +3142,18 @@ impl Builder<'_> {
     }
 
     /// Strokes of a box as inset and outset rings, so they take no layout
-    /// space, as on the canvas.
-    fn box_strokes(&mut self, code: &mut CodeNode, node: &CanvasNode, strokes: &[Stroke]) {
+    /// space, as on the canvas. A device draws no ring (NativeWind maps one
+    /// shadow and never `inset`), so React Native gets a border, see
+    /// [`Self::border`]. Returns the border widths: top, right, bottom, left.
+    fn box_strokes(
+        &mut self,
+        code: &mut CodeNode,
+        node: &CanvasNode,
+        strokes: &[Stroke],
+    ) -> [f64; 4] {
+        if self.target == Target::Native {
+            return self.border(code, node, strokes);
+        }
         let mut rings = Vec::new();
         for (index, stroke) in strokes.iter().enumerate().rev() {
             let Fill::Solid { color, .. } = &stroke.paint else {
@@ -2815,11 +3212,93 @@ impl Builder<'_> {
         if !rings.is_empty() {
             code.literal(Property::BoxShadow, rings.join(", "));
         }
+        [0.0; 4]
+    }
+
+    /// The top solid stroke as a React Native border, whose classes resolve a
+    /// bound color per mode as the web's ring does. A border takes layout
+    /// space, so the caller takes the returned widths off the padding.
+    fn border(&mut self, code: &mut CodeNode, node: &CanvasNode, strokes: &[Stroke]) -> [f64; 4] {
+        let solid: Vec<(usize, &Stroke, Color)> = strokes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, stroke)| match &stroke.paint {
+                Fill::Solid { color, .. } => Some((index, stroke, *color)),
+                _ => None,
+            })
+            .collect();
+        if solid.len() < strokes.len() {
+            self.approximate(node.id, "a gradient or image stroke is left out");
+        }
+        let Some(&(index, stroke, color)) = solid.last() else {
+            return [0.0; 4];
+        };
+        if solid.len() > 1 {
+            self.approximate(
+                node.id,
+                "on React Native, only the top stroke is drawn, as a border",
+            );
+        }
+        if !stroke.dash.is_empty() {
+            self.approximate(node.id, "a dashed stroke is drawn solid");
+        }
+        let index = index as u16;
+        let bound = |this: &Self, property: BoundProp, group: TokenGroup| {
+            node.bindings
+                .get(&property)
+                .map(|variable| this.token_value(*variable, group))
+                .filter(|value| *value != Value::Literal(String::new()))
+        };
+        let widths = match stroke.per_side {
+            Some(sides) => {
+                if stroke.align != StrokeAlign::Inside {
+                    self.approximate(node.id, "per-side strokes are drawn inside");
+                }
+                for (property, width) in [
+                    Property::BorderTopWidth,
+                    Property::BorderRightWidth,
+                    Property::BorderBottomWidth,
+                    Property::BorderLeftWidth,
+                ]
+                .into_iter()
+                .zip(sides)
+                {
+                    if width > 0.0 {
+                        code.literal(property, px(width));
+                    }
+                }
+                sides.map(|width| width.max(0.0))
+            }
+            None => {
+                if stroke.align != StrokeAlign::Inside {
+                    self.approximate(
+                        node.id,
+                        "on React Native, a centered or outside stroke is drawn inside the box, as a border",
+                    );
+                }
+                if stroke.width > 0.0 {
+                    let width = bound(self, BoundProp::StrokeWidth { index }, TokenGroup::BorderWidth)
+                        .unwrap_or_else(|| Value::Literal(px(stroke.width)));
+                    code.declare(Property::BorderWidth, width);
+                }
+                // shortcut: the padding gives up the width the canvas shows, so
+                // a width variable that changes by mode moves the children in
+                // its other modes; take the width per mode when a design needs it.
+                [stroke.width.max(0.0); 4]
+            }
+        };
+        if widths.iter().any(|width| *width > 0.0) {
+            let color = bound(self, BoundProp::StrokeColor { index }, TokenGroup::Color)
+                .unwrap_or_else(|| Value::Literal(css_color(color)));
+            code.declare(Property::BorderColor, color);
+        }
+        widths
     }
 
     fn effects(&mut self, code: &mut CodeNode, node: &CanvasNode, target: ShadowTarget) {
         let mut inner = Vec::new();
         let mut drop = Vec::new();
+        let mut spread = false;
         for shadow in &node.effects {
             let color = css_color(shadow.color);
             let [x, y] = shadow.offset;
@@ -2831,13 +3310,16 @@ impl Builder<'_> {
                     px(shadow.blur),
                     px(shadow.spread)
                 )),
-                (ShadowKind::Drop, ShadowTarget::Box) => drop.push(format!(
-                    "{} {} {} {} {color}",
-                    px(x),
-                    px(y),
-                    px(shadow.blur),
-                    px(shadow.spread)
-                )),
+                (ShadowKind::Drop, ShadowTarget::Box) => {
+                    spread |= shadow.spread != 0.0;
+                    drop.push(format!(
+                        "{} {} {} {} {color}",
+                        px(x),
+                        px(y),
+                        px(shadow.blur),
+                        px(shadow.spread)
+                    ))
+                }
                 (ShadowKind::Drop, ShadowTarget::Text | ShadowTarget::Filter) => {
                     if shadow.spread != 0.0 {
                         self.approximate(node.id, "shadow spread on text and vectors is not drawn");
@@ -2861,10 +3343,19 @@ impl Builder<'_> {
                     })
                     .into_iter()
                     .collect();
+                // NativeWind maps one outer shadow without spread onto a
+                // device, in pseudo-class variants too; React Native draws
+                // any other list from its CSS text.
+                let mapped = shadows.is_empty() && inner.is_empty() && drop.len() == 1 && !spread;
                 shadows.extend(inner);
                 shadows.extend(drop);
                 if !shadows.is_empty() {
-                    code.literal(Property::BoxShadow, shadows.join(", "));
+                    let css = shadows.join(", ");
+                    if self.target == Target::Native && !mapped {
+                        code.style.insert("boxShadow", css);
+                    } else {
+                        code.literal(Property::BoxShadow, css);
+                    }
                 }
             }
             ShadowTarget::Text if !drop.is_empty() => {
@@ -2933,11 +3424,37 @@ impl Builder<'_> {
         }
     }
 
-    /// The engine's image of `id` in place of what the target cannot draw.
-    fn raster(&mut self, code: &mut CodeNode, id: NodeId, what: &str) {
-        code.children.clear();
+    /// The engine's image of `id` in place of what the target cannot draw,
+    /// in the box of `size` the canvas gives it: the image is positioned
+    /// absolutely, so a hugging box would collapse around it.
+    fn raster(&mut self, code: &mut CodeNode, id: NodeId, size: [f64; 2], what: &str) {
+        let scope = if what.starts_with("On React Native") {
+            "on React Native, "
+        } else {
+            ""
+        };
+        let inside = format!("inside \"{}\", which the engine draws as an image", code.name);
+        for child in std::mem::take(&mut code.children) {
+            self.flattened(&child, scope, &inside);
+        }
         code.layout = Layout::None;
         code.positioned_children = false;
+        code.declarations.retain(|declaration| {
+            matches!(
+                declaration.property,
+                Property::Opacity
+                    | Property::Rotate
+                    | Property::Transform
+                    | Property::TransformOrigin
+            )
+        });
+        code.style.clear();
+        code.background_image = None;
+        for axis in 0..2 {
+            if matches!(code.size[axis], Size::Hug | Size::Auto) {
+                code.size[axis] = Size::Px(round(size[axis]));
+            }
+        }
         let image = self.render.and_then(|render| render.raster(id));
         let world = self.doc.scene.world_bounds(id);
         let (Some(image), Some(world)) = (image, world) else {
@@ -2952,8 +3469,7 @@ impl Builder<'_> {
             return;
         };
         let file = self.file_name(&format!("raster-{}", slugify(&code.name, "layer")), "png");
-        self.files
-            .insert(format!("{ASSETS_DIR}/{file}"), image.bytes);
+        self.files.insert(file.clone(), image.bytes);
         code.element = Element::Raster {
             import: file,
             alt: String::new(),
@@ -2963,16 +3479,6 @@ impl Builder<'_> {
             ],
             size: [round(image.bounds.width()), round(image.bounds.height())],
         };
-        code.declarations.retain(|declaration| {
-            matches!(
-                declaration.property,
-                Property::Opacity
-                    | Property::Rotate
-                    | Property::Transform
-                    | Property::TransformOrigin
-            )
-        });
-        code.background_image = None;
         self.findings.push(Finding::new(
             Some(id),
             RASTERIZED,
@@ -2980,7 +3486,54 @@ impl Builder<'_> {
         ));
     }
 
-    /// The file an image asset is copied to, under `web/src/assets/`.
+    /// Findings for what `node` and its subtree lose `inside` an ancestor
+    /// the engine draws as an image: links, buttons and component
+    /// properties, which an image cannot carry. Its links leave the flows.
+    fn flattened(&mut self, node: &CodeNode, scope: &str, inside: &str) {
+        let finding = |code: &str, message: String| {
+            Finding::new(Some(node.id), code, upper_first(&format!("{scope}{message}")))
+        };
+        if let Some(NodeAction::Navigate(route)) = &node.action {
+            self.links.retain(|link| *link != (node.id, route.clone()));
+            self.findings.push(finding(
+                INTERACTION_UNSUPPORTED,
+                format!("this link to {route} is {inside}, so it is left out"),
+            ));
+        } else if node.button {
+            self.findings.push(finding(
+                INTERACTION_UNSUPPORTED,
+                format!("this button is {inside}, so it is left out"),
+            ));
+        }
+        if let Element::Instance(instance) = &node.element
+            && let Some(entry) = self.entries.get(instance.component)
+            && entry.interactive
+        {
+            self.findings.push(finding(
+                INTERACTION_UNSUPPORTED,
+                format!("this {} button is {inside}, so it cannot be pressed", entry.name),
+            ));
+        }
+        let text = match &node.element {
+            Element::Text(text) => text.prop.as_ref(),
+            _ => None,
+        };
+        let slot = match &node.slot {
+            Some(Slot::Replace(prop) | Slot::Children(prop)) => Some(prop),
+            None => None,
+        };
+        for prop in [text, node.visible_prop.as_ref(), slot].into_iter().flatten() {
+            self.findings.push(finding(
+                PROPERTY_UNSUPPORTED,
+                format!("the component property {prop} is {inside}, so it has no effect"),
+            ));
+        }
+        for child in &node.children {
+            self.flattened(child, scope, inside);
+        }
+    }
+
+    /// The file an image asset is copied to, under `src/assets/`.
     fn asset(&mut self, asset: AssetId, node: NodeId) -> Option<String> {
         if let Some(file) = self.asset_files.get(&asset) {
             return Some(file.clone());
@@ -3005,8 +3558,7 @@ impl Builder<'_> {
             })
             .unwrap_or("image");
         let file = self.file_name(&slugify(name, "image"), extension(bytes));
-        self.files
-            .insert(format!("{ASSETS_DIR}/{file}"), bytes.clone());
+        self.files.insert(file.clone(), bytes.clone());
         self.asset_files.insert(asset, file.clone());
         Some(file)
     }
@@ -3212,7 +3764,7 @@ enum ShadowTarget {
 
 /// Names a component's props may not take: React's own, and the names the
 /// component file declares or imports, which a parameter would shadow.
-const RESERVED_PROPS: [&str; 13] = [
+const RESERVED_PROPS: [&str; 14] = [
     "className",
     "props",
     "ids",
@@ -3224,6 +3776,7 @@ const RESERVED_PROPS: [&str; 13] = [
     "cn",
     "cva",
     "navigate",
+    "router",
     "fantaIds",
     "fantaMembers",
 ];
@@ -3575,6 +4128,24 @@ fn extension(bytes: &[u8]) -> &'static str {
         "svg"
     } else {
         "bin"
+    }
+}
+
+/// What React Native cannot composite over `node`'s subtree (a blend mode,
+/// a layer blur or filter), which the engine draws into one image there
+/// (spec 0017 R7 and design, React Native). The node's own paint (fills,
+/// strokes and shadows) has React Native forms and keeps its children live.
+fn native_raster(node: &CanvasNode, code: &CodeNode) -> Option<&'static str> {
+    if node.blend_mode != BlendMode::Normal {
+        Some("On React Native, a layer with a blend mode")
+    } else if code
+        .declarations
+        .iter()
+        .any(|declaration| declaration.property == Property::Filter)
+    {
+        Some("On React Native, a blurred or filtered layer")
+    } else {
+        None
     }
 }
 

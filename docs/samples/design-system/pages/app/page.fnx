@@ -1,0 +1,19 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function App() {
+  return (
+    <Frame blend_mode="normal" id="00000000000000000000000HJH" name="App" opacity={1.0} scrollable={false} x={0.0} y={0.0}>
+      <Frame auto_layout={{"child_layout": true, "counter_align": "start", "counter_sizing": "fixed", "counter_spacing": 0.0, "flow_reverse": false, "mode": "vertical", "padding": [96.0, 24.0, 24.0, 24.0], "primary_align": "start", "primary_sizing": "fixed", "reverse_z": false, "spacing": 16.0, "wrap": false}} background={{"color": fnxColor("#FFFFFF"), "kind": "solid"}} bindings={{"fill_color": "$Theme/surface"}} blend_mode="normal" clip_size={[390.0, 844.0]} id="00000000000000000000000HJJ" name="Login" opacity={1.0} scrollable={false} x={0.0} y={0.0}>
+        <Instance blend_mode="normal" component="Organisms/LoginCard" id="00000000000000000000000HKN" local_size={[342.0, 367.0]} name="Login card" opacity={1.0} x={24.0} y={96.0} />
+      </Frame>
+      <Frame auto_layout={{"child_layout": true, "counter_align": "start", "counter_sizing": "fixed", "counter_spacing": 0.0, "flow_reverse": false, "mode": "vertical", "padding": [96.0, 24.0, 24.0, 24.0], "primary_align": "start", "primary_sizing": "fixed", "reverse_z": false, "spacing": 16.0, "wrap": false}} background={{"color": fnxColor("#FFFFFF"), "kind": "solid"}} bindings={{"fill_color": "$Theme/surface"}} blend_mode="normal" clip_size={[390.0, 844.0]} id="00000000000000000000000HJK" name="Welcome" opacity={1.0} scrollable={false} x={480.0} y={0.0}>
+        <Instance blend_mode="normal" component="Atoms/Badge" id="00000000000000000000000HKP" local_size={[82.2275390625, 25.0]} name="Status" opacity={1.0} prop_values={{"00000000000000000000000GT4": {"kind": "string", "value": "Signed in"}}} x={24.0} y={96.0} />
+        <Text align="left" auto_resize="width_and_height" bindings={{"fill_color": "$Theme/on-surface", "text_style": "$Theme/heading"}} blend_mode="normal" content="Welcome back" id="00000000000000000000000HKQ" local_size={[170.82421875, 30.0]} name="Heading" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.25, "size_px": 24.0, "weight": 600}} vertical_align="top" x={24.0} y={137.0} />
+        <Text align="left" auto_resize="width_and_height" bindings={{"fill_color": "$Theme/muted", "text_style": "$Theme/body"}} blend_mode="normal" content="You are signed in." id="00000000000000000000000HKR" local_size={[134.90625, 24.0]} name="Message" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.5, "size_px": 16.0, "weight": 400}} vertical_align="top" x={24.0} y={183.0} />
+        <Instance blend_mode="normal" component="Variant=Secondary, State=Default" id="00000000000000000000000HKS" local_size={[87.04296875, 45.0]} name="Sign out" opacity={1.0} prop_values={{"00000000000000000000000GSG": {"kind": "string", "value": "Sign out"}}} reactions={[{"action": {"kind": "navigate", "to": "00000000000000000000000HJJ"}, "id": "00000000000000000000000GWN", "trigger": {"kind": "click"}}]} x={24.0} y={223.0} />
+      </Frame>
+    </Frame>
+  );
+}

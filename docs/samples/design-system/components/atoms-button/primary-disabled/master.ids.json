@@ -1,0 +1,17 @@
+{
+  "ids": [
+    {
+      "id": "00000000000000000000000HJT",
+      "index": 5.0,
+      "name": "Variant=Primary, State=Disabled",
+      "tag": "Frame"
+    },
+    {
+      "id": "00000000000000000000000HJV",
+      "index": 1.0,
+      "name": "Label",
+      "parent_index": 0,
+      "tag": "Text"
+    }
+  ]
+}
