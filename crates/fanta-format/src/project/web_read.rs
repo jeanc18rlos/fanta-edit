@@ -2,8 +2,8 @@
 //! CSS are authoritative for what they express, so fields parsed from them
 //! win over the `nodes.json` records. Parsing is tolerant of formatting — the
 //! next save canonicalizes. An edit the loader cannot keep is reported per
-//! node through the loader's warnings (which the next save writes into
-//! `report.json`); nothing is silently dropped.
+//! node through the loader's warnings, which reach the caller; nothing is
+//! silently dropped.
 //!
 //! Only differences change the document: a pristine projection loads with no
 //! record touched and no warning, so load-then-save stays byte-identical.

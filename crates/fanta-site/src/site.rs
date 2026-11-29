@@ -1747,4 +1747,142 @@ mod tests {
         ));
         Ok(())
     }
+
+    /// Spec 0015 R3: a project from someone else can hold `.env` or
+    /// `.git/config`, and a design in it can link them as images or sounds.
+    /// None reaches the plain web export, the website or the generated code:
+    /// the project opens without their bytes, and every export takes media
+    /// from the opened document, as the app's exports do. Windows PowerShell
+    /// writes `.env` as UTF-16, which sniffs as an MP3 frame, so a link loads
+    /// only a file whose extension agrees with its content. An image in a
+    /// dot-folder is media, and is exported like any other linked image.
+    #[test]
+    fn files_a_design_links_that_are_not_media_reach_no_export()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let utf16 = |text: &str| -> Vec<u8> {
+            [0xFF, 0xFE]
+                .into_iter()
+                .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+                .collect()
+        };
+        let wide = utf16("API_KEY=never published\r\n");
+        let wide_local = utf16("API_KEY=never published from here\r\n");
+        let secrets: [(&str, &[u8], fanta_doc::ProjectAssetKind); 4] = [
+            (".env", &wide, fanta_doc::ProjectAssetKind::Image),
+            (
+                ".env.local",
+                &wide_local,
+                fanta_doc::ProjectAssetKind::Audio,
+            ),
+            (
+                ".env.example",
+                b"API_KEY=never published\n",
+                fanta_doc::ProjectAssetKind::Image,
+            ),
+            (
+                ".git/config",
+                b"[remote \"origin\"]\n\turl = https://token@example.invalid/repo.git\n",
+                fanta_doc::ProjectAssetKind::Image,
+            ),
+        ];
+        let photo: (&str, &[u8], fanta_doc::ProjectAssetKind) = (
+            ".hidden/photo.png",
+            b"\x89PNG\r\n\x1a\nin a dot-folder",
+            fanta_doc::ProjectAssetKind::Image,
+        );
+        let mut document = Doc::new();
+        let home = page(&mut document, "Home")?;
+        let mut screen = CanvasNode::new(NodeData::Group(GroupNode {
+            clip_size: Some([320.0, 200.0]),
+            ..GroupNode::default()
+        }));
+        screen.name = "Screen".into();
+        screen.parent = Some(home);
+        let screen = document.scene.insert(screen)?;
+        for (path, bytes, kind) in secrets.into_iter().chain([photo]) {
+            let asset = fanta_format::asset_id_for_bytes(bytes);
+            let mut media = CanvasNode::new(match kind {
+                fanta_doc::ProjectAssetKind::Audio => NodeData::Audio(fanta_doc::AudioNode {
+                    asset,
+                    local_size: [64.0, 16.0],
+                    time_range_us: [0, 1_000_000],
+                    volume: 1.0,
+                    muted: false,
+                    waveform_color: fanta_doc::Color::default(),
+                }),
+                _ => NodeData::Bitmap(fanta_doc::BitmapNode {
+                    asset,
+                    natural_size: [64, 48],
+                    local_size: [64.0, 48.0],
+                    crop: None,
+                    fit: fanta_doc::ImageFitMode::Fill,
+                    tint: None,
+                }),
+            });
+            media.parent = Some(screen);
+            document.scene.insert(media)?;
+            document.asset_library.insert(
+                asset,
+                fanta_doc::ProjectAsset {
+                    name: path.into(),
+                    kind,
+                    path: Some(path.into()),
+                },
+            );
+        }
+        let source = project(&document)?;
+        for (path, bytes, _) in secrets.into_iter().chain([photo]) {
+            let file = source.path().join(path);
+            std::fs::create_dir_all(file.parent().ok_or("a linked file has a folder")?)?;
+            std::fs::write(file, bytes)?;
+        }
+
+        let output = tempfile::tempdir()?;
+        web::export_web(source.path(), &output.path().join("web"))?;
+        code::export_project_code(
+            source.path(),
+            &output.path().join("code"),
+            &BTreeSet::from([fanta_codegen::Target::Web]),
+            &options(),
+        )?;
+        let opened = fanta_headless::HeadlessProject::open(source.path())?;
+        // The website needs every image a page shows, so it refuses this
+        // design before it writes anything, as it does one whose linked file
+        // is missing.
+        export_document(
+            opened.doc().clone(),
+            opened.document().raw_assets().clone(),
+            source.path(),
+            &output.path().join("site"),
+            &assets(),
+            &options(),
+        )
+        .expect_err("the page shows images the project does not hold");
+
+        let exported = files(output.path())?;
+        for (path, bytes) in &exported {
+            for (linked, secret, _) in secrets {
+                assert!(
+                    !bytes.windows(secret.len()).any(|window| window == secret),
+                    "{} publishes {linked}",
+                    path.display()
+                );
+            }
+        }
+        let photos: Vec<&PathBuf> = exported
+            .iter()
+            .filter(|(_, bytes)| bytes.as_slice() == photo.1)
+            .map(|(path, _)| path)
+            .collect();
+        let [code, web] = photos[..] else {
+            panic!("the dot-folder image is in each export once: {photos:?}");
+        };
+        assert!(web.starts_with("web/assets/images"), "{}", web.display());
+        assert!(
+            code.starts_with("code/web/src/assets"),
+            "{}",
+            code.display()
+        );
+        Ok(())
+    }
 }

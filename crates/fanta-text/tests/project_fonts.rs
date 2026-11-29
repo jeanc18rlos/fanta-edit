@@ -1,7 +1,8 @@
 //! Spec 0015 R7: the fonts in a project's `fonts/` folder reach every text
 //! engine in the process, engines built before the project opened included,
-//! and leave them when the project closes. The registry is process-wide, so
-//! this file holds a single test.
+//! and leave them when the project closes; an engine built from one
+//! project's fonts alone takes no other project's (Q3). The registry is
+//! process-wide, so this file holds a single test.
 
 use std::{
     collections::BTreeMap,
@@ -10,7 +11,9 @@ use std::{
     sync::{Arc, Barrier},
 };
 
-use fanta_text::{LayoutEngine, TextBuffer, TextStyle, read_project_fonts, register_project_fonts};
+use fanta_text::{
+    LayoutEngine, ProjectFonts, TextBuffer, TextStyle, read_project_fonts, register_project_fonts,
+};
 
 const FAMILY: &str = "Fanta Project Fixture";
 /// An original font of box glyphs for printable ASCII, built with fontTools'
@@ -147,6 +150,25 @@ fn project_fonts_reach_engines_built_before_the_project_opened() {
     let observer = engine.font_generation_observer();
     let epoch = observer.current();
     assert!(epoch.is_some());
+
+    // A host with projects from different callers open at once reads a
+    // project's fonts for an engine of its own instead: it paints with them,
+    // registers nothing, and takes no face an open project registered.
+    let read = ProjectFonts::read(&project);
+    assert_eq!(read.report.families, brand.report.families);
+    assert_eq!(read.report.unused, brand.report.unused);
+    let private = LayoutEngine::with_project_fonts(&read);
+    assert_eq!(painted_family(&private).as_deref(), Some(FAMILY));
+    let bare = base.join("Bare");
+    fs::create_dir_all(&bare).expect("a project without fonts");
+    let bare = LayoutEngine::with_project_fonts(&ProjectFonts::read(&bare));
+    assert_ne!(
+        painted_family(&bare).as_deref(),
+        Some(FAMILY),
+        "an engine with its own fonts takes none an open project registered"
+    );
+    drop((private, read));
+    assert_eq!(observer.current(), epoch, "reading fonts registers none");
     assert_eq!(
         register_project_fonts(&project).report.families,
         brand.report.families,

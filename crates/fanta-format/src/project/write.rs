@@ -437,6 +437,7 @@ fn write_project_tree_impl(
         expected_disk,
         &kept,
         &unverified_assets(warnings),
+        true,
     )
 }
 
@@ -468,9 +469,9 @@ pub(crate) fn unavailable_designs(
 
 /// Bring the tree at `dir` to exactly `files` + `asset_files`: plan the byte
 /// diff, apply it transactionally under the project lock, prune stale managed
-/// files, and seed editor support. Shared by every on-disk format the writer
-/// projects (FNX and web), so the locking, symlink defense, case healing and
-/// stale pruning never fork.
+/// files, and, in a project, seed editor support. Shared by every on-disk
+/// format the writer projects (FNX and web), so the locking, symlink defense,
+/// case healing and stale pruning never fork.
 #[cfg(feature = "native")]
 pub(crate) fn sync_project_files(
     dir: &Path,
@@ -483,14 +484,20 @@ pub(crate) fn sync_project_files(
     // Asset files the load reported as damaged: kept, with their index
     // records (spec 0015 R6).
     unverified: &BTreeSet<PathBuf>,
+    // Whether `dir` is a project, which gets the agent guide, the editor
+    // support files and its output folders. The web export is not one (spec
+    // 0015 R14).
+    project: bool,
 ) -> Result<WriteReport> {
     // The writer is synchronous; a per-thread delta includes shared recovery and
     // editor-support helpers without counting concurrent saves on other threads.
     let syncs_before = SUCCESSFUL_PROJECT_SYNCS.get();
     fs::create_dir_all(dir)?;
 
-    fs::create_dir_all(dir.join(PREVIEWS_DIR))?;
-    fs::create_dir_all(dir.join(EXPORTS_DIR))?;
+    if project {
+        fs::create_dir_all(dir.join(PREVIEWS_DIR))?;
+        fs::create_dir_all(dir.join(EXPORTS_DIR))?;
+    }
 
     let lock = project_lock(dir)?;
     let guard = lock
@@ -617,7 +624,9 @@ pub(crate) fn sync_project_files(
     fs::create_dir_all(dir.join(ASSETS_DIR))?;
     drop(guard);
 
-    crate::project::layout::ensure_project_editor_support(dir)?;
+    if project {
+        crate::project::layout::ensure_project_editor_support(dir)?;
+    }
 
     written.sort();
     removed.sort();
@@ -1585,14 +1594,12 @@ pub(crate) fn with_absent_links_stored<'a>(
         .asset_library
         .iter()
         .filter(|(id, asset)| {
-            asset
-                .path
-                .as_deref()
-                .and_then(super::media::linked_path)
-                .is_some_and(|relative| !holds_file(dir, &relative))
-                && assets
-                    .get(id)
-                    .is_some_and(|bytes| super::media::is_linkable_media(bytes))
+            asset.path.as_deref().is_some_and(|path| {
+                super::media::linked_path(path).is_some_and(|relative| !holds_file(dir, &relative))
+                    && assets
+                        .get(id)
+                        .is_some_and(|bytes| super::media::is_linkable_media(path, bytes))
+            })
         })
         .map(|(id, _)| *id)
         .collect();

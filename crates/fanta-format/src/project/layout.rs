@@ -326,9 +326,9 @@ already on the element wins over the sugar. The one exception is `Vector`, whose
 `local_size` is the SVG-viewport *clip* rather than the shape's geometry —
 `width`/`height` on a `<Vector>` are ignored, so resize a vector by editing its
 `path`, or author it as `<Rect>`/`<Ellipse>` sugar where `width`/`height` do
-generate the path. If you spell a size as `width`/`height`, an in-place edit of
-that element keeps your spelling; a full reprint of the file emits the canonical
-field instead.
+generate the path. Every save reprints the file: `width`/`height` stay on
+`<Rect>` and `<Ellipse>` sugar, and on other tags they come back as the
+`clip_size` or `local_size` they folded into.
 
 Leaving the size off entirely is tolerated, not encouraged: a `Text`, media or
 `Instance` element with neither `local_size` nor `width`/`height` is backfilled
@@ -956,6 +956,7 @@ fn seed_agents_md(dir: &Path) -> Result<()> {
         "43353800872700d6036aaca86de4fe187726e5f2c310e6bfc4850e6d9dc706ea",
         "e2776a06cc244df4497fe647fe67a2bf1fa7e8847fad1ca03deb9215b732feef",
         "ca64d6dd9ae515900b9decd873946b056748f2d92b036c03da83eda48121c91d",
+        "0d17e896cf1a36e84bde9b99ba19cc8a2019411125d65d7ace18cc1cfcb599ac",
     ];
     let should_write = match fs::read(&path) {
         Ok(contents) => {

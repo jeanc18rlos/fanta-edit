@@ -35,9 +35,10 @@ pub fn read_project_tree(dir: &Path) -> Result<(Doc, BTreeMap<AssetId, Vec<u8>>)
     read_project_tree_with_source_override(dir, None, None)
 }
 
-/// [`read_project_tree`], also returning the loader's diagnostics: hand edits
-/// in a web-storage projection that could not be kept (R7). The next save
-/// carries them into `report.json`.
+/// [`read_project_tree`], also returning the loader's findings (spec 0009
+/// R2): what the load could not read or keep, such as an asset it left out or
+/// a hand edit in a web-storage projection (R7). The caller reports them; a
+/// save writes none of them into the project.
 pub fn read_project_tree_with_warnings(
     dir: &Path,
 ) -> Result<(Doc, BTreeMap<AssetId, Vec<u8>>, Vec<SourceDiagnostic>)> {
@@ -303,8 +304,8 @@ fn does_not_decode(error: impl std::fmt::Display) -> String {
 }
 
 /// `text` without the project's own location: the reader's errors name files
-/// by absolute path, and findings are written into the project (`report.json`)
-/// and shared with it.
+/// by absolute path, and findings reach people without this checkout, in the
+/// web export's `report.json` and the cloud engine's answers.
 pub(crate) fn without_project_path(dir: &Path, text: &str) -> String {
     if dir.as_os_str().is_empty() {
         return text.to_owned();
@@ -706,9 +707,9 @@ fn read_project_tree_with_source_override_locked(
     )?;
     name_unnamed_nodes(&mut nodes);
     // Web storage: hand edits in the SVG and CSS win over the records (R7).
-    // Diagnostics about edits that could not be kept flow to the caller; the
-    // next save writes them into report.json. A caller with no sink gets the
-    // overlay applied all the same (the sink arrives with T5's session work).
+    // Diagnostics about edits that could not be kept flow to the caller, and
+    // the next save writes the design as FNX source (spec 0015 R11). A caller
+    // with no sink gets the overlay applied all the same.
     if manifest.storage.as_deref() == Some(super::layout::STORAGE_WEB) {
         let mut overlay_warnings = Vec::new();
         super::web_read::apply_web_overlay(
@@ -2054,8 +2055,9 @@ pub(super) struct LinkedMedia {
 /// read the file, give it the id its path and content mint, and record the
 /// path in the asset library, from which a save writes the link back
 /// (ADR 0033). A path that leaves the project is never read, and a file
-/// that cannot be read keeps a placeholder id made from its path, so the
-/// link survives a save. Both are findings; neither fails the load. Without
+/// that cannot be read, or is not an image, video or sound by both its
+/// extension and its content, keeps a placeholder id made from its path, so
+/// the link survives a save. Each is a finding; none fails the load. Without
 /// `read_files` every link gets its placeholder.
 fn resolve_linked_media(
     source: &TreeSource<'_>,
@@ -2065,10 +2067,10 @@ fn resolve_linked_media(
     read_files: bool,
     mut findings: Option<&mut Vec<SourceDiagnostic>>,
 ) -> Result<LinkedMedia> {
-    use super::diagnostic::{REF_ASSET_OUTSIDE_PROJECT, REF_MISSING_ASSET};
+    use super::diagnostic::{ASSET_DAMAGED, REF_ASSET_OUTSIDE_PROJECT, REF_MISSING_ASSET};
     use super::media::{
-        for_each_asset_reference, is_asset_id, library_kind, linked_asset_id, linked_path,
-        placeholder_asset_id,
+        for_each_asset_reference, is_asset_id, is_linkable_media, library_kind, linked_asset_id,
+        linked_path, placeholder_asset_id,
     };
 
     let Some(Value::Object(library)) = library else {
@@ -2111,7 +2113,9 @@ fn resolve_linked_media(
             _ => Err(None),
         };
         let id = match read {
-            Ok(Some(bytes)) => {
+            // Only media loads: any other file a design names, such as `.env`
+            // or `.git/config`, must never reach a copy or an export.
+            Ok(Some(bytes)) if is_linkable_media(value, &bytes) => {
                 let id = linked_asset_id(value, &bytes);
                 linked.bytes.entry(id).or_insert(bytes);
                 linked.files.extend(relative);
@@ -2123,9 +2127,18 @@ fn resolve_linked_media(
                 {
                     for key in keys {
                         let (display, label) = node_label(nodes, key);
-                        let finding = match (&relative, &unread) {
-                            (Some(relative), Err(Some(error))) => {
-                                let file = relative.to_string_lossy().replace('\\', "/");
+                        let file = relative
+                            .as_ref()
+                            .map(|relative| relative.to_string_lossy().replace('\\', "/"));
+                        let finding = match (file, &unread) {
+                            (Some(file), Ok(Some(_))) => SourceDiagnostic::error(
+                                ASSET_DAMAGED,
+                                format!(
+                                    "{label} links {file}, which is not an image, video or sound file with a matching extension; it is not loaded, and the node shows a placeholder"
+                                ),
+                            )
+                            .in_file(file),
+                            (Some(file), Err(Some(error))) => {
                                 let problem = if error.kind() == std::io::ErrorKind::NotFound {
                                     "which is not in the project".to_owned()
                                 } else {

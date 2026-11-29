@@ -41,7 +41,8 @@
 //!    that are not installed system-wide, for example an exact `Source Sans Pro`
 //!    copy used by an imported `.fig`. The `fonts/` folder of an open project is
 //!    registered by family name too, for every resolver in the process while
-//!    the project is open ([`register_project_fonts`]).
+//!    the project is open ([`register_project_fonts`]), or read for the text
+//!    of one engine alone ([`ProjectFonts::read`]).
 //! 5. **A known-proprietary → open substitute** for families we can't legally
 //!    obtain. **Adobe Clean → Source Sans 3**, **Adobe Clean Serif → Source
 //!    Serif 4**, **Adobe Clean / monospace code → Source Code Pro**. These are

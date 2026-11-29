@@ -10,7 +10,7 @@ use std::sync::{
 };
 
 use skia_safe::{
-    FontMgr, FontStyle,
+    FontMgr, FontStyle, Typeface,
     font_style::{Slant, Weight, Width},
     textlayout::TypefaceFontProvider,
 };
@@ -20,7 +20,9 @@ use super::bundled::INSTANCE_WEIGHTS;
 use super::bundled::{BUNDLED, instance_at_weight, register_bundled};
 #[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
 use super::download::{download_cache, fetch_google_font};
-use super::external::{project_faces, project_font_generation, register_external_font_dirs};
+use super::external::{
+    ProjectFonts, project_faces, project_font_generation, register_external_font_dirs,
+};
 use super::generic::GenericFamily;
 use super::substitute::{proprietary_substitute, substitute_metric_ratio};
 
@@ -118,6 +120,9 @@ struct ProjectProvider {
     /// The registry generation `provider` holds.
     generation: u64,
     provider: Option<TypefaceFontProvider>,
+    /// Whether `provider` holds one project's own faces instead, which the
+    /// resolver keeps whatever open projects register.
+    own: bool,
 }
 
 impl FontResolver {
@@ -142,37 +147,54 @@ impl FontResolver {
         }
     }
 
+    /// [`new`](Self::new), with the faces of one project's fonts where other
+    /// resolvers have the faces open projects registered: it never takes
+    /// those, so a host with projects from different callers open at once
+    /// keeps each project's fonts to its own text (spec 0015 Q3).
+    pub(crate) fn with_project_fonts(fonts: &ProjectFonts) -> Self {
+        let resolver = Self::new();
+        *resolver.project_fonts.borrow_mut() = ProjectProvider {
+            // An engine installs project faces when this differs from the
+            // generation it installed last, which starts at 0.
+            generation: 1,
+            provider: face_provider(fonts.faces().iter().cloned()),
+            own: true,
+        };
+        resolver
+    }
+
     /// Registration epoch shared by clones of this provider. Saturation fails
     /// closed because an unchanged sentinel cannot prove stable font inputs.
     pub fn generation(&self) -> Option<u64> {
-        font_epoch(&self.generation, !self.supplied_only())
+        font_epoch(&self.generation, self.takes_registered_fonts())
     }
 
     /// Observe registration changes without retaining or exposing the Skia provider.
     pub fn font_generation_observer(&self) -> FontGenerationObserver {
         FontGenerationObserver {
             generation: self.generation.clone(),
-            project_fonts: !self.supplied_only(),
+            project_fonts: self.takes_registered_fonts(),
         }
+    }
+
+    /// Whether this resolver takes the faces open projects register: not when
+    /// it was built from supplied fonts or from one project's own.
+    fn takes_registered_fonts(&self) -> bool {
+        !self.supplied_only() && !self.project_fonts.borrow().own
     }
 
     /// Rebuild the copy of the faces open projects registered when they
     /// changed since it was built, and return the registry generation it
-    /// holds. A resolver built from supplied fonts never takes them.
+    /// holds. A resolver built from supplied fonts never takes them, and one
+    /// built from a project's own fonts keeps those.
     pub(crate) fn sync_project_fonts(&self) -> u64 {
         if self.supplied_only() {
             return 0;
         }
         let mut project_fonts = self.project_fonts.borrow_mut();
-        if project_fonts.generation != project_font_generation() {
+        if !project_fonts.own && project_fonts.generation != project_font_generation() {
             let (generation, faces) = project_faces();
-            project_fonts.provider = (!faces.is_empty()).then(|| {
-                let mut provider = TypefaceFontProvider::new();
-                for face in faces {
-                    provider.register_typeface(face, None);
-                }
-                provider
-            });
+            project_fonts.provider = face_provider(faces);
             project_fonts.generation = generation;
             // Whether a family is downloaded depends on the project fonts.
             if let Ok(mut memo) = self.families.lock() {
@@ -183,7 +205,7 @@ impl FontResolver {
     }
 
     /// The faces open projects registered, as of the last
-    /// [`sync_project_fonts`](Self::sync_project_fonts).
+    /// [`sync_project_fonts`](Self::sync_project_fonts), or the project's own.
     pub(crate) fn project_font_manager(&self) -> Option<FontMgr> {
         self.project_fonts
             .borrow()
@@ -730,6 +752,17 @@ fn log_fonts_enabled() -> bool {
 fn legacy_source_pro_family(requested: &str) -> bool {
     let lower = requested.to_ascii_lowercase();
     lower.contains("source sans pro") || lower.contains("source serif pro")
+}
+
+/// A provider of `faces`, or `None` when there are none.
+fn face_provider(faces: impl IntoIterator<Item = Typeface>) -> Option<TypefaceFontProvider> {
+    let mut faces = faces.into_iter().peekable();
+    faces.peek()?;
+    let mut provider = TypefaceFontProvider::new();
+    for face in faces {
+        provider.register_typeface(face, None);
+    }
+    Some(provider)
 }
 
 /// A provider's registration epoch. Project faces reach each provider only

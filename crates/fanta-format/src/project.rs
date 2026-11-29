@@ -2815,15 +2815,9 @@ mod tests {
                 );
             }
         };
-        // The disk sync also seeds editor support (AGENTS.md, .gitignore, …).
-        // Those are stateful on disk — a fresh copy in the emitted map would
-        // clobber a user-customized seed on write-back — so emit leaves them
-        // out and everything else matches byte for byte.
-        let mut disk = mem_tree(dir.path());
-        for (relative, _) in layout::fresh_project_editor_support() {
-            assert!(disk.remove(Path::new(relative)).is_some(), "{relative} seeded");
-        }
-        assert_trees_equal(&emitted, &disk, "emit vs disk writer");
+        // The web export is not a project (spec 0015 R14), so the disk writer
+        // seeds no editor support either: both write the same files.
+        assert_trees_equal(&emitted, &mem_tree(dir.path()), "emit vs disk writer");
 
         let (loaded, loaded_assets, _) = read_project_files(&emitted).unwrap();
         let (second, _) = emit_web_project_tree(&loaded, &loaded_assets, None, &[]).unwrap();

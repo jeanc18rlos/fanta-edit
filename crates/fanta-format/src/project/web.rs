@@ -183,6 +183,7 @@ pub fn write_web_project_tree(
         None,
         &kept,
         &unverified_assets(warnings),
+        false,
     )?;
     Ok((write, projection.report))
 }
@@ -190,11 +191,8 @@ pub fn write_web_project_tree(
 /// Everything [`write_web_project_tree`] writes, as one in-memory map — the
 /// asset index and the asset bytes included — with no disk I/O. The browser
 /// engine emits through this, so a browser save and a native save are the
-/// same byte path by construction (spec 0008 R3). The one difference: the
-/// editor-support seeds (`AGENTS.md`, `.gitignore`, …) are stateful on disk
-/// — seeded only when absent or still pristine — so they belong to the disk
-/// sync, and a host writing this map back must not delete files it does not
-/// contain.
+/// same byte path by construction (spec 0008 R3). A host writing this map
+/// back must not delete files it does not contain.
 pub fn emit_web_project_tree(
     doc: &Doc,
     assets: &BTreeMap<AssetId, Vec<u8>>,

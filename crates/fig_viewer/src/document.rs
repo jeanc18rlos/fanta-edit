@@ -4548,18 +4548,21 @@ fn external_findings_notice(findings: &[fanta_format::SourceDiagnostic]) -> Opti
 }
 
 /// What to tell the user about designs the load left out (spec 0009 R11).
+/// A design can be left out for a file that does not parse, a source that
+/// does not decode or a master hosted in a design that is left out; each
+/// finding names its design and the reason.
 fn unavailable_designs_notice(findings: &[fanta_format::SourceDiagnostic]) -> Option<String> {
-    let designs: Vec<&str> = findings
+    let reasons: Vec<&str> = findings
         .iter()
         .filter(|finding| finding.code == fanta_format::DESIGN_UNAVAILABLE)
-        .filter_map(|finding| finding.file.as_deref())
+        .map(|finding| finding.message.trim_end_matches('.'))
         .collect();
-    if designs.is_empty() {
+    if reasons.is_empty() {
         return None;
     }
     Some(format!(
-        "Not loaded, because a file in it does not parse: {}. Saving leaves these folders as they are. Run fanta-check on the project to see what to repair.",
-        designs.join(", ")
+        "Could not load part of the project. {}. Run fanta-check on the project to see what to repair.",
+        reasons.join(". ")
     ))
 }
 
@@ -9385,7 +9388,10 @@ mod tests {
                 .expect("a project with a conflicted page opens");
         assert_eq!(loaded.pages(), [kept]);
         let notice = unavailable_designs_notice(&session.open_warnings).expect("notice");
-        assert!(notice.contains("pages/broken"), "{notice}");
+        assert_eq!(
+            notice,
+            "Could not load part of the project. pages/broken is not loaded because a file in it is missing or does not parse; saving leaves its files as they are. Run fanta-check on the project to see what to repair."
+        );
 
         let item = ready_item(
             &project,
@@ -9427,6 +9433,52 @@ mod tests {
                 .contains("\"Kept\""),
             "the save did not run"
         );
+    }
+
+    /// Spec 0009 R11: the notice gives each design the reason its finding
+    /// gives. A page whose source parses but does not decode is not said to
+    /// hold a file that does not parse.
+    #[test]
+    fn the_unavailable_designs_notice_says_why_each_design_is_left_out() {
+        let directory = tempfile::tempdir().expect("project");
+        let mut doc = doc_with_one_page();
+        let mut damaged = Vec::new();
+        for name in ["Broken", "Undecodable"] {
+            let mut page =
+                fanta_doc::CanvasNode::new(fanta_doc::NodeData::Group(Default::default()));
+            page.name = name.to_owned();
+            let id = page.id;
+            doc.apply(Operation::create_node(page)).expect("page");
+            doc.add_page(id);
+            damaged.push(id);
+        }
+        write_project(directory.path(), &doc, &BTreeMap::new()).expect("project");
+        let [broken, undecodable] = damaged[..] else {
+            panic!("two damaged pages");
+        };
+        let source = |page| fanta_format::locate_page_source(directory.path(), page).expect("page");
+        std::fs::write(
+            source(broken),
+            "<<<<<<< HEAD\n<Page/>\n=======\n>>>>>>> theirs\n",
+        )
+        .expect("conflicted page");
+        let fnx = std::fs::read_to_string(source(undecodable)).expect("page source");
+        let retyped = fnx.replacen("opacity={1.0}", "opacity={\"high\"}", 1);
+        assert_ne!(retyped, fnx, "the page source has an opacity");
+        std::fs::write(source(undecodable), retyped).expect("undecodable page");
+
+        let (_, _, session) =
+            fanta_format::WorkspaceSession::open_project_document(directory.path())
+                .expect("the other page opens");
+        let notice = unavailable_designs_notice(&session.open_warnings).expect("notice");
+        for expected in [
+            "Could not load part of the project. pages/broken is not loaded because a file in it is missing or does not parse; saving leaves its files as they are. ",
+            "pages/undecodable is not loaded because its source does not decode (",
+            "; saving leaves its files as they are. Run fanta-check on the project to see what to repair.",
+        ] {
+            assert!(notice.contains(expected), "{expected:?} in {notice:?}");
+        }
+        assert_eq!(notice.matches("does not parse").count(), 1, "{notice}");
     }
 
     /// Spec 0009 A3: for each hostile-edit case, open it, save it, and restore

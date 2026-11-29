@@ -41,6 +41,7 @@ ureq.workspace = true
 
 [dev-dependencies]
 fanta-format.workspace = true
+fanta-text.workspace = true
 tiny_http.workspace = true
 
 [lints]

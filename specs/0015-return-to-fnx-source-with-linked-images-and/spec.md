@@ -187,9 +187,15 @@ Storage:
   and are removed when it closes, and while two projects are open the first
   to register a family keeps it and the other gets `font.substituted` for
   its file. The cloud worker opens the project for each run and closes it
-  when the run ends, so a run never sees the fonts of a finished run; two
-  runs on one instance at the same time (at most two) share fonts like two
-  open projects. Per-project registration would separate those too.
+  when the run ends, so a run never sees the fonts of a finished run; but two
+  runs on one instance at the same time (at most two) would share fonts like
+  two open projects, and one caller's font file could then draw another
+  caller's text. So the worker keeps each run's project fonts to that run
+  (`HeadlessProject::open_with_private_fonts`): the run lays its text out in
+  a text context built from its own `fonts/` folder, registers nothing for
+  the process and takes no face another project registered. Its renders and
+  the text sizes a changeset saves use the project's fonts, as the editor's
+  do.
 - **Q4.** Should shared styles be written as `.fss` text, which the portable
   source compiler already reads, instead of `doc/styles.json`? Draft: no
   change.
