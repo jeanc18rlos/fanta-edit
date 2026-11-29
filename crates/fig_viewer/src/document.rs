@@ -1914,17 +1914,16 @@ impl FigItem {
         let artifact = fanta_format::ArtifactId::from_scoped(design);
         let metadata = session.artifacts.get(&artifact)?;
         let directory = root.join(&metadata.design_dir);
-        let (web, legacy) = match design {
-            fanta_format::ScopedDesign::Page(_) => ("page.svg", "page.fnx"),
-            fanta_format::ScopedDesign::Component(_) => ("master.svg", "master.fnx"),
+        let (fnx, web) = match design {
+            fanta_format::ScopedDesign::Page(_) => ("page.fnx", "page.svg"),
+            fanta_format::ScopedDesign::Component(_) => ("master.fnx", "master.svg"),
         };
-        let web = directory.join(web);
-        if web.is_file() {
-            return Some(web);
+        if session.has_indexed_source(&artifact) {
+            return Some(directory.join(fnx));
         }
-        session
-            .has_indexed_source(&artifact)
-            .then(|| directory.join(legacy))
+        // A web-storage project that has not been saved since (spec 0015 R11).
+        let web = directory.join(web);
+        web.is_file().then_some(web)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -3395,10 +3394,9 @@ impl FigItem {
                             warnings.extend(history.before_save());
                             let report =
                                 write_project_cached_report(&target, &doc, &raw_assets, &warnings)?;
-                            // The web write prunes the FNX sources it replaces
-                            // on a legacy project's first save (spec 0007 R9)
-                            // and rewrites shared files like design.css, so
-                            // the session adopts its own write while
+                            // The write removes the web files it replaces on a
+                            // web-storage project's first save (spec 0015
+                            // R11), so the session adopts its own write while
                             // rebuilding its disk view.
                             session.accept_own_write(&report)?;
                             #[cfg(not(all(target_os = "macos", feature = "mac_app_store")))]
@@ -3902,21 +3900,10 @@ fn write_new_project_materialized(
     doc: &Doc,
     raw_assets: &BTreeMap<AssetId, Vec<u8>>,
 ) -> Result<FreshPublicationReport> {
-    let resolver = Arc::new(LazyAssetResolver::new(
-        Arc::new(raw_assets.clone()),
-        Arc::new(decode_embedded_image),
-    ));
-    let render = fanta_headless::export::ProjectRenderSource::new(doc, Some(resolver));
     let report = publish_new_project_with(
         target,
         |staging| {
-            let report = fanta_format::stage_new_project_tree(
-                staging,
-                doc,
-                raw_assets,
-                Some(&render),
-                &[],
-            )?;
+            let report = fanta_format::stage_new_project_tree(staging, doc, raw_assets)?;
             #[cfg(feature = "fanta-gpui-ui")]
             if let Some(png) = project_thumbnail(doc, raw_assets)? {
                 use std::io::Write as _;
@@ -4032,8 +4019,8 @@ pub(crate) fn validate_project_copy_destination(
     Ok(target)
 }
 
-/// The editor's project write: the web projection drawn through the shared
-/// render source (spec 0007 R10), plus the thumbnail and git seeding.
+/// The editor's project write: FNX source and JSON (spec 0015 R10), the same
+/// files the engine saves, plus the thumbnail and git seeding.
 fn write_project_cached_report(
     root: &Path,
     doc: &Doc,
@@ -4050,14 +4037,8 @@ fn write_project_cached_report(
         fanta_format::scaffold_project_tree(root)
             .with_context(|| format!("scaffolding Fanta project at {}", root.display()))?;
     }
-    let resolver = Arc::new(LazyAssetResolver::new(
-        Arc::new(raw_assets.clone()),
-        Arc::new(decode_embedded_image),
-    ));
-    let render = fanta_headless::export::ProjectRenderSource::new(doc, Some(resolver));
-    let (report, _) =
-        fanta_format::write_web_project_tree(root, doc, raw_assets, Some(&render), warnings)
-            .with_context(|| format!("writing Fanta project at {}", root.display()))?;
+    let report = fanta_format::write_project_tree_with_warnings(root, doc, raw_assets, warnings)
+        .with_context(|| format!("writing Fanta project at {}", root.display()))?;
     #[cfg(feature = "fanta-gpui-ui")]
     if let Some(png) = project_thumbnail(doc, raw_assets)? {
         crate::generation_media::write_output(&root.join(".fant.preview.png"), &png)?;
@@ -5157,6 +5138,17 @@ mod tests {
                 let report = write_new_project_materialized(&target, &document, &assets)?;
                 write_project(&old_target, &document, &assets)?;
                 assert_eq!(inventory(&target)?, inventory(&old_target)?);
+                // Spec 0015 A6: a `.fig` import is FNX source and JSON.
+                let staged = inventory(&target)?;
+                let web: Vec<_> = staged
+                    .keys()
+                    .filter(|path| fanta_format::is_web_storage_file(path))
+                    .collect();
+                assert!(web.is_empty(), "the import wrote web files: {web:?}");
+                assert!(staged.keys().any(|path| path.ends_with("page.fnx")));
+                let manifest: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(target.join("fanta.json"))?)?;
+                assert_eq!(manifest.get("storage"), None, "{manifest}");
                 assert_eq!(
                     report.completed,
                     [
@@ -7429,9 +7421,7 @@ mod tests {
         let paths = BTreeSet::from([
             source.clone(),
             source.with_file_name("page.json"),
-            source.with_file_name("nodes.json"),
-            source.with_file_name("map.json"),
-            directory.path().join("design.css"),
+            source.with_file_name("page.ids.json"),
             directory.path().join("fanta.json"),
             metadata,
             directory.path().join("doc/variables.json"),
@@ -7515,7 +7505,10 @@ mod tests {
         card.parent = Some(page);
         let card_id = card.id;
         doc.apply(Operation::create_node(card)).expect("card");
-        write_project(directory.path(), &doc, &BTreeMap::new()).expect("initial project");
+        // A web-storage project that has not been saved since it was made:
+        // its stylesheet is source until the next save converts it.
+        fanta_format::write_web_project_tree(directory.path(), &doc, &BTreeMap::new(), None, &[])
+            .expect("initial project");
         let session = fanta_format::WorkspaceSession::open(directory.path()).expect("session");
         let item = ready_item(
             &project,
@@ -7616,12 +7609,8 @@ mod tests {
     async fn project_reload_queue_refreshes_unproven_legacy_startup_nodes(cx: &mut TestAppContext) {
         let (directory, item, initial, page) = reload_queue_fixture(cx).await;
         let source = fanta_format::locate_page_source(directory.path(), page).expect("page source");
-        // Strip the web projection down to the ancient per-node layout the
-        // unproven-startup refresh exists for.
         std::fs::remove_file(&source).expect("legacy per-node source");
-        for name in ["nodes.json", "map.json"] {
-            std::fs::remove_file(source.with_file_name(name)).expect("web records");
-        }
+        std::fs::remove_file(source.with_file_name("page.ids.json")).expect("legacy identities");
         let nodes = source.parent().expect("page directory").join("nodes");
         std::fs::create_dir(&nodes).expect("legacy node directory");
         let node_path = nodes.join(format!("{page}.json"));
@@ -8569,8 +8558,8 @@ mod tests {
                 .filter(|(id, _)| **id != fanta_format::ArtifactId::Page(fixture.page))
                 .filter_map(|(id, meta)| {
                     let name = match id {
-                        fanta_format::ArtifactId::Page(_) => "page.svg",
-                        fanta_format::ArtifactId::Component(_) => "master.svg",
+                        fanta_format::ArtifactId::Page(_) => "page.fnx",
+                        fanta_format::ArtifactId::Component(_) => "master.fnx",
                         _ => return None,
                     };
                     let path = fixture.root.join(&meta.design_dir).join(name);
@@ -8649,7 +8638,7 @@ mod tests {
                     .cloned()
                     .collect::<BTreeSet<_>>(),
                 BTreeSet::new(),
-                "a web save parses no FNX sources",
+                "a save parses no FNX sources",
             );
         });
         for (path, bytes) in unopened_sources {
@@ -9244,7 +9233,7 @@ mod tests {
         image.name = "Photo".to_owned();
         image.parent = Some(page);
         document.apply(Operation::create_node(image))?;
-        fanta_format::write_legacy_project_tree(
+        fanta_format::write_project_tree(
             &root,
             &document,
             &BTreeMap::from([(asset, photo.clone())]),
@@ -9378,8 +9367,8 @@ mod tests {
             .expect("page folder")
             .to_path_buf();
         std::fs::write(
-            folder.join("page.svg"),
-            "<<<<<<< HEAD\n<svg/>\n=======\n>>>>>>> theirs\n",
+            folder.join("page.fnx"),
+            "<<<<<<< HEAD\n<Page/>\n=======\n>>>>>>> theirs\n",
         )
         .expect("conflicted page");
         let files = |folder: &Path| -> BTreeMap<PathBuf, Vec<u8>> {
@@ -9410,6 +9399,17 @@ mod tests {
             item.merge_base = Some(loaded.clone_for_persist());
             item.last_saved_assets = Some(Arc::new(BTreeMap::new()));
         });
+        item.update(cx, |item, cx| {
+            item.apply(
+                Operation::SetName {
+                    id: kept,
+                    old: "Page 1".into(),
+                    new: "Kept".into(),
+                },
+                cx,
+            )
+            .expect("rename the kept page");
+        });
         for replace_session in [false, true] {
             if replace_session {
                 item.update(cx, |item, _| item.workspace_session = None);
@@ -9419,9 +9419,14 @@ mod tests {
                 .expect("save");
             assert_eq!(files(&folder), hostile, "replaced session: {replace_session}");
         }
-        let design_css =
-            std::fs::read_to_string(directory.path().join("design.css")).expect("design.css");
-        assert!(!design_css.contains("broken"), "the save did not run: {design_css}");
+        let kept_source =
+            fanta_format::locate_page_source(directory.path(), kept).expect("kept page source");
+        assert!(
+            std::fs::read_to_string(&kept_source)
+                .expect("kept page")
+                .contains("\"Kept\""),
+            "the save did not run"
+        );
     }
 
     /// Spec 0009 A3: for each hostile-edit case, open it, save it, and restore
@@ -9661,7 +9666,7 @@ mod tests {
             cx,
         );
         let changes: UpdatedEntriesSet = vec![(
-            util::rel_path::rel_path("pages/page-1/page.svg").into(),
+            util::rel_path::rel_path("pages/page-1/page.fnx").into(),
             ProjectEntryId::from_proto(1),
             PathChange::Updated,
         )]
@@ -9689,8 +9694,8 @@ mod tests {
             let relative = item
                 .own_write_hashes
                 .keys()
-                .find(|path| path.extension().is_some_and(|ext| ext == "svg"))
-                .expect("saved SVG source");
+                .find(|path| path.extension().is_some_and(|ext| ext == "fnx"))
+                .expect("saved FNX source");
             let path = item
                 .project_root
                 .as_ref()
@@ -9934,14 +9939,14 @@ mod tests {
             item.read_with(cx, |item, _| {
                 assert_eq!(
                     item.indexed_design_source(ScopedDesign::Page(page)),
-                    Some(directory.path().join("pages/page-1/page.svg"))
+                    Some(directory.path().join("pages/page-1/page.fnx"))
                 );
                 assert_eq!(
                     item.indexed_design_source(ScopedDesign::Component(component)),
                     Some(
                         directory
                             .path()
-                            .join("components/button-kit/large/master.svg")
+                            .join("components/button-kit/large/master.fnx")
                     )
                 );
                 assert_eq!(
@@ -9958,14 +9963,14 @@ mod tests {
             item.read_with(cx, |item, _| {
                 assert_eq!(
                     item.indexed_design_source(ScopedDesign::Page(page)),
-                    Some(directory.path().join("pages/photo-studio/page.svg"))
+                    Some(directory.path().join("pages/photo-studio/page.fnx"))
                 );
                 assert_eq!(
                     item.indexed_design_source(ScopedDesign::Component(component)),
                     Some(
                         directory
                             .path()
-                            .join("components/photo-buttons/large/master.svg")
+                            .join("components/photo-buttons/large/master.fnx")
                     )
                 );
             });
@@ -10985,9 +10990,7 @@ mod tests {
             .as_group_mut()
             .expect("group")
             .auto_layout = None;
-        // A legacy fixture: the external edit under test is an FNX hand edit,
-        // which only legacy projects still carry (the save below converts).
-        fanta_format::write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new())
+        fanta_format::write_project_tree(directory.path(), &doc, &BTreeMap::new())
             .expect("write baseline");
         let (baseline, _) =
             fanta_format::read_project_tree(directory.path()).expect("read baseline");

@@ -5,10 +5,13 @@ description: Repair a Fanta project whose files were damaged outside the app —
 
 # Repairing a Fanta project
 
-A Fanta project is a folder of plain files (`fanta.json`, `pages/`,
-`components/`, `doc/`, `assets/`). The check lists everything wrong with
-those files. Your job is to make the check clean again with the smallest
-change, and to change nothing the check did not name.
+A Fanta project is a folder of plain files: `fanta.json`, FNX source for
+each page and component master (`pages/<slug>/page.fnx`,
+`components/<slug>/master.fnx`, each with an `.ids.json` id sidecar), JSON
+under `doc/`, and media under `assets/`, `fonts/` or any folder a design
+links by path. The check lists everything wrong with those files. Your job is
+to make the check clean again with the smallest change, and to change
+nothing the check did not name.
 
 ## 1. Run the check
 
@@ -48,40 +51,53 @@ a restore also takes back every other change made since that snapshot.
 
 ## 3. Propose the change
 
-Work finding by finding. Edit only the file a finding names, with two
-exceptions: a finding on a design's SVG may be fixed in the stylesheet
-beside it (`page.css`, `master.css`), where the node's rule lives; and a
-finding that a file or component is gone is fixed by restoring exactly that
-file or folder. Ids in JSON files are written without their prefix
-(`01M7…`, not `c_01M7…` or `n_01M7…`), so search for the bare form.
+Work finding by finding. Edit only the file a finding names, with one
+exception: a finding that a file or component is gone is fixed by restoring
+exactly that file or folder. Ids in JSON files and FNX source are written
+without their prefix (`01M7…`, not `c_01M7…` or `n_01M7…`), so search for the
+bare form.
 
 | Code | Repair |
 | --- | --- |
 | `parse.conflict_marker` | Resolve the conflict and remove every marker line. Keep both sides when they change different nodes or properties; when they change the same value, ask the user which one wins. |
-| `parse.json`, `parse.css`, `parse.svg`, `parse.fnx` | Fix the syntax error at the reported line. If the file is beyond a local fix, take it from the last good version. |
-| `manifest.file_missing`, `ref.missing_asset` (file gone) | Restore the file from a commit of the user's repository: `mkdir -p <its folder>`, then `git show <commit>:<path> > <path>`. An asset is `assets/images/<asset id>.<extension>`; `git ls-tree -r --name-only <commit>` finds it. A missing SVG or stylesheet (a warning) is also rewritten when the project is saved in Fanta, but the committed copy keeps hand edits. For a binary asset use the same command; do not paste its content. If no commit has the file, ask the user to restore a snapshot (step 2). `nodes.json` and images cannot be rebuilt by hand. |
+| `parse.fnx`, `parse.json`, `parse.css`, `parse.svg` | Fix the syntax error at the reported line. If the file is beyond a local fix, take it from the last good version. |
+| `design.unavailable` | Not repaired itself: fix the `parse.*`, `id.duplicate` or `manifest.file_missing` finding in that folder and it goes away. When it is the folder's only finding, its message says what in the FNX source does not decode (an unknown tag, a value of the wrong type, a component name nothing defines); fix that. A component's message may instead say that the page or component it is placed in is not loaded: repair that one. |
+| `id.duplicate` | A pasted copy shares its original's `id`. The finding's line is the second element with that id. To keep the copy as a new node, remove the `id` from it: the load gives it its own. Otherwise remove the copy, unless the last good version shows the other one is the newcomer. |
+| `manifest.file_missing`, `ref.missing_asset` (file gone) | Restore the file from a commit of the user's repository: `mkdir -p <its folder>`, then `git show <commit>:<path> > <path>`. An asset is `assets/images/<asset id>.<extension>`; `git ls-tree -r --name-only <commit>` finds it. For a binary asset use the same command; do not paste its content. If no commit has the file, ask the user to restore a snapshot (step 2). A design's source and images cannot be rebuilt by hand. |
 | `ref.missing_asset` (a path in `asset`) | A file linked by its project path (`asset="images/photo.png"`) is gone. Restore it at that path from a commit, or, when the user moved it, write its new project-relative path in the `asset`. |
 | `asset.damaged` | The file's bytes are not the ones Fanta recorded, or a linked image does not decode. Restore the file from a commit the same way as a missing one. If no commit has it, ask the user to restore a snapshot (step 2) or to supply the image again. Never edit `assets/index.json` to match the damaged bytes. |
 | `ref.asset_outside_project` | An `asset` names an absolute path, a `..` path, a URL or a symlink out of the project, which Fanta does not read. Search the design sources for the value the message quotes. Ask the user for the file, copy it into the project (for example under `images/`) and write its project-relative path in the `asset`. |
 | `ref.missing_component` | Find the component's folder by searching the last good commit's `components/*/def.json` for the id, then restore the folder file by file. If the user says they deleted it on purpose, ask whether the instances should be removed in the app instead. |
-| `id.duplicate` | A pasted copy shares its original's `id`. The finding's line is the second element with that id: remove that one, unless the last good version shows the other is the newcomer. To get a real duplicate, copy the node in Fanta, which gives it its own id and record. |
+| `snapshot.unavailable`, `load.omitted_geometry`, `ref.ambiguous_token`, `source.unknown_attribute`, `asset.unindexed`, `font.substituted` | Not file damage. Report them to the user and leave the files alone. |
+
+A project an older Fanta saved as web files (`"storage": "web"` in
+`fanta.json`, with `page.svg`, `page.css` and `nodes.json` in each design
+folder) has a few more codes until its next save converts it to FNX source.
+In such a project a finding on a design's SVG may be fixed in the stylesheet
+beside it (`page.css`, `master.css`), where the node's rule lives.
+
+| Code (web-storage projects not converted yet) | Repair |
+| --- | --- |
+| `manifest.file_missing` (a warning on an SVG or stylesheet) | No repair is needed: the design loads from its `nodes.json`, and the next save writes it as FNX source. Restore the file from a commit only to keep hand edits it held. `nodes.json` cannot be rebuilt by hand. |
 | `id.not_a_node`, `record.no_element` on the same file | An `id` was renamed in the SVG. The element with the unknown id is the one the missing record belongs to: put the node id back. Node ids are in `nodes.json` and in the last good version of the SVG. |
 | `id.not_a_node` alone | An element or rule Fanta does not know, usually metadata another application added. Remove it; a save drops it anyway. |
 | `record.missing` | An element or rule names a node with no record. Restore the record's owner (see `ref.missing_component`) or remove the orphan element or rule. |
-| `ref.missing_token` | The `var()` is in the design's stylesheet. Name the right token only when the last good version or the user tells you which it was (`tokens.css` lists the ones that exist). Otherwise drop the `var()` and keep its fallback value, which changes nothing on screen. |
+| `record.unreadable` | A `nodes.json` record does not decode. Take the record from the last good version of the file. |
+| `ref.missing_token` | The `var()` is in the design's stylesheet. Name the right token only when the last good version or the user tells you which it was (`doc/variables.json` lists the variables that exist). Otherwise drop the `var()` and keep its fallback value, which changes nothing on screen. |
 | `edit.not_kept`, `edit.selector_outside_dialect` | The edit is outside what Fanta reads from the file, and the next save discards it. Move a `style` attribute's properties into the node's rule in the design's stylesheet, replacing the rule's value for the same property, and remove the attribute; rewrite a selector as a single `#<node id>`. If the change cannot be expressed that way, make it in the app. |
-| `design.unavailable` | Not repaired itself: fix the `parse.*`, `id.duplicate` or `manifest.file_missing` finding in that folder and it goes away. When it is the folder's only finding, its message says what in the FNX source does not decode (an unknown tag, a value of the wrong type, a component name nothing defines); fix that. A component's message may instead say that the page or component it is placed in is not loaded: repair that one. |
-| `snapshot.unavailable`, `load.omitted_geometry`, `ref.ambiguous_token`, `source.unknown_attribute`, `asset.unindexed` | Not file damage. Report them to the user and leave the files alone. |
 
 Rules that hold for every repair:
 
-- Never invent a node id, write a `nodes.json` record by hand, or reformat a
-  file. Ids and records come from Fanta or from the last good version.
+- Never invent a node id or reformat a file. An element you add gets its id
+  when it loads; the ids of existing elements come from Fanta or from the
+  last good version. Never edit an `.ids.json` sidecar or write a
+  `nodes.json` record by hand.
 - Prefer the fix that keeps the user's intended change. Restoring a whole
   file from a commit discards every edit made to it since; say what is
   lost when you do it.
-- Do not edit generated files (`index.html`, `viewer.js`, `canvas.js`,
-  `editor.js`, `pages.js`, `tokens.css`, `report.json`).
+- Web files (`index.html`, `viewer.js`, `canvas.js`, `editor.js`,
+  `pages.js`, `tokens.css`, `report.json`, SVG and CSS exports) are
+  generated. Never repair a design by editing a web export.
 - Show the user the change as a diff before it is applied when your
   environment has a review step. In the Fanta app your file edits are shown
   for the user to accept or reject; do not work around that.

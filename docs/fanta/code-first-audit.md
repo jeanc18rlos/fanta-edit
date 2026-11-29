@@ -1,6 +1,6 @@
 # Code-first project audit and source-of-truth proposal
 
-Status: source-of-truth proposal approved on 2026-09-23. This report records the pre-implementation audit; see [project-schema.md](project-schema.md) for the resulting file conventions. Since spec 0007 (2026-11-10) designs store as plain web files (SVG + CSS + JSON) instead of the `.fnx` layout this audit proposed; the FNX references below are historical.
+Status: source-of-truth proposal approved on 2026-09-23. This report records the pre-implementation audit; see [project-schema.md](project-schema.md) for the resulting file conventions. Spec 0007 (2026-11-10) stored designs as plain web files (SVG + CSS + JSON) for a time; ADR 0032 (proposed 2026-11-24) and spec 0015 return to the `.fnx` layout this audit proposed, with the web files as an export, so the FNX references below describe the format again.
 
 ## Current pipeline
 

@@ -404,7 +404,7 @@ fn regenerate_corpus() {
     let web = tempfile::tempdir().unwrap();
     fanta_format::write_web_project_tree(web.path(), &doc, &assets, None, &[]).unwrap();
     let fnx = tempfile::tempdir().unwrap();
-    fanta_format::write_legacy_project_tree(fnx.path(), &doc, &assets).unwrap();
+    fanta_format::write_project_tree(fnx.path(), &doc, &assets).unwrap();
     let corpus = corpus_dir();
     for (name, codes, change) in CASES {
         let case = corpus.join(name);
@@ -563,6 +563,61 @@ fn a_save_without_the_load_findings_still_keeps_an_unparsable_design() {
     assert_eq!(files_in(&root.join("pages/home")), hostile);
 }
 
+fn storage_of(root: &Path) -> Value {
+    let manifest: Value = serde_json::from_slice(&fs::read(root.join("fanta.json")).unwrap()).unwrap();
+    manifest.get("storage").cloned().unwrap_or(Value::Null)
+}
+
+/// Spec 0015 R11: a save converts a web-storage project to FNX, but a design
+/// the load left out keeps its web files and the manifest keeps saying web
+/// storage, so they are still read once repaired. The save after the repair
+/// converts that design too, and drops the flag. The writer finds the left
+/// out design by itself when the caller has no findings.
+#[test]
+fn a_design_left_out_of_the_conversion_keeps_web_storage_until_it_converts() {
+    for with_findings in [true, false] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        copy_tree(&corpus_dir().join("pristine"), &root);
+        let broken = root.join("pages/home/page.svg");
+        let original = fs::read_to_string(&broken).unwrap();
+        fs::write(&broken, format!("<<<<<<< HEAD\n{original}=======\n>>>>>>> theirs\n")).unwrap();
+        let hostile = files_in(&root.join("pages/home"));
+        let (doc, assets, session) =
+            fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+        let findings = if with_findings { session.open_warnings } else { Vec::new() };
+        fanta_format::write_project_tree_with_warnings(&root, &doc, &assets, &findings).unwrap();
+
+        assert_eq!(files_in(&root.join("pages/home")), hostile, "{with_findings}");
+        assert!(root.join("pages/components/page.fnx").is_file());
+        assert!(root.join("components/chip/master.fnx").is_file());
+        for converted in ["pages/components/page.svg", "components/chip/nodes.json", "design.css"] {
+            assert!(!root.join(converted).exists(), "{converted} is left");
+        }
+        assert_eq!(storage_of(&root), "web", "{with_findings}");
+
+        fs::write(&broken, &original).unwrap();
+        let (repaired, assets, session) =
+            fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+        assert_eq!(repaired.pages().len(), 2);
+        fanta_format::write_project_tree_with_warnings(
+            &root,
+            &repaired,
+            &assets,
+            &session.open_warnings,
+        )
+        .unwrap();
+        let left: Vec<_> = files_in(&root)
+            .into_keys()
+            .filter_map(|path| path.strip_prefix(&root).map(Path::to_path_buf).ok())
+            .filter(|path| fanta_format::is_web_storage_file(path))
+            .collect();
+        assert_eq!(left, Vec::<PathBuf>::new());
+        assert_eq!(storage_of(&root), Value::Null);
+        assert_eq!(fanta_format::check_project(&root).unwrap(), Vec::new());
+    }
+}
+
 /// Spec 0009 R6: the snapshot store under `.fanta/` is invisible to the
 /// check, the loader and the save.
 #[test]
@@ -685,7 +740,7 @@ fn elements_added_removed_and_reordered_in_fnx_survive_a_load_and_a_save() {
             .unwrap_or_else(|error| panic!("{page}: {error}"));
         assert_eq!(check(&opened), minted, "{page}: the session load mints the same id");
 
-        fanta_format::write_legacy_project_tree(root, &doc, &assets).unwrap();
+        fanta_format::write_project_tree(root, &doc, &assets).unwrap();
         // The save may move a page to its name's slug, so count sidecars.
         let sidecars = files_in(&root.join("pages"))
             .into_keys()
@@ -781,7 +836,7 @@ fn an_fnx_design_that_does_not_parse_or_decode_is_left_out_and_survives_a_save()
             "{broken}: {errors:#?}"
         );
 
-        fanta_format::write_legacy_project_tree_with_warnings(
+        fanta_format::write_project_tree_with_warnings(
             &root,
             &doc,
             &assets,
@@ -821,7 +876,7 @@ fn an_fnx_save_refuses_to_write_into_an_unavailable_design() {
         .insert(node(NodeData::Group(GroupNode::default()), "Home", None, 0.0))
         .unwrap();
     doc.add_page(page);
-    let error = fanta_format::write_legacy_project_tree_with_warnings(
+    let error = fanta_format::write_project_tree_with_warnings(
         &root,
         &doc,
         &assets,
@@ -850,7 +905,7 @@ fn an_fnx_save_without_the_load_findings_still_keeps_an_unparsable_design() {
             .iter()
             .any(|finding| finding.code == fanta_format::DESIGN_UNAVAILABLE)
     );
-    fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
+    fanta_format::write_project_tree(&root, &doc, &assets).unwrap();
     assert_eq!(files_in(&root.join("pages/home")), hostile);
 }
 
@@ -903,7 +958,7 @@ fn a_save_without_the_load_findings_keeps_an_fnx_design_that_does_not_decode() {
             let saved = if web_writer {
                 fanta_format::write_web_project_tree(&root, &doc, &assets, None, &[]).map(|_| ())
             } else {
-                fanta_format::write_legacy_project_tree(&root, &doc, &assets).map(|_| ())
+                fanta_format::write_project_tree(&root, &doc, &assets).map(|_| ())
             };
             saved.unwrap_or_else(|error| panic!("{damage}: {error}"));
             assert_eq!(files_in(&root.join("pages/home")), hostile, "{damage}");
@@ -994,7 +1049,7 @@ fn the_snapshot_store_is_skipped_by_the_check_the_loader_and_the_fnx_save() {
     assert_eq!(fanta_format::check_project(&root).unwrap(), Vec::new());
     let (doc, assets, session) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
     assert_eq!(session.open_warnings, Vec::new());
-    fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
+    fanta_format::write_project_tree(&root, &doc, &assets).unwrap();
     assert_eq!(History::new(&root).list().unwrap(), [taken]);
 }
 
@@ -1078,7 +1133,7 @@ fn an_image_linked_by_its_path_loads_and_keeps_its_path_through_a_save() {
             let svg = fs::read_to_string(root.join("pages/home/page.svg")).unwrap();
             assert!(svg.contains(r#"href="images/photo.png""#), "{svg}");
         } else {
-            fanta_format::write_legacy_project_tree_with_warnings(
+            fanta_format::write_project_tree_with_warnings(
                 &root,
                 &doc,
                 &assets,
@@ -1128,7 +1183,7 @@ fn a_file_linked_inside_the_asset_store_survives_a_save() {
     let (doc, assets, session) =
         fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
     assert_eq!(session.open_warnings, Vec::new());
-    fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
+    fanta_format::write_project_tree(&root, &doc, &assets).unwrap();
     assert_eq!(fs::read(root.join(&file)).unwrap(), photo);
     let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
     assert!(source.contains(&format!("asset=\"{file}\"")), "{source}");
@@ -1211,7 +1266,7 @@ fn asset_paths_that_leave_the_project_are_refused_and_never_read() {
     assert_eq!(checked.len(), links.len());
 
     let stored = files_in(&root.join("assets"));
-    fanta_format::write_legacy_project_tree_with_warnings(
+    fanta_format::write_project_tree_with_warnings(
         &root,
         &doc,
         &assets,
@@ -1252,7 +1307,7 @@ fn asset_store_problems_are_findings_and_a_save_leaves_the_files_alone() {
         unindexed
     );
     assert_eq!(assets.get(&id), Some(&extra));
-    fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
+    fanta_format::write_project_tree(&root, &doc, &assets).unwrap();
     let index: Value =
         serde_json::from_slice(&fs::read(root.join("assets/index.json")).unwrap()).unwrap();
     assert!(index["assets"].get(id.to_string()).is_some(), "{index}");
@@ -1318,7 +1373,7 @@ fn asset_store_problems_are_findings_and_a_save_leaves_the_files_alone() {
         );
         assert!(assets.is_empty(), "{case}: damaged bytes are not loaded");
 
-        fanta_format::write_legacy_project_tree(&root, &doc, &assets).unwrap();
+        fanta_format::write_project_tree(&root, &doc, &assets).unwrap();
         let saved = files_in(&root.join("assets"));
         let files = |all: &BTreeMap<PathBuf, Vec<u8>>| {
             all.iter()
@@ -1381,7 +1436,7 @@ fn asset_store_problems_are_findings_and_a_save_leaves_the_files_alone() {
                 )
                 .unwrap();
             } else {
-                fanta_format::write_legacy_project_tree_with_warnings(
+                fanta_format::write_project_tree_with_warnings(
                     &root,
                     &doc,
                     &assets,
@@ -1459,7 +1514,7 @@ fn links_to_equal_bytes_keep_their_paths_and_the_stored_asset_its_file() {
         "{ids:?}"
     );
     assert!(!ids.contains(&fanta_format::asset_id_for_bytes(&bytes)));
-    fanta_format::write_legacy_project_tree_with_warnings(
+    fanta_format::write_project_tree_with_warnings(
         &root,
         &doc,
         &assets,

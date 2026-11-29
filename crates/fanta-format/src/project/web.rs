@@ -1,8 +1,10 @@
-//! The plain-web-files project format (spec 0007, ADR 0027): one CSS-first
-//! SVG per page and per component, all styling in `design.css` (with
-//! `var(--token)` wherever the design binds a variable), variables and modes
-//! in `tokens.css`, a dependency-free HTML+JS viewer, and the shared JSON
-//! sidecars. No `.fnx`, no `.fss`, no WebAssembly, no build step.
+//! The plain-web-files format (spec 0007): one CSS-first SVG per page and per
+//! component, all styling in `design.css` (with `var(--token)` wherever the
+//! design binds a variable), variables and modes in `tokens.css`, a
+//! dependency-free HTML+JS viewer, and the shared JSON sidecars. No `.fnx`,
+//! no `.fss`, no WebAssembly, no build step. It is the web export, written
+//! outside the project (spec 0015 R14); a project saved in this format by an
+//! earlier build is still read and converts to FNX on its next save (R11).
 //!
 //! The SVG and CSS are the readable projection of structure and styling;
 //! `nodes.json` beside each SVG carries the complete node records, so the
@@ -149,10 +151,11 @@ pub struct WebProjection {
 }
 
 /// Write `doc` to `dir` in the web format, through the same transactional
-/// sync as the legacy FNX writer (locking, symlink defense, stale pruning —
-/// which also removes `.fnx`/`.fss` files when converting a project in
-/// place). `render` supplies what the pure projection cannot compute; with
-/// `None`, nodes that need it draw nothing and the report says so.
+/// sync as the project writer (locking, symlink defense, stale pruning, which
+/// would also remove `.fnx` sources: never point it at a project). The web
+/// export writes it outside the project (spec 0015 R14). `render` supplies
+/// what the pure projection cannot compute; with `None`, nodes that need it
+/// draw nothing and the report says so.
 #[cfg(feature = "native")]
 pub fn write_web_project_tree(
     dir: &Path,

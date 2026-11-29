@@ -1,36 +1,35 @@
 # Fanta project files
 
 A Fanta project is a directory with a `fanta.json` manifest. Its files are the
-persisted design, stored as plain web files: SVG, CSS, HTML, JS and JSON
-(spec 0007, ADR 0027). Opening `index.html` in a browser views the project
-with no build step. The canvas holds a parsed editing and rendering cache.
-Saving a canvas change rewrites the affected design's projection and commits
-changed files; an external editor or branch switch enters through the same
-file reconciliation path.
+persisted design: FNX source for each page and component master, and JSON
+(ADR 0032, spec 0015). The canvas holds a parsed editing and rendering cache.
+Saving a canvas change writes the changed files; an external editor or branch
+switch enters through the same file reconciliation path. The web files (SVG,
+CSS, HTML and a browser viewer) are an export written outside the project
+([Web export](#web-export)).
 
 ## Layout and ownership
 
 | Path | Meaning | Edit by hand? |
 | --- | --- | --- |
-| `fanta.json` | Project ID, schema/layout versions, `"storage": "web"` | No |
-| `index.html`, `viewer.js`, `canvas.js`, `editor.js`, `pages.js` | Dependency-free project viewer, the browser editor it upgrades into under `script/serve-project`, and the page manifest | No — regenerated each save |
-| `design.css` | Imports each design's stylesheet; the home for project-wide rules | Yes — add theme-wide rules; keep the generated `@import` lines |
-| `tokens.css` | Variable collections and modes as CSS custom properties | No — generated from `doc/variables.json` |
+| `fanta.json` | Project ID and schema/layout versions | No |
+| `AGENTS.md`, `fanta.md` | The agent guide and the project's design specification, seeded when missing | Yes — once changed they are yours; an untouched guide is upgraded |
+| `fnx.d.ts`, `.prettierrc.json`, `.prettierignore` | FNX types for editor tooling, and formatter settings that keep formatters away from `.fnx` | Yes |
 | `.fanta/` | Fanta's private state: `history.git` holds the snapshots taken around saves. Ignores itself for git | No — never edit, and never run `git` against it; delete it to drop the snapshots |
-| `report.json` | The last save's findings and anything a load could not keep, as [diagnostic records](#diagnostic-codes) | No — the loader's report channel |
 | `pages/<slug>/page.json` | Page ID, name, and order | Change name/order with care; keep the ID |
-| `pages/<slug>/page.svg` | The page's tree: element order, ids, `data-name`, geometry, path data, text | Yes |
-| `pages/<slug>/page.css` | The page's styling: one rule per node, selected by node id; `var(--token, fallback)` where a property is bound | Yes — declaration values, `var()` swaps, `--fanta-*` layout intent |
-| `pages/<slug>/nodes.json` | The complete node records, keyed by bare node id | Yes, as valid JSON; keep the id keys |
-| `pages/<slug>/map.json` | Node id → name and world bounds, for outside tools | No — derived |
+| `pages/<slug>/page.fnx` | One page's node tree | Yes — see [the hand-edit contract](#fnx-source-and-the-hand-edit-contract) |
+| `pages/<slug>/page.ids.json` | Id and sibling-order sidecar | No — the editor keeps it in sync and rebuilds a missing one |
 | `components/<slug>/def.json` | Component identity and definition | Keep IDs and root consistent |
-| `components/<slug>/master.svg` + `master.css` + `nodes.json` | A component master's tree, styling and records | Yes, like a page |
-| `components/<set>/set.json` | A variant set's axes, values and default | No — use the editor's variant ops |
+| `components/<slug>/master.fnx` + `master.ids.json` | One component master's tree and its sidecar | Yes, like a page |
+| `components/<set>/set.json`, `components/<set>/<variant>/` | A variant set's axes, values and default, and one folder per variant | No — use the editor's variant ops |
 | `doc/variables.json`, `doc/active_modes.json` | Tokens (`color`, `float`, `string`, `boolean`, `typography`, `enum` with its `options`, `image` asset ids) and current modes | Yes, as valid JSON |
-| `doc/metadata.json`, `doc/motion.json`, `doc/flow_start.json` | Project metadata, animation, prototype start | Yes, as valid JSON |
-| `assets/<family>/<AssetId>.<ext>` | Binary source assets | Add through an importer when possible |
-| `assets/index.json` | Full SHA-256 digest and size for each asset | Update together with any binary file |
-| `previews/`, `exports/` | Derived output | No input to the design |
+| `doc/metadata.json`, `doc/motion.json`, `doc/flow_start.json`, `doc/styles.json` | Project metadata, animation, prototype start, shared styles | Yes, as valid JSON |
+| `doc/asset_library.json` | Names and kinds of the project's media; an entry linked by path carries `"path"` | Rebuilt from the sources for linked media |
+| `assets/<family>/<AssetId>.<ext>` | Media the editor and the importers add | Add through an importer when possible |
+| `assets/index.json` | Full SHA-256 digest and size for each managed asset | Update together with any binary file |
+| `fonts/` | Font files the project uses (`.ttf`, `.otf`, `.ttc`, `.otc`), registered when the project opens | Yes — never written or pruned by a save |
+| Any other folder, such as `images/` | Media a design links by its path | Yes — a save never writes or removes a linked file |
+| `previews/`, `exports/` | Derived output, git-ignored; `exports/` can hold web exports | No input to the design |
 
 Page and component slugs are readable directory names, not identity. The IDs
 in their headers identify designs through a rename or branch switch. Files in
@@ -38,87 +37,86 @@ managed directories whose names are not part of the generated schema belong
 to the user and survive regeneration. Removing a page or component removes
 its generated files; an unrelated note alongside them remains.
 
-## The web projection and the hand-edit contract
+## FNX source and the hand-edit contract
 
-The SVG is the authoritative scene tree (element order, `id` in the display
-`n_…` form, `data-name`, geometry, path data, text content) and the design's
-own stylesheet (`page.css` or `master.css` beside the SVG) its authoritative
-styling; `nodes.json` carries each node's complete record, so properties
-without an SVG/CSS spelling are never lost. The root `design.css` imports
-every design stylesheet and is where project-wide rules live; where a root
-rule and a design's rule set the same property for a node, the design's
-declaration wins. Each SVG references `tokens.css` and its own stylesheet
-with `<?xml-stylesheet?>`, so opening it standalone renders styled, and its
-root element carries `data-fanta="page"` or `data-fanta="master"` so a tool
-handed the bare file knows it is Fanta source and which kind. On load the
-records are read first, then parsed SVG and CSS fields win over them. The
-writer is canonical and deterministic: load-then-save normalizes hand-edited
-formatting like a formatter — values survive, whitespace does not.
+FNX is a restricted, static JSX-like language, typed by `fnx.d.ts`. An
+element is a scene node; its attributes are literal properties, and nested
+elements are its children, in render order. The `id` attribute is the stable
+node identity and stays with the same node when its properties or position
+change. Colors are `fnxColor("#RRGGBB")`, components are named by
+`<Instance component="Button" />`, and variable bindings take
+`$Collection/Name` paths.
 
-Honored hand edits (R7): geometry attributes, element order, `data-name`,
-text content, CSS declaration values, swapping a literal for
-`var(--token, literal)`, and auto-layout intent (`--fanta-layout`,
-`--fanta-gap`, `--fanta-padding` on the frame's rule — editing intent
-re-solves the children on load, so solved child coordinates in the SVG are
-derived, not source). Derived output is ignored on load rather than applied:
-`-grad`/`-mask` defs and the `url(#…)` paints referencing them, stacked-fill
-clone geometry (`<id>-f1`, …; only the clone's `fill` is read), instance
-content marked `data-virtual`, and boolean outlines (operands live in
-`nodes.json`). Anything a load cannot keep is reported per node in
-`report.json` on the next save; nothing is silently dropped. An SVG that
-fails to parse degrades to the records with a report, and the next save
-rewrites it.
+These hand edits survive the load and the next save (spec 0015 R12), in the
+current layout and in the older one whose elements carry their ids inline
+without an `.ids.json` sidecar:
+
+- **Added elements.** Write the element without an `id`. The load mints one
+  deterministically from the source, and the next save writes it into the
+  element and the sidecar, so two checkouts never invent different
+  identities. A copied element must drop its `id`; two elements with one
+  explicit id are `id.duplicate`.
+- **Changed values**, **removed elements** and **reordered elements**.
+- **Media linked by path** (`asset="images/photo.png"`, see
+  [Asset identity](#asset-identity)) and **fonts** dropped into `fonts/`.
+
+Anything the loader cannot keep is a [diagnostic](#diagnostic-codes); nothing
+is silently dropped. A design whose FNX does not parse or decode is left out
+of the opened project with `design.unavailable`, the rest opens, and a save
+leaves every file in its folder as it is until it is repaired (R13). The
+printer is canonical and deterministic: a save reprints a design like a
+formatter, so values survive and whitespace and comments do not. Raw binary
+data never lives inside FNX or JSON.
 
 ### Hand-editing support matrix
 
 | Tool | Round-trip safe? |
 | --- | --- |
-| Text editors, diff tools, agents editing values in place | Yes — the contract above |
-| JSON edits to `nodes.json`, `doc/*.json` | Yes, as valid JSON with ids preserved |
-| Browsers (open `index.html`) | View only; text wrapping is approximated — the engine shapes text |
-| CSS formatters on `design.css`, `page.css`, `master.css` | Values survive; formatting is canonicalized on the next save |
-| Illustrator, Inkscape and other SVG apps that re-serialize whole files | No — structure outside the emitted dialect is reported and regenerated, not guessed at |
-| Anything editing `tokens.css`, `map.json`, `pages.js`, `report.json`, the viewer files | No — regenerated every save |
+| Text editors, diff tools, agents editing FNX and JSON | Yes — the contract above |
+| JSON edits to `doc/*.json` | Yes, as valid JSON with ids preserved |
+| Prettier and other formatters on `.fnx` | No — the seeded `.prettierignore` keeps them away; the engine printer is the one canonical form |
+| A web export opened in a browser | View only; nothing reads it back |
 
 ## Diagnostic codes
 
 A finding from reading a project is a record: `severity`, `code`, `message`,
 and where known `file` (project-relative), `line`, `column` and `node_id`.
-`report.json` lists them under `warnings`, and `fanta-check <project> [--json]`
-reports them for a whole project without writing anything: exit status 0
-with no errors, 1 with errors, 2 when the folder is not a project. The cases
-under `crates/fanta-format/tests/corpus` show what each kind of outside edit
-produces. A code is permanent: new codes are
+The editor and the headless engine report them when a project opens, and
+`fanta-check <project> [--json]` reports them for a whole project without
+writing anything: exit status 0 with no errors, 1 with errors, 2 when the
+folder is not a project. A web export lists them under `warnings` in its
+`report.json`. The cases under `crates/fanta-format/tests/corpus` show what
+each kind of outside edit produces. A code is permanent: new codes are
 added, and an existing code never changes meaning.
 
 | Code | Meaning |
 | --- | --- |
 | `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded, or, when the editor or the engine opens the project, an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are, even when the file is repaired before the save |
 | `asset.unindexed` | A file in `assets/` named by an asset id that `assets/index.json` does not list (warning). It is loaded, and the next save lists it |
-| `edit.not_kept` | A hand edit to a node's SVG or CSS could not be applied, or sits where the loader does not read (an inline `style`); the next save regenerates it |
-| `edit.selector_outside_dialect` | A CSS rule's selector is not a single node id; the rule is regenerated on save |
+| `edit.not_kept` | In a web-storage project, a hand edit to a node's SVG or CSS could not be applied, or sits where the loader does not read (an inline `style`); the next save does not keep it |
+| `edit.selector_outside_dialect` | In a web-storage project, a CSS rule's selector is not a single node id; the next save does not keep the rule |
 | `id.duplicate` | The same `id` is on two elements of one design SVG or FNX source |
-| `id.not_a_node` | An `id` in the SVG or CSS is not a node id |
+| `id.not_a_node` | In a web-storage project, an `id` in the SVG or CSS is not a node id |
 | `design.unavailable` | A page or component is left out of the opened project because a file in its folder does not parse, its FNX source does not decode, or, for a component master, the page or component it is placed in is left out. The finding names the folder; a save leaves every file in it as it is, and the design comes back once the file is repaired |
 | `snapshot.unavailable` | A save was written without the snapshots that would let it be undone, because git is not installed or failed. The message says why |
 | `font.substituted` | Text renders in another font than the family it names, because no font in the project's `fonts/` folder, the bundled fonts or the installed fonts provides it; the message names the family and the font used instead. Also a file or folder in `fonts/` that is not used: a linked folder (`fonts` itself included), a link to a file outside the project, a file over 32 MiB, a file that is not a readable font, or a different file for a family another open project registered first. The finding names the file or folder |
 | `load.failed` | The project does not load, for a reason no other finding explains |
 | `load.omitted_geometry` | Auto-layout geometry left out of the source could not be solved on load |
-| `manifest.file_missing` | A design's `page.fnx`, `master.fnx` or, in web storage, `nodes.json` is gone (error), or an SVG or stylesheet the web writer would emit is gone (warning) |
+| `manifest.file_missing` | A design's `page.fnx`, `master.fnx` or, in a web-storage project, `nodes.json` is gone (error), or a web-storage design's SVG or stylesheet is gone (warning) |
 | `parse.conflict_marker` | Unresolved merge-conflict markers in a project file |
 | `parse.css` | A stylesheet has unbalanced braces |
 | `parse.fnx` | A design's FNX source (`page.fnx`, `master.fnx`) does not parse; its design is left out of the opened project and a save leaves the file as it is |
 | `parse.json` | A project JSON file is not valid JSON |
-| `parse.svg` | A design SVG is not well-formed; edits after that point are ignored and a save regenerates the file |
-| `record.missing` | An element or rule names a node that has no record in `nodes.json` |
-| `record.no_element` | A node the writer draws has no element in its design's SVG; removing an element does not delete the node |
-| `record.unreadable` | A `nodes.json` record does not decode as a node |
-| `ref.ambiguous_token` | Two variables produce the same CSS token; `var()` edits resolve to the first |
+| `parse.svg` | A web-storage design's SVG is not well-formed; its design is left out and a save leaves the file as it is |
+| `record.missing` | In a web-storage project, an element or rule names a node that has no record in `nodes.json` |
+| `record.no_element` | In a web-storage project, a node the web export draws has no element in its design's SVG; removing an element does not delete the node |
+| `record.unreadable` | In a web-storage project, a `nodes.json` record does not decode as a node |
+| `ref.ambiguous_token` | In a web-storage project, two variables produce the same CSS token; `var()` edits resolve to the first |
 | `ref.asset_outside_project` | An `asset` names something that is not a file inside the project: an absolute path, a `..` segment, a URL, or a symlink that leads out of it. It is never read; the node shows a placeholder, and a save keeps the value as written |
 | `ref.missing_asset` | The asset index lists a file that is gone, a file an `asset` links by path is not in the project, or a node paints an image the project does not hold |
 | `ref.missing_component` | An instance of a component the project does not define |
-| `ref.missing_token` | A `var()` names a token no variable produces; the fallback is kept unbound |
-| `source.unknown_attribute` | An attribute on a legacy FNX node is not in the vocabulary; it is preserved and ignored by the renderer |
+| `ref.missing_token` | In a web-storage project, a `var()` names a token no variable produces; the fallback is kept unbound |
+| `source.unknown_attribute` | An attribute on an FNX element is not in the vocabulary; it is preserved and ignored by the renderer |
 
 ## Asset identity
 
@@ -158,8 +156,8 @@ gone keeps a placeholder until it is back.
 
 ## Editing and recovery
 
-Keep `fanta.json`, a design's SVG, its `nodes.json`, its stylesheet and any
-referenced assets in the same commit. Save valid files before
+Keep `fanta.json`, a design's FNX file, its `.ids.json` sidecar and any
+referenced assets in the same commit. Save valid JSON and FNX before
 switching branches. The running editor debounces file events, checks content
 hashes, and reconciles changed artifacts. A concurrent canvas and file edit is
 merged when the changes do not overlap; an overlap is shown as a conflict and
@@ -170,20 +168,38 @@ A multi-file change uses the ignored `.fanta-transaction/` journal. Opening a
 project replays an interrupted transaction only when its expected old/new
 hashes still match; otherwise it reports a recovery error instead of choosing
 one version. Unchanged generated design files are not rewritten. Save can seed
-missing editor support files or upgrade exact legacy seeds; customized support
+missing editor support files or upgrade exact previous seeds; customized support
 files remain preserved. Do not edit or commit `.fanta-transaction/`.
 
-## Legacy FNX/FSS projects
+## Web export
 
-Projects written before spec 0007 store each design as `page.fnx` /
-`master.fnx` plus `.ids.json` sidecars and `.fss` styling. They open exactly
-as before and convert to the web layout on their first save: the writer emits
-the web file set and prunes the FNX sources it replaces. There is no FNX/FSS
-writer anymore (`write_legacy_project_tree` survives only for conversion test
-fixtures). **Deprecation note:** the FNX/FSS readers remain so legacy projects
-keep opening; they will be removed by a future decision record once conversion
-is no longer needed, after which such projects must be converted by an older
-build first. Do not build new tooling against `.fnx`.
+The web files are an export, generated on demand from the loaded design
+(spec 0015 R14, ADR 0032): an SVG and a stylesheet per page and component
+master (`page.svg`, `page.css`, `master.svg`, `master.css`), `nodes.json`
+records, `design.css`, `tokens.css`, `index.html`, the dependency-free viewer
+(`viewer.js`), the browser canvas (`canvas.js`, `editor.js`), `pages.js` and
+`report.json`. `fanta-site --plain <project> <output>` writes them, and refuses
+an output inside the project other than its git-ignored `exports/` folder, and
+any folder that is not empty and not a previous export. `script/serve-project`
+serves such an export in a browser and exports again when the project
+changes, and the Claude Code plugin's pane draws from one under
+`exports/claude-pane/`. Nothing reads an export back as source: edit the FNX
+and JSON in the project. Saving from the browser canvas is switched off.
+
+## Web-storage projects
+
+From spec 0007 (2026-11-10) until spec 0015, Fanta saved projects as
+web files (ADR 0027): `fanta.json` says `"storage": "web"`, each
+design folder holds `page.svg` (or `master.svg`), its stylesheet,
+`nodes.json` and, for pages, `map.json`, and the root holds the viewer
+files listed under *Web export*. Such a project opens as before: the
+`nodes.json` records are read first, then the SVG and CSS values a person
+edited are laid over them. Its next save converts it to FNX source and JSON,
+removes those web files, root viewer files included, and writes a manifest
+without `storage`. A design the load left out (`design.unavailable`) keeps
+its web files, and the manifest keeps `"storage": "web"` so they are still
+read, until a save after the repair converts it too. The web-storage reader
+stays until a decision record removes it.
 
 ## Format modules
 
@@ -208,10 +224,9 @@ artifact.
 
 The watcher queues events even during a save, then hashes the changed path.
 An event is an echo only when its bytes exactly match the writer's committed
-digest. Clean external changes to a design's web files reload through the full
-reader, which applies the hand-edit contract; unsaved canvas edits use a
-three-way merge. Invalid source leaves the last valid canvas on screen and
-raises a conflict for review.
+digest. Clean external changes to a design's files reload the changed designs;
+unsaved canvas edits use a three-way merge. Invalid source leaves the last
+valid canvas on screen and raises a conflict for review.
 
 The short asset ID preserves compatibility with existing `AssetId` references.
 The full SHA-256 digest in `assets/index.json` validates contents and catches
@@ -220,15 +235,14 @@ restart complete a save that stopped between atomic file renames.
 
 ## Current limits
 
-- The Code workspace edits JSON sources in place and shows SVG and CSS; SVG
-  buffers have no direct save path yet, so hand edits to them are applied at
-  the next load through the contract above. External editors and agents use
-  the same reconciliation boundary. See
+- The Code workspace edits FNX and JSON sources in place. External editors
+  and agents use the same reconciliation boundary. See
   [Projects, pages and source](capabilities.md#projects-pages-and-source).
-- A save re-emits the full web projection; incremental per-artifact writes
-  and cached digests remain performance work for very large projects, and an
-  externally changed web design reloads through the full reader rather than
-  an incremental splice.
+- A save reprints every design canonically, so comments and formatting in a
+  hand-edited `.fnx` do not survive the next canvas save; incremental
+  per-artifact writes remain performance work for very large projects.
+- A web export draws nodes beyond the SVG subset as images, and text wrapping
+  in a browser is approximated; the engine shapes text.
 - A Git branch switch that changes the project ID requires opening that
   project as a different project. A moved project can be relinked from Recents
   only when its manifest carries the same stored project ID.

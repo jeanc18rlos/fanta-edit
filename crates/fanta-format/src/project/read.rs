@@ -2533,8 +2533,8 @@ pub fn component_id_of_dir(design_dir: &Path) -> Option<ComponentId> {
 
 fn locate_design_source<Id: Copy + PartialEq>(
     designs_dir: &Path,
-    web_name: &str,
     fnx_name: &str,
+    web_name: &str,
     target: Id,
     id_of_dir: impl Fn(&Path) -> Option<Id>,
 ) -> Option<PathBuf> {
@@ -2545,9 +2545,9 @@ fn locate_design_source<Id: Copy + PartialEq>(
             continue;
         }
         if id_of_dir(&design_dir) == Some(target) {
-            // Web storage first (spec 0007): a converted project keeps its
-            // legacy layout but its readable source is the SVG projection.
-            for name in [web_name, fnx_name] {
+            // FNX first (spec 0015 R10); a web-storage project not saved
+            // since has only the SVG.
+            for name in [fnx_name, web_name] {
                 let path = design_dir.join(name);
                 if path.is_file() {
                     return Some(path);
@@ -2558,29 +2558,31 @@ fn locate_design_source<Id: Copy + PartialEq>(
     None
 }
 
-/// Find the readable source of `page` under `project_root` — `page.svg` in
-/// web storage, else the legacy `page.fnx` — whatever the page's directory is
-/// named (v3 slug or v2 id). `None` when the page has no source file on disk.
+/// Find the readable source of `page` under `project_root` — `page.fnx`, or
+/// `page.svg` in a web-storage project not saved since — whatever the page's
+/// directory is named (v3 slug or v2 id). `None` when the page has no source
+/// file on disk.
 pub fn locate_page_source(project_root: &Path, page: NodeId) -> Option<PathBuf> {
     locate_design_source(
         &project_root.join(PAGES_DIR),
-        crate::project::web::PAGE_SVG,
         PAGE_FNX,
+        crate::project::web::PAGE_SVG,
         page,
         page_id_of_dir,
     )
 }
 
-/// Find the readable source of `component` — `master.svg` in web storage,
-/// else the legacy `master.fnx` — whatever the component's directory is named
-/// (v3 slug or v2 id), standalone or a variant inside its set's folder (v5).
+/// Find the readable source of `component` — `master.fnx`, or `master.svg`
+/// in a web-storage project not saved since — whatever the component's
+/// directory is named (v3 slug or v2 id), standalone or a variant inside its
+/// set's folder (v5).
 pub fn locate_master_source(project_root: &Path, component: ComponentId) -> Option<PathBuf> {
     let dir = super::component_dirs::scan_component_dirs(project_root)
         .ok()?
         .component_dirs
         .into_iter()
         .find(|dir| component_id_of_dir(dir) == Some(component))?;
-    [crate::project::web::MASTER_SVG, MASTER_FNX]
+    [MASTER_FNX, crate::project::web::MASTER_SVG]
         .iter()
         .map(|name| dir.join(name))
         .find(|path| path.is_file())
@@ -3212,7 +3214,7 @@ mod tests {
             .scene
             .insert(CanvasNode::new(NodeData::Group(GroupNode::default())))?;
         doc.add_page(page);
-        crate::write_legacy_project_tree(directory.path(), &doc, &BTreeMap::new())?;
+        crate::write_project_tree(directory.path(), &doc, &BTreeMap::new())?;
         let source_path = crate::locate_page_source(directory.path(), page).ok_or("page source")?;
         let sidecar_path = source_path.with_file_name(PAGE_IDS);
         let mut sidecar: fanta_fnx::FnxSidecar =

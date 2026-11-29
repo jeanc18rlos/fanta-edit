@@ -14,6 +14,7 @@ Agent-facing behavior is described in several places that nothing checks against
 4. The tool table and tool count in `docs/fanta/agent-quickstart.md`, and `README.md` ("Connect an agent") if the count changes.
 5. `examples/claude-plugin/skills/fanta-repair/SKILL.md`, when a diagnostic code is added or its repair changes. The same file is compiled into the app as a built-in skill (`crates/agent_skills`), so keep it free of plugin-only instructions. (#213)
 6. The agent prompt templates in `crates/agent/src/templates/` when the canvas workflow they describe changes.
+7. The built-in `fanta-design` skill in `crates/agent_skills/builtin/fanta-design/SKILL.md`, which teaches the native tools and FNX source editing.
 
 Then run `cargo test --locked -p agent --lib test_fanta_specs` and `test_design_progress` (both CI gates), and `script/smoke-mcp` against a running app (see the `fanta-verify` skill).
 

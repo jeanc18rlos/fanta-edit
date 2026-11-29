@@ -124,3 +124,10 @@ Feasibility, probed on this checkout (2026-11-11):
   Codex added as a host. `fanta-headless` already renders PNG/JPEG/SVG
   and `fanta-engine` already applies design steps without the app, so
   R7 wraps existing machinery.
+- 2026-11-27: proposed by ADR 0032 (2026-11-24), awaiting acceptance. A
+  project is FNX source again (spec 0015). The browser canvas renders the web
+  export generated from the loaded design (`fanta-site --plain`, or
+  `fanta-wasm-engine`'s in-memory emit), not files in the project, and R3's
+  "same bytes as the desktop app" now means FNX bytes. Until a browser save
+  writes them, saving from the browser canvas is switched off (spec 0015 R17
+  and Q5): `script/serve-project` answers `write: false`.

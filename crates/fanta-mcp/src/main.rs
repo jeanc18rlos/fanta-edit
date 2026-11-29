@@ -916,7 +916,7 @@ mod tests {
         let page = std::fs::read_dir(&pages)
             .expect("pages")
             .flatten()
-            .map(|entry| entry.path().join("page.svg"))
+            .map(|entry| entry.path().join("page.fnx"))
             .find(|path| path.is_file())
             .expect("a page");
         std::fs::write(&page, "<<<<<<< HEAD\n").expect("conflicted page");
@@ -971,15 +971,15 @@ mod tests {
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        let page_svg = files
+        let page_source = files
             .iter()
-            .find(|file| file.ends_with("page.svg"))
-            .unwrap_or_else(|| panic!("no page.svg in {files:?}"));
+            .find(|file| file.ends_with("page.fnx"))
+            .unwrap_or_else(|| panic!("no page.fnx in {files:?}"));
         let on_disk =
-            std::fs::read_to_string(directory.path().join(page_svg)).expect("saved page");
+            std::fs::read_to_string(directory.path().join(page_source)).expect("saved page");
         assert!(
             on_disk.contains("Smoke Panel"),
-            "the batch_design edit did not reach {page_svg}"
+            "the batch_design edit did not reach {page_source}"
         );
 
         let nodes = call_text(

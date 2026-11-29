@@ -620,12 +620,20 @@ fn check_projection(
         if !design || !(name.ends_with(".svg") || name.ends_with(".css")) {
             continue;
         }
+        // A design a save already converted while another stayed web storage
+        // (spec 0015 R11) has no web files to compare.
+        if [PAGE_FNX, MASTER_FNX]
+            .iter()
+            .any(|source| dir.join(path).with_file_name(source).is_file())
+        {
+            continue;
+        }
         if !dir.join(path).is_file() {
             findings.push(
                 SourceDiagnostic::warning(
                     MANIFEST_FILE_MISSING,
                     format!(
-                        "{name} is missing; the next save writes it again from nodes.json, without any hand edits it held"
+                        "{name} is missing, so the design loads from nodes.json without any hand edits it held; the next save writes it as FNX source"
                     ),
                 )
                 .in_file(name),
@@ -652,7 +660,7 @@ fn check_projection(
                 SourceDiagnostic::warning(
                     RECORD_NO_ELEMENT,
                     format!(
-                        "{id}: \"{label}\" has no element in {name}; removing an element does not delete the node, and the next save draws it again"
+                        "{id}: \"{label}\" has no element in {name}; removing an element does not delete the node, and the next save keeps it"
                     ),
                 )
                 .for_node(id)

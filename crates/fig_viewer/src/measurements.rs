@@ -1892,20 +1892,17 @@ mod tests {
         assert_eq!(
             before
                 .keys()
-                .filter(|path| path.extension().is_some_and(|extension| extension == "svg"))
+                .filter(|path| path.extension().is_some_and(|extension| extension == "fnx"))
                 .count(),
             2
         );
         for (page, record) in [(first_page, &first), (second_page, &second)] {
-            // Measurements and comments are node metadata, which web storage
-            // keeps in the page's records file.
-            let records = fanta_format::locate_page_source(directory.path(), page)
-                .expect("page source")
-                .with_file_name("nodes.json");
-            let records = std::fs::read_to_string(records).expect("read saved records");
-            assert!(records.contains("measurements"));
-            assert!(records.contains(&record.id));
-            assert!(records.contains("comments"));
+            let source =
+                fanta_format::locate_page_source(directory.path(), page).expect("page FNX source");
+            let source = std::fs::read_to_string(source).expect("read saved FNX");
+            assert!(source.contains("measurements"));
+            assert!(source.contains(&record.id));
+            assert!(source.contains("comments"));
         }
 
         let (reopened, assets) =

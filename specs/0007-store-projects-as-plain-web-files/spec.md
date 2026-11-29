@@ -127,3 +127,16 @@ part — the tree and geometry markup — is what SVG does natively, and spec
   or stay a separate derived directory?
 - **Q4.** `index.html` per project versus per page (`pages/<slug>.html`
   wrappers) for direct deep links without the viewer.
+
+## Changes after acceptance
+
+- 2026-11-27: proposed by ADR 0032 (2026-11-24), awaiting acceptance.
+  ADR 0032 returns to FNX source with the web files as an export, and spec
+  0015 implements it. That reverses R1 to R3 (the web files are no longer the
+  design), R7 (the hand-edit contract is FNX's, spec 0015 R12), R9 (the FNX
+  writer is the project writer again, and a web-storage project converts on
+  its next save) and R10 (one writer per format: FNX for the project, this
+  spec's emitter for the export), and drops R12's profile family, which gets
+  its own record when an importer is specced. The web emitter stays as the
+  export (`fanta-site --plain`), and the web-storage reader stays until a
+  deprecation record removes it.

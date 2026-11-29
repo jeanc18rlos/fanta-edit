@@ -6,8 +6,10 @@ description: Drive the running Fanta design editor over its live MCP tools — r
 # Driving the Fanta canvas
 
 The `fanta` MCP server is the running Fanta app. Edits land on the user's
-open document and autosave into the project's files, so every change shows
-up as a git diff in the project folder.
+open document and autosave into the project's files — FNX source
+(`page.fnx`, `master.fnx`) and JSON — so every change shows up as a git diff
+in the project folder. To add a node by editing a `page.fnx` instead, write
+a new element without an `id`; the load gives it one.
 
 1. Start with `get_editor_state`: the open project's name, `project_root`
    path, pages and selection. Never assume what document is open.

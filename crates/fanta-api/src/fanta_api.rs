@@ -540,6 +540,49 @@ mod tests {
         assert!(page_export.bytes.starts_with(b"%PDF"));
     }
 
+    /// Spec 0015 A6 (R10): a project created without the app is FNX source
+    /// and JSON, with no file of web storage and no `storage` in its
+    /// manifest, and it opens again.
+    #[test]
+    fn a_written_project_is_fnx_source() {
+        let mut session = DesignSession::new().expect("session");
+        let page = session.active_page().expect("page");
+        let frame = session.create_node(page, NodeKind::Frame).expect("frame");
+        session.set_name(frame, "Hero").expect("rename");
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path().join("created");
+        session.write_project(&root).expect("write the project");
+
+        let mut web = Vec::new();
+        let mut pending = vec![root.clone()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(&folder).expect("project folder") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if let Ok(relative) = path.strip_prefix(&root)
+                    && fanta_format::is_web_storage_file(relative)
+                {
+                    web.push(relative.to_path_buf());
+                }
+            }
+        }
+        assert!(web.is_empty(), "the project holds web files: {web:?}");
+        let source = fanta_format::locate_page_source(&root, page).expect("page source");
+        assert!(source.ends_with("page.fnx"), "{}", source.display());
+        assert!(
+            std::fs::read_to_string(&source)
+                .expect("page source")
+                .contains("Hero")
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("fanta.json")).expect("manifest"))
+                .expect("manifest json");
+        assert_eq!(manifest.get("storage"), None, "{manifest}");
+        let reopened = DesignSession::open_project(&root).expect("reopen");
+        assert!(reopened.is_valid(frame));
+    }
+
     #[test]
     fn a_failed_call_rolls_back_only_its_own_operations() {
         let mut session = DesignSession::new().expect("session");

@@ -174,3 +174,10 @@ validator that runs without the editor.
 - 2026-11-12: the founder accepted ADR 0026 with Apache-2.0 for the engine,
   which confirms the reading of Q6: the licence covers `fanta-format` and
   `fanta-doc`.
+- 2026-11-27: proposed by ADR 0032 (2026-11-24), awaiting acceptance. A
+  project is FNX source again (spec 0015), so `fanta-check`, `check_project`
+  and the hostile-edit corpus cover the FNX layout too (spec 0015 R15, T4):
+  a design whose FNX does not parse or decode is left out with
+  `design.unavailable` as R11 requires for web storage, and the web-only
+  codes apply to projects not yet converted. T8 publishes the FNX codes with
+  the rest.

@@ -588,30 +588,16 @@ impl HeadlessProject {
         })
     }
 
-    /// Write the edited document back to the project directory as web
-    /// storage, the same projection every save path writes (spec 0007 R10).
+    /// Write the edited document back to the project directory as FNX source
+    /// and JSON, as every save path does (spec 0015 R10).
     pub fn save(&mut self) -> Result<()> {
         self.settle_layout()?;
-        let render = crate::export::ProjectRenderSource::new(
-            &self.document.doc,
-            self.document.asset_resolver.clone(),
-        );
-        // Font findings depend on the machine and on the other projects open
-        // in this process, so the saved report leaves them out: the same
-        // document saves to the same bytes everywhere.
-        let warnings: Vec<_> = self
-            .warnings
-            .iter()
-            .filter(|warning| warning.code != fanta_format::FONT_SUBSTITUTED)
-            .cloned()
-            .collect();
         save::save_project(
             &self.root,
             &mut self.session,
             &self.document.doc,
             &self.document.raw_assets,
-            Some(&render),
-            &warnings,
+            &self.warnings,
             self.snapshots,
         )?;
         self.baseline = self.document.doc.clone_for_persist();
@@ -669,17 +655,16 @@ impl HeadlessProject {
         let artifact = ArtifactId::from_scoped(design);
         let metadata = self.session.artifacts.get(&artifact)?;
         let directory = self.root.join(&metadata.design_dir);
-        let (web, legacy) = match design {
-            ScopedDesign::Page(_) => ("page.svg", "page.fnx"),
-            ScopedDesign::Component(_) => ("master.svg", "master.fnx"),
+        let (fnx, web) = match design {
+            ScopedDesign::Page(_) => ("page.fnx", "page.svg"),
+            ScopedDesign::Component(_) => ("master.fnx", "master.svg"),
         };
-        let web = directory.join(web);
-        if web.is_file() {
-            return Some(web);
+        if self.session.has_indexed_source(&artifact) {
+            return Some(directory.join(fnx));
         }
-        self.session
-            .has_indexed_source(&artifact)
-            .then(|| directory.join(legacy))
+        // A web-storage project that has not been saved since (spec 0015 R11).
+        let web = directory.join(web);
+        web.is_file().then_some(web)
     }
 }
 
@@ -848,30 +833,119 @@ mod tests {
         }
     }
 
-    /// A5: a legacy FNX project opens as before, converts to web storage on
-    /// its first save, renders byte-identically before and after, and keeps
-    /// no `.fnx`/`.fss` file behind (spec 0007 R9).
-    #[test]
-    fn a_legacy_project_converts_to_web_on_save_and_renders_identically() {
-        fn files_under(root: &Path) -> Vec<PathBuf> {
-            let mut files = Vec::new();
-            let mut stack = vec![root.to_path_buf()];
-            while let Some(directory) = stack.pop() {
-                let Ok(entries) = std::fs::read_dir(&directory) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        stack.push(path);
-                    } else {
-                        files.push(path);
-                    }
+    fn files_under(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(directory) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    files.push(path);
                 }
             }
-            files.sort();
-            files
         }
+        files.sort();
+        files
+    }
+
+    /// The files under `root` that only web storage writes.
+    fn web_storage_files(root: &Path) -> Vec<PathBuf> {
+        files_under(root)
+            .into_iter()
+            .filter_map(|path| path.strip_prefix(root).ok().map(Path::to_path_buf))
+            .filter(|path| fanta_format::is_web_storage_file(path))
+            .collect()
+    }
+
+    /// Spec 0015 A7 (R11): the pristine corpus and a web-storage copy of the
+    /// FNX sample convert on their first save. The documents are
+    /// property-equal, no web file is left, the manifest no longer says web
+    /// storage, and the converted project exports the same web files as the
+    /// original did.
+    #[test]
+    fn web_storage_projects_convert_on_save_and_export_the_same_bytes() {
+        fn export(project: &HeadlessProject) -> BTreeMap<PathBuf, std::sync::Arc<Vec<u8>>> {
+            let render = crate::export::ProjectRenderSource::new(
+                project.doc(),
+                project.document().asset_resolver(),
+            );
+            fanta_format::emit_web_project_tree(
+                project.doc(),
+                project.document().raw_assets(),
+                Some(&render),
+                &[],
+            )
+            .expect("export")
+            .0
+        }
+        fn persisted(doc: &Doc) -> serde_json::Value {
+            let mut value = serde_json::to_value(doc).expect("document");
+            if let Some(document) = value.as_object_mut() {
+                for transient in ["selection", "history", "viewport", "active_page"] {
+                    document.remove(transient);
+                }
+            }
+            value
+        }
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let sample = tempfile::tempdir().expect("sample copy");
+        let (doc, assets) =
+            fanta_format::read_project_tree(&manifest_dir.join("../../docs/samples/auth-wizard"))
+                .expect("read the sample");
+        fanta_format::write_web_project_tree(sample.path(), &doc, &assets, None, &[])
+            .expect("write the sample as web storage");
+        let corpus = manifest_dir.join("../fanta-format/tests/corpus/pristine");
+        for source in [corpus.as_path(), sample.path()] {
+            let project = tempfile::tempdir().expect("project");
+            for file in files_under(source) {
+                let relative = file.strip_prefix(source).expect("inside the source");
+                let target = project.path().join(relative);
+                std::fs::create_dir_all(target.parent().expect("parent")).expect("folder");
+                std::fs::copy(&file, &target).expect("copy");
+            }
+            assert!(!web_storage_files(project.path()).is_empty());
+
+            let mut original = HeadlessProject::open(project.path()).expect("open web storage");
+            original.set_snapshots(false);
+            let exported = export(&original);
+            let before = persisted(original.doc());
+            original.save().expect("the converting save");
+
+            let left = web_storage_files(project.path());
+            assert!(left.is_empty(), "{}: the save left {left:?}", source.display());
+            let manifest: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(project.path().join("fanta.json")).expect("manifest"),
+            )
+            .expect("manifest json");
+            assert_eq!(manifest.get("storage"), None, "{manifest}");
+            let converted = HeadlessProject::open(project.path()).expect("open FNX");
+            assert_eq!(persisted(converted.doc()), before, "{}", source.display());
+            let reexported = export(&converted);
+            assert_eq!(
+                reexported.keys().collect::<Vec<_>>(),
+                exported.keys().collect::<Vec<_>>()
+            );
+            for (path, bytes) in &exported {
+                assert!(
+                    reexported.get(path) == Some(bytes),
+                    "{}: {} differs after the conversion",
+                    source.display(),
+                    path.display()
+                );
+            }
+        }
+    }
+
+    /// Spec 0015 R11: a web-storage project opens as before, converts to FNX
+    /// source on its first save, renders byte-identically before and after,
+    /// and keeps no web-storage file behind.
+    #[test]
+    fn a_web_storage_project_converts_to_fnx_on_save_and_renders_identically() {
         fn render_home(project: &mut HeadlessProject) -> Vec<u8> {
             project
                 .render(&RenderTarget {
@@ -887,37 +961,36 @@ mod tests {
         }
 
         let fixture = write_project();
-        // Rewrite the fixture as a legacy FNX tree.
+        // Rewrite the fixture as web storage.
         let (doc, assets) = fanta_format::read_project_tree(fixture.directory.path())
-            .expect("read the web fixture");
-        let legacy = tempfile::tempdir().expect("legacy directory");
-        fanta_format::write_legacy_project_tree(legacy.path(), &doc, &assets)
-            .expect("write the legacy project");
+            .expect("read the FNX fixture");
+        let web = tempfile::tempdir().expect("web directory");
+        fanta_format::write_web_project_tree(web.path(), &doc, &assets, None, &[])
+            .expect("write the web-storage project");
         assert!(
-            files_under(legacy.path())
+            files_under(web.path())
                 .iter()
-                .any(|path| path.extension().is_some_and(|extension| extension == "fnx")),
-            "the legacy fixture must hold FNX sources"
+                .any(|path| path.ends_with("index.html")),
+            "the web fixture must hold the viewer"
         );
 
-        let mut project = HeadlessProject::open(legacy.path()).expect("open the legacy project");
+        let mut project = HeadlessProject::open(web.path()).expect("open the web project");
         let before = render_home(&mut project);
         project.save().expect("the converting save");
         assert!(
-            legacy.path().join(".fanta/history.git").is_dir(),
+            web.path().join(".fanta/history.git").is_dir(),
             "a save records snapshots unless its host turned them off"
         );
-        let converted = files_under(legacy.path());
+        let left = web_storage_files(web.path());
+        assert!(left.is_empty(), "conversion must prune every web file: {left:?}");
         assert!(
-            !converted.iter().any(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "fnx" || extension == "fss")
-            }),
-            "conversion must prune every FNX/FSS source: {converted:?}"
+            files_under(web.path())
+                .iter()
+                .any(|path| path.extension().is_some_and(|extension| extension == "fnx"))
         );
         // A second save over the converted tree is a no-op (R5).
         let report = {
-            let mut reopened = HeadlessProject::open(legacy.path()).expect("reopen converted");
+            let mut reopened = HeadlessProject::open(web.path()).expect("reopen converted");
             let after = render_home(&mut reopened);
             assert_eq!(before, after, "conversion must not change the render");
             reopened.save().expect("resave");
@@ -960,7 +1033,7 @@ mod tests {
         assert!(
             pages[0]["source"]
                 .as_str()
-                .is_some_and(|source| source.starts_with("pages/") && source.ends_with("/page.svg")),
+                .is_some_and(|source| source.starts_with("pages/") && source.ends_with("/page.fnx")),
             "{}",
             pages[0]["source"]
         );
@@ -1025,10 +1098,10 @@ mod tests {
             sources.iter().all(|file| {
                 file.status == FileStatus::Modified
                     && file.path.starts_with("pages/")
-                    && file.path.ends_with("/nodes.json")
+                    && file.path.ends_with("/page.fnx")
                     && file.sha256.as_ref().is_some_and(|hash| hash.len() == 64)
             }),
-            "comments live in the node records: {changed:?}"
+            "comments live in the page sources: {changed:?}"
         );
 
         let reopened = HeadlessProject::open(fixture.directory.path()).expect("reopen");
@@ -1119,7 +1192,7 @@ mod tests {
             fanta_format::read_project_tree(fixture.directory.path()).expect("read the fixture");
         let directory = tempfile::tempdir().expect("project directory");
         let root = directory.path();
-        fanta_format::write_legacy_project_tree(root, &doc, &assets).expect("write FNX source");
+        fanta_format::write_project_tree(root, &doc, &assets).expect("write FNX source");
         let mut png = Vec::new();
         image::RgbaImage::from_pixel(4, 3, image::Rgba([255, 0, 0, 255]))
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -1209,8 +1282,6 @@ mod tests {
 
         project.save().expect("save");
         let changed = changeset(project.loaded_hashes(), project.root()).expect("changeset");
-        // An empty page draws nothing, so it has records and a header but no
-        // SVG projection yet (the writer reports "draws nothing to emit").
         assert!(
             changed.iter().any(|file| file.status == FileStatus::Added
                 && file.path.ends_with("pages/review/page.json")),
@@ -1218,7 +1289,7 @@ mod tests {
         );
         assert!(
             changed.iter().any(|file| file.status == FileStatus::Added
-                && file.path.ends_with("pages/review/nodes.json")),
+                && file.path.ends_with("pages/review/page.fnx")),
             "{changed:?}"
         );
         let reopened = HeadlessProject::open(fixture.directory.path()).expect("reopen");
@@ -1296,20 +1367,19 @@ mod tests {
             .expect("the page has a source")
             .to_owned();
         let target_directory = target_source
-            .strip_suffix("page.svg")
+            .strip_suffix("page.fnx")
             .expect("a page source");
         let other_directory = if target_directory.contains("home") {
             "pages/about/"
         } else {
             "pages/home/"
         };
-        // The web write touches the edited page's files plus the shared
-        // project projections (design.css, pages.js, report.json) — never
-        // the untouched page's directory.
+        // The write touches the edited page's files, never the untouched
+        // page's directory.
         assert!(
             sources
                 .iter()
-                .any(|file| file.path == format!("{target_directory}page.svg")
+                .any(|file| file.path == format!("{target_directory}page.fnx")
                     && file.status == FileStatus::Modified),
             "{changed:?}"
         );
@@ -1679,7 +1749,7 @@ mod tests {
     }
 
     /// Spec 0015 A5: a family nothing provides is a warning that names it and
-    /// the font renders use, and the saved report leaves it out.
+    /// the font renders use, and the save writes it into no file.
     #[test]
     fn a_family_nothing_provides_is_a_warning_naming_its_substitute() {
         const FAMILY: &str = "Fanta Missing Family";
@@ -1695,10 +1765,13 @@ mod tests {
                 "No project, bundled or installed font provides {FAMILY}; text in it renders in Inter."
             )
         );
+        let message = finding.message.clone();
         opened.set_snapshots(false);
         opened.save().expect("save");
-        let report =
-            std::fs::read_to_string(project.path().join("report.json")).expect("the saved report");
-        assert!(!report.contains(fanta_format::FONT_SUBSTITUTED), "{report}");
+        for file in files_under(project.path()) {
+            let text = String::from_utf8_lossy(&std::fs::read(&file).expect("saved file"))
+                .into_owned();
+            assert!(!text.contains(&message), "{} holds the finding", file.display());
+        }
     }
 }

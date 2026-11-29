@@ -1878,7 +1878,7 @@ mod tests {
         let page_id = page.id;
         document.scene.insert(page).expect("insert page");
         document.add_page(page_id);
-        fanta_format::write_legacy_project_tree(root, &document, &BTreeMap::new())
+        fanta_format::write_project_tree(root, &document, &BTreeMap::new())
             .expect("write project tree");
         page_id
     }
@@ -1906,7 +1906,7 @@ mod tests {
             document.scene.insert(child).expect("insert child");
         }
 
-        fanta_format::write_legacy_project_tree(root, &document, &BTreeMap::new())
+        fanta_format::write_project_tree(root, &document, &BTreeMap::new())
             .expect("write project tree");
         (page_id, second_id.expect("two children were inserted"))
     }
@@ -2639,12 +2639,6 @@ mod tests {
         init_test(cx);
         let temporary = tempfile::tempdir().expect("temporary project");
         write_project(temporary.path());
-        // Web storage from the start: unchanged source paths across saves is
-        // a web-project guarantee now (a legacy project converts once).
-        let (document, assets) =
-            fanta_format::read_project_tree(temporary.path()).expect("fixture");
-        fanta_format::write_project_tree(temporary.path(), &document, &assets)
-            .expect("web fixture");
         let (_project, item, workspace) = open_code_workspace(temporary.path(), cx).await;
         let editors = workspace
             .update(cx, |workspace, _, _| {
@@ -2717,18 +2711,13 @@ mod tests {
         .await
         .expect("save renamed child");
         cx.run_until_parked();
-        // The save converts the legacy fixture to web storage (spec 0007 R9),
-        // so the source pane reopens on the page's SVG projection.
         run_until_sources_open(&workspace.entity(cx).expect("code workspace"), cx);
 
         workspace
             .read_with(cx, |workspace, cx| {
                 let editor = workspace.fnx_editor.as_ref().expect("source preview");
                 let source = editor.read(cx).buffer().read(cx).snapshot(cx).text();
-                assert!(
-                    source.contains("data-name=\"Updated child\""),
-                    "{source}"
-                );
+                assert!(source.contains("name=\"Updated child\""), "{source}");
             })
             .expect("read updated preview");
     }
@@ -2834,7 +2823,7 @@ mod tests {
                 }),
             })
             .expect("create collection");
-        fanta_format::write_legacy_project_tree(root, &document, &BTreeMap::new())
+        fanta_format::write_project_tree(root, &document, &BTreeMap::new())
             .expect("write project tree");
         page_id
     }
@@ -3103,7 +3092,7 @@ mod tests {
             text_ids.push(node.id);
             document.scene.insert(node).expect("text");
         }
-        fanta_format::write_legacy_project_tree(root, &document, &assets).expect("write computed project");
+        fanta_format::write_project_tree(root, &document, &assets).expect("write computed project");
         (page, text_ids, document)
     }
 
@@ -3198,12 +3187,7 @@ mod tests {
             final_scene,
             "computed coordinates must be persisted by the same explicit FNX Save"
         );
-        // The computed-geometry save converts the legacy project to web storage
-        // (spec 0007 R9): the FNX source is pruned and the pane reopens on the
-        // page's SVG projection.
-        assert!(!source_path.exists(), "FNX source is pruned on save");
-        let web_source = page_source_path(temporary.path(), page);
-        assert!(web_source.ends_with("page.svg"), "{}", web_source.display());
+        assert_eq!(page_source_path(temporary.path(), page), source_path);
         run_until_sources_open(&workspace.entity(cx).expect("code workspace"), cx);
         workspace
             .read_with(cx, |workspace, cx| {
@@ -3216,10 +3200,10 @@ mod tests {
                     .text();
                 assert_eq!(
                     actual,
-                    std::fs::read_to_string(&web_source).expect("saved SVG")
+                    std::fs::read_to_string(&source_path).expect("saved FNX")
                 );
             })
-            .expect("clean editor displays the web projection");
+            .expect("clean editor displays persisted geometry");
     }
 
     #[gpui::test]
@@ -3901,7 +3885,7 @@ mod tests {
         let other_page = other.id;
         doc.scene.insert(other).expect("other page");
         doc.add_page(other_page);
-        fanta_format::write_legacy_project_tree(temporary.path(), &doc, &assets).expect("two pages");
+        fanta_format::write_project_tree(temporary.path(), &doc, &assets).expect("two pages");
         let (_, item, window) = open_code_workspace(temporary.path(), cx).await;
         let workspace = window.entity(cx).expect("workspace");
         let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
@@ -3978,9 +3962,12 @@ mod tests {
         save.await.expect("save source");
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&path).expect("saved FNX"), changed);
-        // A canvas Save would convert the legacy project to web storage and replace
-        // the source pane (spec 0007 R9); editor identity across web saves is covered
-        // by saved_reconciliation_preserves_editors_when_source_paths_are_unchanged.
+        item.update(cx, |item, cx| {
+            item.save(crate::document::SaveKind::Explicit, cx)
+        })
+        .await
+        .expect("repeat Save with no authored changes");
+        cx.run_until_parked();
         workspace.update_in(cx, |workspace, window, cx| {
             assert_eq!(workspace.active_editor(), Some(&editor));
             editor.focus_handle(cx).focus(window, cx);
@@ -4053,7 +4040,7 @@ mod tests {
             second = Some(child.id);
             document.scene.insert(child).expect("child");
         }
-        fanta_format::write_legacy_project_tree(root, &document, &assets).expect("spacing fixture");
+        fanta_format::write_project_tree(root, &document, &assets).expect("spacing fixture");
         (page, second.expect("two children"))
     }
 
@@ -4424,10 +4411,7 @@ mod tests {
         let other_page = other.id;
         document.scene.insert(other).expect("second page");
         document.add_page(other_page);
-        // Web storage from the start: deferred-buffer identity across saves
-        // is a web-project guarantee now (a legacy project converts once).
-        fanta_format::write_project_tree(temporary.path(), &document, &assets)
-            .expect("two pages");
+        fanta_format::write_project_tree(temporary.path(), &document, &assets).expect("two pages");
 
         let (view, code, item, cx) =
             mounted_source_recovery_fixture(temporary.path(), false, cx).await;
@@ -4612,7 +4596,7 @@ mod tests {
         let frame = document.scene.get_mut(row).expect("frame");
         frame.name = "Accepted row".into();
         frame.transform = fanta_doc::Transform2D::translation(24.0, 32.0);
-        fanta_format::write_legacy_project_tree(temporary.path(), &document, &assets).expect("fixture");
+        fanta_format::write_project_tree(temporary.path(), &document, &assets).expect("fixture");
         let path = page_source_path(temporary.path(), page);
         let original = std::fs::read_to_string(&path).expect("FNX");
         let draft = original.replacen("Accepted row", "Unsaved draft row", 1);

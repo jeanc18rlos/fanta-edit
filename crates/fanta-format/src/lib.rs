@@ -80,7 +80,7 @@ pub use project::{
     ProjectManifest, ProjectWriteCache, PropertyConflict, ScopedDesign, WebDesignReport,
     WebProjection, WebRaster, WebReport, WebRenderSource, WriteReport,
     asset_id_for_bytes, canonicalize_legacy_source, emit_web_project_tree,
-    is_project_managed_path, merge_artifact,
+    is_project_managed_path, is_web_storage_file, merge_artifact,
     merge_docs, read_project_files, web_project_files,
 };
 #[cfg(feature = "native")]
@@ -103,7 +103,7 @@ pub use project::{
     synthesize_workspace_fnx, upgrade_project, validate_project_json_edit,
     validate_project_json_edit_with_diagnostics, validate_project_source_edit,
     validate_project_source_edit_with_diagnostics,
-    write_artifact_files, write_legacy_project_tree, write_legacy_project_tree_checked,
-    write_legacy_project_tree_with_warnings, write_project_tree, write_project_tree_cached,
+    write_artifact_files, write_project_tree, write_project_tree_checked,
+    write_project_tree_with_warnings, write_project_tree_cached,
     write_web_project_tree,
 };

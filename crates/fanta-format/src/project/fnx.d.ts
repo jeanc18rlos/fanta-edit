@@ -280,6 +280,10 @@ declare global {
   interface FnxNodeProps {
     [attribute: string]: unknown;
     children?: JSX.Element | readonly JSX.Element[];
+    /**
+     * The node's stable id, a bare ULID. Leave it off an element you add: the
+     * load gives the element an id and the next save writes it here.
+     */
     id?: string;
     name?: string;
     opacity?: number;
