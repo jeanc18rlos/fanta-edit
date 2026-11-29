@@ -23,8 +23,9 @@ use super::layout::{
     ProjectManifest, STORAGE_WEB, json_key,
 };
 use super::read::{read_project_tree_with_source_identities, without_project_path};
+use super::tree_source::TreeSource;
 use super::web::{DESIGN_CSS, asset_hrefs, web_project_files};
-use super::web_read::first_attributes;
+use super::web_read::{first_attributes, holds_fnx_source};
 
 const NODES_JSON: &str = "nodes.json";
 const ASSET_INDEX: &str = "assets/index.json";
@@ -165,13 +166,16 @@ pub(crate) fn unparsable_designs(dir: &Path) -> Result<(BTreeSet<PathBuf>, Vec<S
         // Only the files a design cannot be read without. A damaged id
         // sidecar, for one, is rebuilt on load, and the loader reads the SVG
         // and CSS only in web storage. A source the loader finds is read
-        // whatever the storage.
-        let needed = match file {
-            "page.json" | "def.json" | "nodes.json" | PAGE_FNX | MASTER_FNX => true,
-            "page.svg" | "page.css" | "master.svg" | "master.css" => web,
+        // whatever the storage, and FNX source is read alone.
+        let needed = || match file {
+            "page.json" | "def.json" | PAGE_FNX | MASTER_FNX => true,
+            "nodes.json" => !holds_fnx_source(&TreeSource::Dir, design),
+            "page.svg" | "page.css" | "master.svg" | "master.css" => {
+                web && !holds_fnx_source(&TreeSource::Dir, design)
+            }
             _ => false,
         };
-        if found.is_empty() || !needed {
+        if found.is_empty() || !needed() {
             continue;
         }
         findings.extend(found);
@@ -622,9 +626,10 @@ fn check_projection(
         }
         // A design a save already converted while another stayed web storage
         // (spec 0015 R11) has no web files to compare.
-        if [PAGE_FNX, MASTER_FNX]
-            .iter()
-            .any(|source| dir.join(path).with_file_name(source).is_file())
+        if dir
+            .join(path)
+            .parent()
+            .is_some_and(|design| holds_fnx_source(&TreeSource::Dir, design))
         {
             continue;
         }

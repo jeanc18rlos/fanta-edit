@@ -544,13 +544,17 @@ pub(crate) fn sync_project_files(
                 let absolute = dir.join(&removal.relative);
                 !left_out.iter().any(|design| absolute.starts_with(design))
             }),
-            // Which designs read cannot be told, so none is removed.
+            // Which designs read cannot be told, so none is removed, except
+            // the web files of a design this save writes: the document holds
+            // it, and its new source replaces them (spec 0015 R11).
             Err(error) => {
                 tracing::warn!(
                     target: "fanta::format",
-                    "keeping every stale design file: the project on disk does not load ({error})"
+                    "keeping every stale design file that this save does not replace: the project on disk does not load ({error})"
                 );
-                removals.retain(|removal| !in_a_design(removal));
+                removals.retain(|removal| {
+                    !in_a_design(removal) || replaced_web_file(files, &removal.relative)
+                });
             }
         }
     }
@@ -671,6 +675,17 @@ pub fn is_web_storage_file(relative: &Path) -> bool {
 #[cfg(feature = "native")]
 fn is_web_design_file(relative: &Path) -> bool {
     relative.components().count() > 1 && is_web_storage_file(relative)
+}
+
+/// A web-storage file in the folder of a design `files` writes (its
+/// `page.json` or `def.json` is among them): the document holds that design,
+/// so what the save writes for it replaces the file.
+#[cfg(feature = "native")]
+fn replaced_web_file(files: &ProjectedFiles, relative: &Path) -> bool {
+    is_web_design_file(relative)
+        && [PAGE_JSON, DEF_JSON]
+            .iter()
+            .any(|header| files.contains_key(&relative.with_file_name(header)))
 }
 
 /// The projected manifest, still marked as web storage.

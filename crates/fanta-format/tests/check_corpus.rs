@@ -607,15 +607,143 @@ fn a_design_left_out_of_the_conversion_keeps_web_storage_until_it_converts() {
             &session.open_warnings,
         )
         .unwrap();
-        let left: Vec<_> = files_in(&root)
-            .into_keys()
-            .filter_map(|path| path.strip_prefix(&root).map(Path::to_path_buf).ok())
-            .filter(|path| fanta_format::is_web_storage_file(path))
-            .collect();
-        assert_eq!(left, Vec::<PathBuf>::new());
+        assert_eq!(web_files_in(&root), Vec::<PathBuf>::new());
         assert_eq!(storage_of(&root), Value::Null);
         assert_eq!(fanta_format::check_project(&root).unwrap(), Vec::new());
     }
+}
+
+/// The project-relative files under `root` that only web storage writes.
+fn web_files_in(root: &Path) -> Vec<PathBuf> {
+    files_in(root)
+        .into_keys()
+        .filter_map(|path| path.strip_prefix(root).map(Path::to_path_buf).ok())
+        .filter(|path| fanta_format::is_web_storage_file(path))
+        .collect()
+}
+
+/// Move the corpus label to x 200 and make it say "Changed".
+fn edit_label(doc: &mut Doc) -> NodeId {
+    let label = doc
+        .pages()
+        .iter()
+        .flat_map(|page| doc.scene.descendants_of(*page))
+        .find(|id| doc.scene.get(*id).is_some_and(|node| node.name == "Label"))
+        .unwrap();
+    let node = doc.scene.get_mut(label).unwrap();
+    node.transform = Transform2D::translation(200.0, 0.0);
+    let NodeData::Text(text) = &mut node.data else {
+        panic!("the label is a text node");
+    };
+    text.content = "Changed".into();
+    label
+}
+
+/// That `reopened` holds the saved document with its label edit (R11:
+/// property-equal; presence state is not saved).
+fn assert_saved(reopened: &Doc, saved: &Doc, label: NodeId, context: &str) {
+    let node = reopened.scene.get(label).unwrap();
+    assert_eq!(node.transform.0.translation.x, 200.0, "{context}");
+    let NodeData::Text(text) = &node.data else {
+        panic!("the label is a text node");
+    };
+    assert_eq!(text.content, "Changed", "{context}");
+    let persisted = |doc: &Doc| {
+        let mut value = serde_json::to_value(doc).unwrap();
+        for presence in ["selection", "history", "viewport", "active_page"] {
+            value.as_object_mut().unwrap().remove(presence);
+        }
+        value
+    };
+    assert_eq!(persisted(reopened), persisted(saved), "{context}");
+}
+
+/// Spec 0015 R11: a converting save while the project on disk does not load,
+/// here because a merge left conflict markers in a shared file after the
+/// project was opened. The writer cannot tell which designs a load would
+/// leave out, but every design it writes is in the document: their web files
+/// go, and the reopened project shows the edit, not the old SVG's values.
+#[test]
+fn a_converting_save_keeps_its_edit_when_the_project_on_disk_does_not_load() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("pristine"), &root);
+    let (mut doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    let label = edit_label(&mut doc);
+    let variables = root.join("doc/variables.json");
+    let original = fs::read_to_string(&variables).unwrap();
+    fs::write(
+        &variables,
+        format!("<<<<<<< HEAD\n{original}=======\n{{}}\n>>>>>>> theirs\n"),
+    )
+    .unwrap();
+    fanta_format::write_project_tree_with_warnings(&root, &doc, &assets, &session.open_warnings)
+        .unwrap();
+
+    assert_eq!(web_files_in(&root), Vec::<PathBuf>::new());
+    assert_eq!(storage_of(&root), Value::Null);
+    let (reopened, _, _) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    assert_saved(&reopened, &doc, label, "reopened");
+}
+
+/// Spec 0015 R11: a converting save while a web file of the design it writes
+/// no longer parses. The writer keeps the files it cannot load next to the
+/// FNX it writes, and the project stays in web storage. A design with FNX
+/// source is read from it alone, so the edit shows whether or not the old
+/// file is repaired, and the next save removes the leftovers.
+#[test]
+fn a_design_with_fnx_source_ignores_web_files_left_beside_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("pristine"), &root);
+    let (mut doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    let label = edit_label(&mut doc);
+    let broken = root.join("pages/home/page.svg");
+    let original = fs::read_to_string(&broken).unwrap();
+    fs::write(
+        &broken,
+        format!("<<<<<<< HEAD\n{original}=======\n>>>>>>> theirs\n"),
+    )
+    .unwrap();
+    fanta_format::write_project_tree_with_warnings(&root, &doc, &assets, &session.open_warnings)
+        .unwrap();
+    assert!(root.join("pages/home/page.fnx").is_file());
+    assert!(broken.is_file());
+    assert_eq!(storage_of(&root), "web");
+
+    for repaired in [false, true] {
+        if repaired {
+            fs::write(&broken, &original).unwrap();
+        }
+        let context = format!("repaired: {repaired}");
+        let (reopened, assets, session) =
+            fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+        assert_eq!(reopened.pages().len(), 2, "{context}");
+        assert!(
+            !session
+                .open_warnings
+                .iter()
+                .any(|finding| finding.code == fanta_format::DESIGN_UNAVAILABLE),
+            "{context}: {:#?}",
+            session.open_warnings
+        );
+        assert_saved(&reopened, &doc, label, &context);
+        if repaired {
+            fanta_format::write_project_tree_with_warnings(
+                &root,
+                &reopened,
+                &assets,
+                &session.open_warnings,
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(web_files_in(&root), Vec::<PathBuf>::new());
+    assert_eq!(storage_of(&root), Value::Null);
+    let (converted, _, _) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    assert_saved(&converted, &doc, label, "converted");
 }
 
 /// Spec 0009 R6: the snapshot store under `.fanta/` is invisible to the

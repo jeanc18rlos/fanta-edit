@@ -198,8 +198,10 @@ edited are laid over them. Its next save converts it to FNX source and JSON,
 removes those web files, root viewer files included, and writes a manifest
 without `storage`. A design the load left out (`design.unavailable`) keeps
 its web files, and the manifest keeps `"storage": "web"` so they are still
-read, until a save after the repair converts it too. The web-storage reader
-stays until a decision record removes it.
+read, until a save after the repair converts it too. A design folder that
+already holds `page.fnx` or `master.fnx` is read from that source alone: web
+files left beside it are ignored, and a later save removes them. The
+web-storage reader stays until a decision record removes it.
 
 ## Format modules
 

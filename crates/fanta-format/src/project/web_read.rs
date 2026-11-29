@@ -19,7 +19,9 @@ use serde_json::{Map, Value};
 
 use crate::error::Result;
 
-use super::layout::{COMPONENTS_DIR, PAGES_DIR, id_from_key, json_key, slugify};
+use super::layout::{
+    COMPONENTS_DIR, MASTER_FNX, PAGE_FNX, PAGES_DIR, id_from_key, json_key, slugify,
+};
 use super::diagnostic::{
     EDIT_NOT_KEPT, EDIT_SELECTOR_OUTSIDE_DIALECT, ID_NOT_A_NODE, PARSE_SVG, RECORD_MISSING,
     RECORD_UNREADABLE, REF_AMBIGUOUS_TOKEN, REF_MISSING_TOKEN, SourceDiagnostic,
@@ -27,11 +29,11 @@ use super::diagnostic::{
 use super::tree_source::TreeSource;
 use super::web::{DESIGN_CSS, MASTER_SVG, PAGE_SVG, css_blend_mode, css_color, number};
 
-/// Parse the project's `design.css` and every design SVG, and apply what they
-/// say onto the node records. `variables` is the registry JSON (for `var()`
-/// token lookup); groups whose auto-layout intent changed land in
-/// `pending_layout` (with their children) so the solver regenerates the
-/// derived geometry (R8).
+/// Parse the project's `design.css` and the SVG of every design without FNX
+/// source, and apply what they say onto the node records. `variables` is the
+/// registry JSON (for `var()` token lookup); groups whose auto-layout intent
+/// changed land in `pending_layout` (with their children) so the solver
+/// regenerates the derived geometry (R8).
 pub(crate) fn apply_web_overlay(
     source: &TreeSource<'_>,
     dir: &Path,
@@ -53,7 +55,10 @@ pub(crate) fn apply_web_overlay(
     // indexes it.
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     for path in design_svgs(source, dir)? {
-        if path.parent().is_some_and(|design| unavailable.contains(design)) {
+        if path
+            .parent()
+            .is_some_and(|design| unavailable.contains(design) || holds_fnx_source(source, design))
+        {
             continue;
         }
         let svg = source.read_to_string(&path)?;
@@ -288,6 +293,16 @@ fn design_svgs(source: &TreeSource<'_>, dir: &Path) -> Result<Vec<PathBuf>> {
     }
     found.sort();
     Ok(found)
+}
+
+/// Whether the design folder `design` holds FNX source, which the loader
+/// then reads alone. A save keeps the web files of a design it cannot load
+/// and writes the document's FNX beside them (spec 0015 R11), so those files
+/// are older than the source.
+pub(super) fn holds_fnx_source(source: &TreeSource<'_>, design: &Path) -> bool {
+    [PAGE_FNX, MASTER_FNX]
+        .iter()
+        .any(|name| source.is_file(&design.join(name)))
 }
 
 /// The attributes of a tag that can be read, the first of each name.
