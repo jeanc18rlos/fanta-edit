@@ -107,7 +107,7 @@ the text uses may be downloaded and are copied into the code.
 | `<package>/src/screens/` | One component per screen, linked by the prototype's navigation |
 | `goldens/` | The engine's render of every story, at scale 1 |
 | `fanta-codegen.json` | The manifest: each component and screen with its design node, level, files and hash, a hash per file, and the findings: contrast below WCAG AA, touch targets under 24 by 24 px on the web or 44 by 44 pt on React Native, and what the code draws differently |
-| `.github/workflows/design-system.yml` | CI: the tests, then the Chromatic upload |
+| `.github/workflows/design-system.yml` | CI: the tests and, in a separate job that does not wait for them, the Chromatic uploads |
 
 Run it from the workspace folder:
 
