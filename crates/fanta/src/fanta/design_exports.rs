@@ -110,6 +110,7 @@ fn export_website(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
             let report = fanta_site::export_document(
                 doc,
                 Arc::unwrap_or_clone(assets),
+                &project,
                 &site,
                 &runtime_assets,
                 &site_options(),

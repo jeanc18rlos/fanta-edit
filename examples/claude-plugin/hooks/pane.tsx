@@ -147,6 +147,9 @@ async function watch($: Api, options: PluginOptions, project: string, page: numb
           } catch (error) {
             svgError = message(error)
           }
+          // A page chosen while the export ran started a newer watch, which
+          // owns the view now.
+          if (token !== run) return
           const tooLarge = svg !== undefined && svg.length > SVG_LIMIT
           await update($, view, current => ({
             ...current,

@@ -248,28 +248,12 @@ impl Registry {
 /// registration.
 pub fn register_project_fonts(root: &Path) -> ProjectFonts {
     let mut report = ProjectFontReport::default();
-    let root = match root.canonicalize() {
-        Ok(root) => root,
-        Err(error) => {
-            report.unused.push(("fonts".to_owned(), error.to_string()));
-            return ProjectFonts {
-                report,
-                registration: None,
-            };
-        }
+    let Some((root, decoded)) = decode_project_fonts(root, &mut report.unused) else {
+        return ProjectFonts {
+            report,
+            registration: None,
+        };
     };
-    let files = project_font_files(&root, &mut report);
-    let mut decoded = Vec::new();
-    if !files.is_empty() {
-        let mgr = FontMgr::default();
-        for path in files {
-            let file = project_path(&root, &path);
-            match read_project_font(&root, &path, &mgr) {
-                Ok((bytes, faces)) => decoded.push((file, bytes, faces)),
-                Err(reason) => report.unused.push((file, reason)),
-            }
-        }
-    }
 
     let mut registry = lock_registry();
     let mut faces = Vec::new();
@@ -335,20 +319,65 @@ pub fn register_project_fonts(root: &Path) -> ProjectFonts {
     }
 }
 
+/// The font files [`register_project_fonts`] reads from the project at
+/// `root`, by the same rules, without registering them: each file whose
+/// faces decode, with its path relative to the project root and its bytes,
+/// in path order, then each file or folder left out with the reason.
+pub fn read_project_fonts(root: &Path) -> (Vec<(String, Vec<u8>)>, Vec<(String, String)>) {
+    let mut unused = Vec::new();
+    let files = decode_project_fonts(root, &mut unused)
+        .map(|(_, decoded)| {
+            decoded
+                .into_iter()
+                .map(|(file, bytes, _)| (file, bytes.as_bytes().to_vec()))
+                .collect()
+        })
+        .unwrap_or_default();
+    (files, unused)
+}
+
+/// The canonical root of the project at `root` and the font files under its
+/// `fonts/` folder whose faces decode, each with its project path, bytes and
+/// faces. What is left out goes into `unused`; `None` when `root` does not
+/// resolve.
+fn decode_project_fonts(
+    root: &Path,
+    unused: &mut Vec<(String, String)>,
+) -> Option<(PathBuf, Vec<(String, Data, Vec<Typeface>)>)> {
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) => {
+            unused.push(("fonts".to_owned(), error.to_string()));
+            return None;
+        }
+    };
+    let files = project_font_files(&root, unused);
+    let mut decoded = Vec::new();
+    if !files.is_empty() {
+        let mgr = FontMgr::default();
+        for path in files {
+            let file = project_path(&root, &path);
+            match read_project_font(&root, &path, &mgr) {
+                Ok((bytes, faces)) => decoded.push((file, bytes, faces)),
+                Err(reason) => unused.push((file, reason)),
+            }
+        }
+    }
+    Some((root, decoded))
+}
+
 /// Why a linked folder in `fonts/`, or a linked `fonts`, is not used.
 const LINKED_FOLDER: &str = "it is a link, and linked folders are not followed";
 
 /// The supported font files under `<root>/fonts`, sorted by path. A linked
 /// folder, `fonts` itself included, is reported and not entered: it can lead
 /// out of the project or into a loop.
-fn project_font_files(root: &Path, report: &mut ProjectFontReport) -> Vec<PathBuf> {
+fn project_font_files(root: &Path, unused: &mut Vec<(String, String)>) -> Vec<PathBuf> {
     let fonts = root.join("fonts");
     match fs::symlink_metadata(&fonts) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
         Ok(metadata) if metadata.is_symlink() => {
-            report
-                .unused
-                .push(("fonts".to_owned(), LINKED_FOLDER.to_owned()));
+            unused.push(("fonts".to_owned(), LINKED_FOLDER.to_owned()));
             return Vec::new();
         }
         _ => {}
@@ -359,9 +388,7 @@ fn project_font_files(root: &Path, report: &mut ProjectFontReport) -> Vec<PathBu
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) => {
-                report
-                    .unused
-                    .push((project_path(root, &directory), error.to_string()));
+                unused.push((project_path(root, &directory), error.to_string()));
                 continue;
             }
         };
@@ -373,9 +400,7 @@ fn project_font_files(root: &Path, report: &mut ProjectFontReport) -> Vec<PathBu
             if kind.is_dir() {
                 directories.push(path);
             } else if kind.is_symlink() && path.is_dir() {
-                report
-                    .unused
-                    .push((project_path(root, &path), LINKED_FOLDER.to_owned()));
+                unused.push((project_path(root, &path), LINKED_FOLDER.to_owned()));
             } else if path.is_file() && is_supported_font(&path) {
                 files.push(path);
             }

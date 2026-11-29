@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
-use fanta_site::{FontSource, RuntimeAssets, SiteOptions};
+use fanta_site::{FontSource, RuntimeAssets, SiteError, SiteOptions};
 
 /// Export a Fanta project as a static website: one read-only page per design
 /// page and a page that plays the prototype, ready for any static host.
@@ -23,7 +23,8 @@ struct Arguments {
     /// Built fanta-runtime package directory, containing dist/ and src/.
     #[arg(long, required_unless_present = "plain")]
     runtime: Option<PathBuf>,
-    /// Directory of font files that may be published with the site (repeatable).
+    /// Directory of font files that may be published with the site (repeatable),
+    /// searched after the fonts/ folder of the project.
     #[arg(long = "font-dir")]
     font_directories: Vec<PathBuf>,
     /// Render FAMILY with REPLACEMENT's faces, as FAMILY=REPLACEMENT (repeatable).
@@ -45,6 +46,9 @@ struct Arguments {
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
+    if arguments.offline {
+        fanta_text::disable_font_downloads();
+    }
     let site = if arguments.basic_auth {
         fanta_site::hosting::site_directory(&arguments.output)?
     } else {
@@ -93,7 +97,15 @@ fn main() -> Result<()> {
         substitutions,
         download_fonts: !arguments.offline,
     };
-    let report = fanta_site::export_project(&arguments.project, &site, &assets, &options)?;
+    let report = match fanta_site::export_project(&arguments.project, &site, &assets, &options) {
+        Err(SiteError::AfterOpen { error, warnings }) => {
+            for warning in &warnings {
+                eprintln!("warning: {warning}");
+            }
+            return Err((*error).into());
+        }
+        exported => exported?,
+    };
 
     println!("Exported {:?} to {}", report.title, site.display());
     for page in &report.pages {
@@ -113,6 +125,9 @@ fn main() -> Result<()> {
                 face.family, face.weight
             );
         }
+    }
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
     }
     println!(
         "Runtime bundle: {} KiB.",

@@ -1589,6 +1589,71 @@ fn asset_store_problems_are_findings_and_a_save_leaves_the_files_alone() {
     }
 }
 
+/// Spec 0015 R3 for the asset store: a stored file that is a symlink out of
+/// the project is never read. It is an `asset.damaged` finding on the node
+/// that paints it, a load without a findings sink fails on it, and a save
+/// leaves the link and its index record as they are, copying nothing in.
+#[cfg(unix)]
+#[test]
+fn a_store_file_that_links_out_of_the_project_is_never_read() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let root = base.join("project");
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    let images: Vec<PathBuf> = files_in(&root.join("assets/images")).into_keys().collect();
+    let [photo] = &images[..] else {
+        panic!("the pristine project holds one image");
+    };
+    let outside = base.join("photo.png");
+    fs::rename(photo, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, photo).unwrap();
+    let file = photo
+        .strip_prefix(&root)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
+    let painter = node_id_in(line_named(&source, "Photo")).to_string();
+    let index = fs::read(root.join("assets/index.json")).unwrap();
+
+    let (doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    let found: Vec<_> = session
+        .open_warnings
+        .iter()
+        .map(|finding| {
+            (
+                finding.code,
+                finding.file.as_deref(),
+                finding.node_id.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [("asset.damaged", Some(file.as_str()), Some(painter.as_str()))]
+    );
+    assert!(assets.is_empty(), "the file it links to is not read");
+    assert!(fanta_format::read_project_tree(&root).is_err());
+
+    fanta_format::write_project_tree_with_warnings(&root, &doc, &assets, &session.open_warnings)
+        .unwrap();
+    assert!(
+        fs::symlink_metadata(photo)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the save kept the link"
+    );
+    assert_eq!(fs::read(root.join("assets/index.json")).unwrap(), index);
+    assert_eq!(
+        files_in(&root.join("assets/images"))
+            .into_keys()
+            .collect::<Vec<_>>(),
+        images
+    );
+}
+
 /// Spec 0015 R2: a linked file's id comes from its path and its bytes. Two
 /// links to equal bytes each keep their own path through a save, and a link
 /// to a copy of a stored asset neither takes that asset over nor removes its

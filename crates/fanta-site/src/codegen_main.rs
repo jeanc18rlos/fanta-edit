@@ -21,7 +21,8 @@ struct Arguments {
     /// The packages to generate: React for the web, React Native with Expo, or both.
     #[arg(long, value_enum, default_value_t = TargetArgument::All)]
     target: TargetArgument,
-    /// Directory of font files that may be published with the code (repeatable).
+    /// Directory of font files that may be published with the code (repeatable),
+    /// searched after the fonts/ folder of the project.
     #[arg(long = "font-dir")]
     font_directories: Vec<PathBuf>,
     /// Render FAMILY with REPLACEMENT's faces, as FAMILY=REPLACEMENT (repeatable).
@@ -41,6 +42,9 @@ enum TargetArgument {
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
+    if arguments.offline {
+        fanta_text::disable_font_downloads();
+    }
     let mut substitutions = BTreeMap::new();
     for substitution in &arguments.substitutions {
         let Some((family, replacement)) = fanta_site::parse_substitution(substitution) else {

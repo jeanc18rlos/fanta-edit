@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use fanta_doc::{AnimationClipId, AssetId, Doc, Flow, NodeId};
-use fanta_format::runtime::{RuntimeFont, RuntimeProgram, SourceBundle};
+use fanta_format::SourceDiagnostic;
+use fanta_format::runtime::{RuntimeFont, RuntimeProgram};
+use fanta_headless::HeadlessProject;
 use fanta_runtime::Runtime;
 use fanta_text::{FontRegistration, FontResolver, GenericFamily};
 use serde::{Deserialize, Serialize};
@@ -30,24 +32,14 @@ const VIEWER_STYLE: &str = include_str!("../assets/site/viewer.css");
 const RUNTIME_MODULE: &str = "fanta-runtime.mjs";
 const RUNTIME_WASM: &str = "fanta_runtime_wasm.wasm";
 const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
-const PROJECT_FILES: [&str; 2] = ["fanta.json", "workspace.fnx"];
-const PROJECT_DIRECTORIES: [&str; 9] = [
-    "pages",
-    "components",
-    "doc",
-    "assets",
-    "styles",
-    "graphics",
-    "prototypes",
-    "motion",
-    "audio",
-];
 /// Creating a player validates a page's fonts and resources; layout does not
 /// depend on the surface size, so any positive size proves the page renders.
 const VALIDATION_SIZE: f64 = 1024.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SiteError {
+    #[error("{0:#}")]
+    Open(anyhow::Error),
     #[error("{}: {source}", path.display())]
     Io {
         path: PathBuf,
@@ -89,6 +81,14 @@ pub enum SiteError {
         .0.display()
     )]
     Link(PathBuf),
+    /// The export of a project that opened failed. `warnings` are the open's
+    /// findings, which often name the file behind the failure: a design that
+    /// does not parse is left out, and the export then fails on what it held.
+    #[error("{error}")]
+    AfterOpen {
+        error: Box<SiteError>,
+        warnings: Vec<SourceDiagnostic>,
+    },
 }
 
 /// How fonts are chosen for an export and what the site is called.
@@ -96,7 +96,8 @@ pub enum SiteError {
 pub struct SiteOptions {
     /// Site title; the document title when absent.
     pub title: Option<String>,
-    /// Directories of font files whose licenses allow publishing them.
+    /// Directories of font files whose licenses allow publishing them,
+    /// searched after the project's own `fonts/` folder.
     pub font_directories: Vec<PathBuf>,
     /// Families rendered with another family's faces, keyed by requested name.
     pub substitutions: BTreeMap<String, String>,
@@ -172,6 +173,9 @@ pub struct SiteReport {
     pub pages: Vec<SitePage>,
     pub fonts: Vec<EmbeddedFace>,
     pub bundle_bytes: usize,
+    /// Problems that did not stop the project from opening, such as a linked
+    /// image or a font file the loader refused.
+    pub warnings: Vec<SourceDiagnostic>,
 }
 
 #[derive(Debug, Serialize)]
@@ -213,96 +217,61 @@ struct PreviousPage {
     slug: String,
 }
 
-/// Export the project directory at `project` into `output`, compiling its
-/// sources with the same portable compiler the browser runtime uses.
+/// Open the project directory at `project` as the editor does, so the
+/// loader's rules decide which linked media and project fonts it reads, and
+/// export it into `output`. Findings of the open are the report's warnings,
+/// or travel with the error in [`SiteError::AfterOpen`].
 pub fn export_project(
     project: &Path,
     output: &Path,
     assets: &RuntimeAssets,
     options: &SiteOptions,
 ) -> Result<SiteReport, SiteError> {
-    let compiled = project_source(project)?.compile()?;
-    export_document(
-        compiled.document().clone(),
-        compiled.resources().clone(),
-        output,
-        assets,
-        options,
+    let opened = open_project(project)?;
+    with_open_warnings(
+        &opened,
+        export_document(
+            opened.doc().clone_for_persist(),
+            opened.document().raw_assets().clone(),
+            opened.root(),
+            output,
+            assets,
+            options,
+        ),
     )
 }
 
-/// The project files the portable compiler reads. Symlinks are skipped so a
-/// project cannot pull files from outside its directory into a public site.
-fn project_source(project: &Path) -> Result<SourceBundle, SiteError> {
-    fn collect(
-        project: &Path,
-        directory: &Path,
-        files: &mut BTreeMap<String, Vec<u8>>,
-    ) -> Result<(), SiteError> {
-        let entries = std::fs::read_dir(directory).map_err(|source| SiteError::Io {
-            path: directory.to_owned(),
-            source,
-        })?;
-        for entry in entries {
-            let entry = entry.map_err(|source| SiteError::Io {
-                path: directory.to_owned(),
-                source,
-            })?;
-            let path = entry.path();
-            let file_type = entry.file_type().map_err(|source| SiteError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            if file_type.is_dir() {
-                collect(project, &path, files)?;
-            } else if file_type.is_file() {
-                let relative = path
-                    .strip_prefix(project)
-                    .map(|relative| {
-                        relative
-                            .components()
-                            .map(|component| component.as_os_str().to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join("/")
-                    })
-                    .map_err(|_| SiteError::Io {
-                        path: path.clone(),
-                        source: std::io::Error::other("file is outside the project"),
-                    })?;
-                files.insert(relative, read(&path)?);
-            }
-        }
-        Ok(())
-    }
-    let mut files = BTreeMap::new();
-    for name in PROJECT_FILES {
-        let path = project.join(name);
-        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-            files.insert(name.to_owned(), read(&path)?);
-        }
-    }
-    for name in PROJECT_DIRECTORIES {
-        let path = project.join(name);
-        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
-            collect(project, &path, &mut files)?;
-        }
-    }
-    Ok(SourceBundle {
-        files,
-        fonts: Vec::new(),
-        font_substitutions: BTreeMap::new(),
+fn open_project(project: &Path) -> Result<HeadlessProject, SiteError> {
+    HeadlessProject::open(project).map_err(|error| {
+        SiteError::Open(error.context(format!("opening Fanta project at {}", project.display())))
     })
 }
 
-/// Export an already loaded document, such as the one open in the editor.
+fn with_open_warnings(
+    opened: &HeadlessProject,
+    exported: Result<SiteReport, SiteError>,
+) -> Result<SiteReport, SiteError> {
+    let warnings = opened.warnings().to_vec();
+    match exported {
+        Ok(report) => Ok(SiteReport { warnings, ..report }),
+        Err(error) => Err(SiteError::AfterOpen {
+            error: Box::new(error),
+            warnings,
+        }),
+    }
+}
+
+/// Export an already loaded document of the project at `project`, such as
+/// the one open in the editor. The project's `fonts/` folder provides faces.
 pub fn export_document(
     document: Doc,
     resources: BTreeMap<AssetId, Vec<u8>>,
+    project: &Path,
     output: &Path,
     assets: &RuntimeAssets,
     options: &SiteOptions,
 ) -> Result<SiteReport, SiteError> {
-    let compiled = compile_site(document, resources, options)?;
+    let compiled = compile_site(document, resources, project, options)?;
     let document = compiled.program.document();
     let manifest = Manifest {
         format: SITE_FORMAT,
@@ -333,29 +302,33 @@ pub fn export_document(
     Ok(compiled.report())
 }
 
-/// Compile the project directory at `project` into one runtime bundle written
-/// to `output`. Fonts are embedded exactly as for a website, so the file is
-/// self-contained: `fanta-runtime` loads it with `loadBundle` and has no
-/// compiler of its own.
+/// Compile the project directory at `project`, opened as for
+/// [`export_project`], into one runtime bundle written to `output`. Fonts are
+/// embedded exactly as for a website, so the file is self-contained:
+/// `fanta-runtime` loads it with `loadBundle` and has no compiler of its own.
 pub fn export_bundle(
     project: &Path,
     output: &Path,
     options: &SiteOptions,
 ) -> Result<SiteReport, SiteError> {
-    let compiled = project_source(project)?.compile()?;
-    let compiled = compile_site(
-        compiled.document().clone(),
-        compiled.resources().clone(),
+    let opened = open_project(project)?;
+    let exported = compile_site(
+        opened.doc().clone_for_persist(),
+        opened.document().raw_assets().clone(),
+        opened.root(),
         options,
-    )?;
-    if let Some(parent) = output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        create_directory(parent)?;
-    }
-    write(output, &compiled.bundle)?;
-    Ok(compiled.report())
+    )
+    .and_then(|compiled| {
+        if let Some(parent) = output
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            create_directory(parent)?;
+        }
+        write(output, &compiled.bundle)?;
+        Ok(compiled.report())
+    });
+    with_open_warnings(&opened, exported)
 }
 
 /// Split a `--substitute FAMILY=REPLACEMENT` argument into its trimmed parts.
@@ -379,6 +352,7 @@ impl CompiledSite {
             pages: self.pages.clone(),
             fonts: self.fonts.clone(),
             bundle_bytes: self.bundle.len(),
+            warnings: Vec::new(),
         }
     }
 }
@@ -388,6 +362,7 @@ impl CompiledSite {
 fn compile_site(
     document: Doc,
     resources: BTreeMap<AssetId, Vec<u8>>,
+    project: &Path,
     options: &SiteOptions,
 ) -> Result<CompiledSite, SiteError> {
     let title = [
@@ -401,7 +376,8 @@ fn compile_site(
     .unwrap_or("Untitled")
     .to_owned();
     let pages = site_pages(&document)?;
-    let (registrations, fonts) = FontLibrary::new(options)?.embed(&requested_faces(&document)?)?;
+    let (registrations, fonts) =
+        FontLibrary::new(options, project)?.embed(&requested_faces(&document)?)?;
     let program =
         RuntimeProgram::from_document(document, resources, registrations, BTreeMap::new())?;
     let bundle = program.to_bundle()?;
@@ -540,8 +516,17 @@ struct FontLibrary<'a> {
 }
 
 impl<'a> FontLibrary<'a> {
-    fn new(options: &'a SiteOptions) -> Result<Self, SiteError> {
+    /// The fonts of the project at `project` first, read by the rules its
+    /// open follows (spec 0015 R7, R9), then the font directories.
+    fn new(options: &'a SiteOptions, project: &Path) -> Result<Self, SiteError> {
         let mut files = BTreeMap::new();
+        // Files it leaves out are findings of the project's open already.
+        let (project_fonts, _) = fanta_text::read_project_fonts(project);
+        for (path, bytes) in project_fonts {
+            // Project-relative, so an export does not depend on where the
+            // project lives.
+            add_font(PathBuf::from(path), bytes, &mut files);
+        }
         for directory in &options.font_directories {
             scan_fonts(directory, &mut files)?;
         }
@@ -717,19 +702,25 @@ fn scan_fonts(
         if !is_font {
             continue;
         }
-        let bytes = Rc::new(read(&path)?);
-        for (face_index, family) in fanta_text::font_family_names(&bytes) {
-            files
-                .entry(family.to_ascii_lowercase())
-                .or_default()
-                .push(FontFile {
-                    path: path.clone(),
-                    bytes: bytes.clone(),
-                    face_index,
-                });
-        }
+        let bytes = read(&path)?;
+        add_font(path, bytes, files);
     }
     Ok(())
+}
+
+/// Index the font file at `path` under each family it holds.
+fn add_font(path: PathBuf, bytes: Vec<u8>, files: &mut BTreeMap<String, Vec<FontFile>>) {
+    let bytes = Rc::new(bytes);
+    for (face_index, family) in fanta_text::font_family_names(&bytes) {
+        files
+            .entry(family.to_ascii_lowercase())
+            .or_default()
+            .push(FontFile {
+                path: path.clone(),
+                bytes: bytes.clone(),
+                face_index,
+            });
+    }
 }
 
 fn validate_pages(bundle: &[u8], pages: &[SitePage], flows: &[Flow]) -> Result<(), SiteError> {
@@ -1072,7 +1063,84 @@ mountPrototype();
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fanta_doc::{CanvasNode, GroupNode, NodeData, TextNode};
+    use anyhow::Context as _;
+    use fanta_doc::{
+        BitmapNode, CanvasNode, GroupNode, ImageFitMode, NodeData, ProjectAsset, ProjectAssetKind,
+        TextNode, Transform2D,
+    };
+
+    pub(crate) const FAMILY: &str = "Fanta Project Fixture";
+    /// An original font of box glyphs for printable ASCII, under a family name
+    /// no machine has.
+    pub(crate) const FONT: &[u8] =
+        include_bytes!("../../fanta-text/tests/fixtures/FantaProjectFixture.ttf");
+
+    /// A project whose App page holds a Home frame that sets text in
+    /// [`FAMILY`], which only the project's `fonts/` folder provides, and
+    /// shows `images/photo.png` by its path; returned with the photo's bytes.
+    pub(crate) fn fonts_and_media_project() -> anyhow::Result<(tempfile::TempDir, Vec<u8>)> {
+        let mut document = Doc::new();
+        document.metadata.title = "Linked".into();
+        let mut app = CanvasNode::new(NodeData::Group(GroupNode::default()));
+        app.name = "App".into();
+        let app = document.scene.insert(app)?;
+        document.add_page(app);
+        let mut home = CanvasNode::new(NodeData::Group(GroupNode {
+            clip_size: Some([240.0, 120.0]),
+            ..GroupNode::default()
+        }));
+        home.name = "Home".into();
+        home.parent = Some(app);
+        let home = document.scene.insert(home)?;
+
+        let mut text = TextNode::new("Hi", 64.0, 20.0);
+        text.style.font_family = FAMILY.into();
+        let mut label = CanvasNode::new(NodeData::Text(text));
+        label.name = "Label".into();
+        label.parent = Some(home);
+        label.index = document.scene.next_child_index(Some(home));
+        document.scene.insert(label)?;
+
+        let mut photo = Vec::new();
+        image::RgbaImage::from_pixel(4, 3, image::Rgba([200, 40, 40, 255])).write_to(
+            &mut std::io::Cursor::new(&mut photo),
+            image::ImageFormat::Png,
+        )?;
+        let asset = fanta_format::asset_id_for_bytes(&photo);
+        let mut picture = CanvasNode::new(NodeData::Bitmap(BitmapNode {
+            asset,
+            natural_size: [4, 3],
+            local_size: [4.0, 3.0],
+            crop: None,
+            fit: ImageFitMode::Fill,
+            tint: None,
+        }));
+        picture.name = "Photo".into();
+        picture.parent = Some(home);
+        picture.index = document.scene.next_child_index(Some(home));
+        picture.transform = Transform2D::translation(0.0, 40.0);
+        document.scene.insert(picture)?;
+        document.asset_library.insert(
+            asset,
+            ProjectAsset {
+                name: "photo.png".into(),
+                kind: ProjectAssetKind::Image,
+                path: Some("images/photo.png".into()),
+            },
+        );
+
+        let directory = tempfile::tempdir()?;
+        fanta_format::write_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        for (path, bytes) in [
+            ("images/photo.png", photo.as_slice()),
+            ("fonts/Fixture.ttf", FONT),
+        ] {
+            let file = directory.path().join(path);
+            std::fs::create_dir_all(file.parent().context("a parent folder")?)?;
+            std::fs::write(file, bytes)?;
+        }
+        Ok((directory, photo))
+    }
 
     fn assets() -> RuntimeAssets {
         RuntimeAssets {
@@ -1146,10 +1214,20 @@ mod tests {
         Ok(directory)
     }
 
-    fn options() -> SiteOptions {
+    pub(crate) fn options() -> SiteOptions {
+        // Before any open, which lays text out with the process's resolvers.
+        fanta_text::disable_font_downloads();
         SiteOptions {
             download_fonts: false,
             ..SiteOptions::default()
+        }
+    }
+
+    /// The error behind the open's findings.
+    fn after_open(error: SiteError) -> SiteError {
+        match error {
+            SiteError::AfterOpen { error, .. } => *error,
+            error => error,
         }
     }
 
@@ -1180,6 +1258,145 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Inter"]
         );
+        Ok(())
+    }
+
+    /// Spec 0015 R9 and A4 for the site and the bundle: they embed the face
+    /// the project's `fonts/` folder provides and the image the design links
+    /// by path, read by the loader's rules, so a font file that links out of
+    /// the project is not read.
+    #[test]
+    fn project_fonts_and_linked_media_reach_the_site_and_the_bundle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (source, photo) = fonts_and_media_project()?;
+        let face = EmbeddedFace {
+            family: FAMILY.into(),
+            weight: 400,
+            italic: false,
+            source: FontSource::File {
+                path: "fonts/Fixture.ttf".into(),
+            },
+        };
+        let embeds_both = |bundle: &Path| -> Result<(), Box<dyn std::error::Error>> {
+            let program = RuntimeProgram::load_bundle(&std::fs::read(bundle)?)?;
+            assert!(
+                program
+                    .fonts()
+                    .iter()
+                    .any(|font| font.family == FAMILY && font.bytes == FONT),
+                "{} embeds the project's font file",
+                bundle.display()
+            );
+            assert!(
+                program.resources().values().any(|bytes| *bytes == photo),
+                "{} embeds the linked photo",
+                bundle.display()
+            );
+            Ok(())
+        };
+        let site = tempfile::tempdir()?;
+        let report = export_project(source.path(), site.path(), &assets(), &options())?;
+        assert_eq!(report.fonts, std::slice::from_ref(&face));
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        embeds_both(&site.path().join("fanta/program.fanta"))?;
+        let bundle_directory = tempfile::tempdir()?;
+        let bundle = bundle_directory.path().join("program.fanta");
+        assert_eq!(
+            export_bundle(source.path(), &bundle, &options())?.fonts,
+            [face]
+        );
+        embeds_both(&bundle)?;
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir()?;
+            let font = source.path().join("fonts/Fixture.ttf");
+            std::fs::rename(&font, outside.path().join("Fixture.ttf"))?;
+            std::os::unix::fs::symlink(outside.path().join("Fixture.ttf"), &font)?;
+            let site = tempfile::tempdir()?;
+            let report = export_project(source.path(), site.path(), &assets(), &options())?;
+            assert!(
+                matches!(
+                    report.fonts[..],
+                    [EmbeddedFace {
+                        source: FontSource::Substituted { .. },
+                        ..
+                    }]
+                ),
+                "{:?}",
+                report.fonts
+            );
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.file.as_deref() == Some("fonts/Fixture.ttf")),
+                "the open names the refused file: {:?}",
+                report.warnings
+            );
+        }
+        Ok(())
+    }
+
+    /// A file in the asset store that is a link out of the project is not
+    /// read, so a project from someone else cannot publish a picture from
+    /// elsewhere on the disk. The export fails on the image it lacks and
+    /// carries the open's finding, which names the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_file_that_links_out_of_the_project_is_not_exported()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut private = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).write_to(
+            &mut std::io::Cursor::new(&mut private),
+            image::ImageFormat::Png,
+        )?;
+        let asset = fanta_format::asset_id_for_bytes(&private);
+        let mut document = Doc::new();
+        let home = page(&mut document, "Home")?;
+        let mut picture = CanvasNode::new(NodeData::Bitmap(BitmapNode {
+            asset,
+            natural_size: [2, 2],
+            local_size: [2.0, 2.0],
+            crop: None,
+            fit: ImageFitMode::Fill,
+            tint: None,
+        }));
+        picture.name = "Photo".into();
+        picture.parent = Some(home);
+        document.scene.insert(picture)?;
+        let source = project(&document)?;
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("private.png"), &private)?;
+        let file = format!("assets/images/{asset}.png");
+        std::fs::create_dir_all(source.path().join("assets/images"))?;
+        std::os::unix::fs::symlink(
+            outside.path().join("private.png"),
+            source.path().join(&file),
+        )?;
+
+        let site = tempfile::tempdir()?;
+        let bundle_directory = tempfile::tempdir()?;
+        let bundle = bundle_directory.path().join("program.fanta");
+        for error in [
+            export_project(source.path(), site.path(), &assets(), &options())
+                .expect_err("the site lacks the image"),
+            export_bundle(source.path(), &bundle, &options()).expect_err("the bundle lacks it"),
+        ] {
+            let SiteError::AfterOpen { error, warnings } = error else {
+                panic!("the error carries the open's findings: {error}");
+            };
+            assert!(matches!(*error, SiteError::Bundle(_)), "{error}");
+            assert!(
+                warnings.iter().any(|warning| {
+                    warning.code == fanta_format::ASSET_DAMAGED
+                        && warning.file.as_deref() == Some(file.as_str())
+                }),
+                "{warnings:?}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(site.path())?.count(), 0);
+        assert!(!bundle.exists());
         Ok(())
     }
 
@@ -1415,7 +1632,8 @@ mod tests {
         let unrelated = tempfile::tempdir()?;
         std::fs::write(unrelated.path().join("index.html"), "mine")?;
         assert!(matches!(
-            export_project(renamed.path(), unrelated.path(), &assets(), &options()),
+            export_project(renamed.path(), unrelated.path(), &assets(), &options())
+                .map_err(after_open),
             Err(SiteError::OccupiedOutput(_))
         ));
         assert_eq!(
@@ -1462,8 +1680,10 @@ mod tests {
             }
             std::os::unix::fs::symlink(destination, &planted)?;
 
-            let error = export_project(source.path(), &output, &assets(), &options())
-                .expect_err("a link in the output must be refused");
+            let error = after_open(
+                export_project(source.path(), &output, &assets(), &options())
+                    .expect_err("a link in the output must be refused"),
+            );
             assert!(
                 matches!(&error, SiteError::Link(path) if *path == planted),
                 "{link}: {error}"
@@ -1490,8 +1710,10 @@ mod tests {
         text(&mut document, localized, "日本語", "Inter", 400)?;
         let source = project(&document)?;
         let output = tempfile::tempdir()?;
-        let error = export_project(source.path(), output.path(), &assets(), &options())
-            .expect_err("Inter has no Japanese glyphs");
+        let error = after_open(
+            export_project(source.path(), output.path(), &assets(), &options())
+                .expect_err("Inter has no Japanese glyphs"),
+        );
         let message = error.to_string();
         assert!(
             matches!(error, SiteError::Runtime(_))
@@ -1515,8 +1737,10 @@ mod tests {
         options
             .substitutions
             .insert("Display".into(), "Inter".into());
-        let error = export_project(source.path(), output.path(), &assets(), &options)
-            .expect_err("bundled Inter has no 300 weight");
+        let error = after_open(
+            export_project(source.path(), output.path(), &assets(), &options)
+                .expect_err("bundled Inter has no 300 weight"),
+        );
         assert!(matches!(
             error,
             SiteError::MissingFace { family, weight: 300, italic: false } if family == "Display"

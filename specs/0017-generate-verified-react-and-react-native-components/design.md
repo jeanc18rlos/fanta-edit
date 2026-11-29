@@ -290,12 +290,12 @@ then:
    Each package's `stories.json` takes each golden's size and the node's
    offset in it, and the manifest hashes every file, goldens and fonts
    included.
-4. Resolve the faces the text uses with `FontLibrary` and `requested_faces`:
-   bundled faces, `--font-dir` files and open-licensed downloads, as a
-   shared website embeds them. `--offline` keeps the downloads out, so a
-   family no local or bundled face has renders with a bundled substitute.
-   The project's own `fonts/` (spec 0015 R9) is not read unless it is passed
-   with `--font-dir`. Pass the faces to `generate` as `Options::fonts`.
+4. Resolve the faces the text uses with `FontLibrary` and `requested_faces`
+   (the project's `fonts/` files by spec 0015's rules, `--font-dir` files,
+   bundled faces and, without `--offline`, open-licensed downloads, as a
+   shared website embeds them) and pass them to `generate` as
+   `Options::fonts`. `--offline` keeps the downloads out, so a family no
+   project, local or bundled face provides renders with a bundled substitute.
 
 `fanta_site::code::export_code(&HeadlessDocument, project, out, targets,
 &SiteOptions)` runs the same steps on a document already in memory.

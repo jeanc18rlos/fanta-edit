@@ -91,7 +91,7 @@ added, and an existing code never changes meaning.
 
 | Code | Meaning |
 | --- | --- |
-| `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded, or, when the editor or the engine opens the project, an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are, even when the file is repaired before the save |
+| `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded, a file in `assets/` that is a symbolic link resolving outside the project, which is never read, or, when the editor or the engine opens the project, an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are, even when the file is repaired before the save |
 | `asset.unindexed` | A file in `assets/` named by an asset id that `assets/index.json` does not list (warning). It is loaded, and the next save lists it |
 | `edit.not_kept` | In a web-storage project, a hand edit to a node's SVG or CSS could not be applied, or sits where the loader does not read (an inline `style`); the next save does not keep it |
 | `edit.selector_outside_dialect` | In a web-storage project, a CSS rule's selector is not a single node id; the next save does not keep the rule |
