@@ -291,11 +291,11 @@ then:
    offset in it, and the manifest hashes every file, goldens and fonts
    included.
 4. Resolve the faces the text uses with `FontLibrary` and `requested_faces`:
-   bundled faces, project fonts (the project's `fonts/`, spec 0015 R9, and
-   `--font-dir` files) and open-licensed downloads, as a shared website
-   embeds them. `--offline` keeps the downloads out, so a family no local or
-   bundled face has renders with a bundled substitute. Pass the faces to
-   `generate` as `Options::fonts`.
+   bundled faces, `--font-dir` files and open-licensed downloads, as a
+   shared website embeds them. `--offline` keeps the downloads out, so a
+   family no local or bundled face has renders with a bundled substitute.
+   The project's own `fonts/` (spec 0015 R9) is not read unless it is passed
+   with `--font-dir`. Pass the faces to `generate` as `Options::fonts`.
 
 `fanta_site::code::export_code(&HeadlessDocument, project, out, targets,
 &SiteOptions)` runs the same steps on a document already in memory.
