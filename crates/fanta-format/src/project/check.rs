@@ -606,10 +606,11 @@ fn image_assets(value: &Value, found: &mut Vec<String>) {
     }
 }
 
-/// Compare the design files on disk with what the writer would emit for the
-/// loaded document: a file it would write that is gone, and a node it would
-/// draw that has no element. Deleting either by hand deletes nothing from
-/// the project; the next save puts it back.
+/// Compare a web-storage design's files on disk with what the web writer
+/// would emit for the loaded document: a file it would write that is gone,
+/// and a node it would draw that has no element. Deleting either by hand
+/// deletes nothing from the project: the design loads from its records, and
+/// the next save writes it as FNX source (spec 0015 R11).
 fn check_projection(
     dir: &Path,
     doc: &Doc,

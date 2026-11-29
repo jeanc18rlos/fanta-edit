@@ -233,9 +233,10 @@ pub struct WorkspaceSession {
     pub workspace_ir: super::workspace_fnx::WorkspaceIr,
     /// Motion dual-read index (singleton or artifact stubs).
     pub motion: super::motion::MotionIndex,
-    /// Loader diagnostics from the open that produced this session: hand
-    /// edits in a web-storage projection that could not be kept (R7). The
-    /// next save carries them into `report.json`.
+    /// Loader findings from the open that produced this session (spec 0009
+    /// R2): what the load could not read or keep. A save is given them to
+    /// keep the files they name, such as a design left out or a damaged
+    /// asset, and writes none of them into the project.
     pub open_warnings: Vec<SourceDiagnostic>,
 }
 

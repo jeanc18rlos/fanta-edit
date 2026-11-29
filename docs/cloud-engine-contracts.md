@@ -129,6 +129,14 @@ position in the editor's page list, which `inspect` reports and
 because the run stops there. Review prompts mention `fonts.missing` and
 `fonts.substituted`, since renders use the substitutes.
 
+The engine opens a project without the fonts in its `fonts/` folder (spec
+0015 Q3): two runs can overlap on one instance, and a registered font would
+reach the other run's text. Text in a family only the project provides
+renders in a substitute and is listed in `fonts.missing` and
+`fonts.substituted`, and each file in `fonts/` adds a warning such as
+`fonts/Brand.ttf is not used: this engine opens projects without their
+fonts.` Loading them needs fonts kept per run first.
+
 #### Errors
 
 Any other status answers `{"error": {"code": "…", "message": "…"}}`.
@@ -160,6 +168,7 @@ engine produce the same document.
 
 ```rust
 HeadlessProject::open(root) -> Result<HeadlessProject>
+HeadlessProject::open_without_project_fonts(root) -> Result<HeadlessProject>
     .doc() -> &Doc
     .document() -> &HeadlessDocument
     .document_mut() -> &mut HeadlessDocument

@@ -145,7 +145,8 @@ pub struct HeadlessProject {
     loaded_hashes: BTreeMap<String, [u8; 32]>,
     warnings: Vec<fanta_format::SourceDiagnostic>,
     snapshots: bool,
-    /// The project's `fonts/` folder, registered until the project drops.
+    /// The project's `fonts/` folder, registered until the project drops,
+    /// unless the host opened it without its fonts.
     _fonts: fanta_render::ProjectFonts,
 }
 
@@ -169,7 +170,23 @@ impl HeadlessProject {
     /// Read the project at `root` the way the editor opens it, solve the
     /// geometry its sources leave out, and record the hash of every file so
     /// [`changeset`] can report what a later [`save`](Self::save) changed.
+    /// The fonts in its `fonts/` folder are registered for text laid out
+    /// anywhere in this process while it is open (spec 0015 R7).
     pub fn open(root: &Path) -> Result<Self> {
+        Self::open_with_fonts(root, true)
+    }
+
+    /// [`open`](Self::open) without registering the project's fonts: its text
+    /// renders in installed, bundled or substitute faces, and each file in
+    /// `fonts/` is a `font.substituted` warning that says so. For a host with
+    /// projects from different callers open at once, such as the cloud
+    /// engine, where one project's registered fonts would reach the others'
+    /// text (spec 0015 Q3).
+    pub fn open_without_project_fonts(root: &Path) -> Result<Self> {
+        Self::open_with_fonts(root, false)
+    }
+
+    fn open_with_fonts(root: &Path, project_fonts: bool) -> Result<Self> {
         let root = root
             .canonicalize()
             .with_context(|| format!("resolving {}", root.display()))?;
@@ -182,7 +199,14 @@ impl HeadlessProject {
         let default_page_root = pages::default_page_root(&doc, &visible_page_roots);
         let mut warnings = session.open_warnings.clone();
         // Before the layout solve below measures text, so it uses them.
-        let (fonts, font_findings) = register_project_fonts(&root);
+        let (fonts, font_findings) = if project_fonts {
+            register_project_fonts(&root)
+        } else {
+            with_font_findings(fanta_render::ProjectFonts::unregistered(
+                &root,
+                "this engine opens projects without their fonts",
+            ))
+        };
         warnings.extend(font_findings);
         let pending_layout_output_nodes = layout::solve_pending(&mut doc).unwrap_or_else(|error| {
             warnings.push(fanta_format::SourceDiagnostic::warning(
@@ -680,7 +704,18 @@ pub fn register_project_fonts(
     fanta_render::ProjectFonts,
     Vec<fanta_format::SourceDiagnostic>,
 ) {
-    let fonts = fanta_render::register_project_fonts(root);
+    with_font_findings(fanta_render::register_project_fonts(root))
+}
+
+/// `fonts`, with a `font.substituted` warning for each file in it that is
+/// not used.
+#[cfg(feature = "render")]
+fn with_font_findings(
+    fonts: fanta_render::ProjectFonts,
+) -> (
+    fanta_render::ProjectFonts,
+    Vec<fanta_format::SourceDiagnostic>,
+) {
     let findings = fonts
         .report
         .unused

@@ -107,9 +107,11 @@ show one complete component or section before moving to the next:
 - The canvas reloads from DISK, not from a dirty buffer: SAVE the FNX buffer
   (or write with `edit_file`, which saves) to trigger the reload (~300ms
   debounce); then `design_screenshot` to verify.
-- JSON files and identity sidecars are editable. Inspect their current schema,
-  preserve identities and validate the complete project before saving; JSON
-  syntax alone is insufficient. Invalid saves retain the last valid canvas.
+- JSON files are editable. Inspect their current schema, preserve
+  identities and validate the complete project before saving; JSON syntax
+  alone is insufficient. Invalid saves retain the last valid canvas. Never
+  edit the `.ids.json` id sidecars: the editor keeps them in sync, and a
+  missing or damaged one is rebuilt from the ids in the source.
 - Do NOT mix lanes mid-flight: while an FNX buffer has unsaved edits the
   canvas is locked (`design_edit` will refuse with `source_edit_locked`).
 - A freshly opened `.fig` has no source tree until the user saves it as a

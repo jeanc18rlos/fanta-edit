@@ -448,7 +448,9 @@ pub fn run_in(request: &RunRequest, work_dir: &Path) -> Result<RunResponse, Engi
     validate(request)?;
     let started = Instant::now();
     let deadline = Duration::from_millis(request.deadline_ms);
-    let mut project = HeadlessProject::open(work_dir).map_err(|error| {
+    // Two runs can overlap on one instance, and a font registered for one
+    // project reaches the text of every project the process has open.
+    let mut project = HeadlessProject::open_without_project_fonts(work_dir).map_err(|error| {
         let code = if fanta_headless::saved_by_newer_fanta(&error) {
             ErrorCode::SchemaTooNew
         } else {
@@ -1239,6 +1241,61 @@ mod tests {
         };
         assert_eq!(substitution.family, "Adobe Clean");
         assert!(substitution.used.starts_with("Source"), "{substitution:?}");
+    }
+
+    /// Spec 0015 Q3: two runs can overlap on one instance, and a registered
+    /// project font reaches the text of every project the process has open.
+    /// A run on a project with fonts leaves the process's font registry as it
+    /// was, still renders, and tells the caller which file it did not use.
+    #[test]
+    fn a_run_renders_without_registering_the_project_fonts() {
+        const FAMILY: &str = "Fanta Project Fixture";
+        let directory = text_project(FAMILY);
+        let fonts = directory.path().join("fonts");
+        std::fs::create_dir(&fonts).expect("fonts folder");
+        std::fs::write(
+            fonts.join("Fixture.ttf"),
+            include_bytes!("../../fanta-text/tests/fixtures/FantaProjectFixture.ttf"),
+        )
+        .expect("the font file");
+        // An unused resolver's epoch moves only with the project font registry.
+        let registry = fanta_text::FontResolver::new();
+        let before = registry.generation();
+
+        let response = run_in(
+            &request(json!({
+                "request_id": "r",
+                "deadline_ms": 60000,
+                "source": {"kind": "dir", "dir": directory.path()},
+                "steps": [{"step": "render", "targets": [{"id": "home", "page": {"index": 0}}]}]
+            })),
+            directory.path(),
+        )
+        .expect("the run answers");
+
+        assert_eq!(
+            registry.generation(),
+            before,
+            "the run registered project fonts"
+        );
+        let [render] = response.results.as_slice() else {
+            panic!("one step: {:?}", response.results);
+        };
+        assert!(render.ok, "{render:?}");
+        let image = &render.result.as_ref().expect("a rendered image")["images"][0];
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(image["png_b64"].as_str().expect("png_b64"))
+            .expect("base64");
+        assert!(png.starts_with(b"\x89PNG"));
+        assert_eq!(response.source.fonts.missing, [FAMILY]);
+        assert!(
+            response.source.warnings.contains(
+                &"fonts/Fixture.ttf is not used: this engine opens projects without their fonts."
+                    .to_owned()
+            ),
+            "{:?}",
+            response.source.warnings
+        );
     }
 
     #[test]

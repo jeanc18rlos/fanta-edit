@@ -119,6 +119,30 @@ pub struct ProjectFonts {
     registration: Option<u64>,
 }
 
+impl ProjectFonts {
+    /// The fonts of the project at `root` left unregistered: every file
+    /// [`register_project_fonts`] would read is listed as unused with
+    /// `reason`, and none is read. For a host that has projects from
+    /// different people open at once, whose text a registration would reach.
+    pub fn unregistered(root: &Path, reason: &str) -> Self {
+        let mut report = ProjectFontReport::default();
+        match root.canonicalize() {
+            Ok(root) => {
+                for path in project_font_files(&root, &mut report) {
+                    report
+                        .unused
+                        .push((project_path(&root, &path), reason.to_owned()));
+                }
+            }
+            Err(error) => report.unused.push(("fonts".to_owned(), error.to_string())),
+        }
+        Self {
+            report,
+            registration: None,
+        }
+    }
+}
+
 impl Drop for ProjectFonts {
     fn drop(&mut self) {
         let Some(id) = self.registration else {

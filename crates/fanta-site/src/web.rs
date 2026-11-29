@@ -255,6 +255,20 @@ mod tests {
         ] {
             assert!(output.join(file).is_file(), "missing {file}");
         }
+        // Spec 0015 R14: an export is not a project, so it gets no agent
+        // guide, editor support or output folders.
+        for name in [
+            "AGENTS.md",
+            "fanta.md",
+            "fnx.d.ts",
+            ".prettierrc.json",
+            ".prettierignore",
+            ".gitignore",
+            "previews",
+            "exports",
+        ] {
+            assert!(!output.join(name).exists(), "the export holds {name}");
+        }
         let manifest = fs::read_to_string(output.join("fanta.json")).expect("manifest");
         assert!(
             manifest.contains("\"storage\": \"web\""),

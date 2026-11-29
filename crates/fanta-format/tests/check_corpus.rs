@@ -1412,6 +1412,91 @@ fn asset_paths_that_leave_the_project_are_refused_and_never_read() {
     assert_eq!(fs::read(base.join("outside.png")).unwrap(), secret);
 }
 
+/// Spec 0015 R3: a project from someone else can hold `.env` or `.git/config`
+/// beside its designs, and an `asset` may name them. They are not images,
+/// video or sound, so their bytes are never loaded, which keeps them out of
+/// every save, copy and export; each is a finding on its node, and a save
+/// keeps the link as written. What counts is the content, not the name: an
+/// image in a dot-folder loads like any other linked image.
+#[test]
+fn linked_files_that_are_not_media_are_never_loaded() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    copy_tree(&corpus_dir().join("fnx-pristine"), &root);
+    let secrets: [(&str, &str, &[u8]); 2] = [
+        ("Env", ".env", b"API_KEY=never loaded\n"),
+        (
+            "Git",
+            ".git/config",
+            b"[remote \"origin\"]\n\turl = https://token@example.invalid/repo.git\n",
+        ),
+    ];
+    let photo = b"\x89PNG\r\n\x1a\nin a dot-folder".to_vec();
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(root.join(".hidden")).unwrap();
+    fs::write(root.join(".hidden/photo.png"), &photo).unwrap();
+    for (name, path, bytes) in secrets {
+        fs::write(root.join(path), bytes).unwrap();
+        add_to_home(
+            &root,
+            &format!(
+                r#"<Image asset="{path}" name="{name}" x={{0}} y={{0}} width={{64}} height={{48}} />"#
+            ),
+        );
+    }
+    add_to_home(
+        &root,
+        r#"<Image asset=".hidden/photo.png" name="Hidden" x={0} y={0} width={64} height={48} />"#,
+    );
+
+    let (doc, assets, session) =
+        fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
+    for (name, path, bytes) in secrets {
+        assert!(
+            !assets.values().any(|loaded| loaded == bytes),
+            "{path} is loaded as an asset"
+        );
+        let [id] = named(&doc, name)[..] else {
+            panic!("{name}: one image");
+        };
+        let display = id.to_string();
+        let findings: Vec<_> = session
+            .open_warnings
+            .iter()
+            .filter(|finding| finding.node_id.as_deref() == Some(display.as_str()))
+            .map(|finding| (finding.code, finding.file.as_deref()))
+            .collect();
+        assert_eq!(findings, [("asset.damaged", Some(path))], "{name}");
+    }
+    let [hidden] = named(&doc, "Hidden")[..] else {
+        panic!("one image in a dot-folder");
+    };
+    let Some(NodeData::Bitmap(image)) = doc.scene.get(hidden).map(|node| &node.data) else {
+        panic!("the dot-folder image is an image");
+    };
+    assert_eq!(assets.get(&image.asset), Some(&photo));
+    assert_eq!(
+        session.open_warnings.len(),
+        secrets.len(),
+        "{:#?}",
+        session.open_warnings
+    );
+
+    let stored = files_in(&root.join("assets"));
+    fanta_format::write_project_tree_with_warnings(&root, &doc, &assets, &session.open_warnings)
+        .unwrap();
+    let source = fs::read_to_string(root.join("pages/home/page.fnx")).unwrap();
+    for (_, path, bytes) in secrets {
+        assert!(
+            source.contains(&format!("asset=\"{path}\"")),
+            "{path}: {source}"
+        );
+        assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
+    }
+    assert!(source.contains("asset=\".hidden/photo.png\""), "{source}");
+    assert_eq!(files_in(&root.join("assets")), stored);
+}
+
 /// Spec 0015 A3 (R5, R6): a hash-named file the index does not list loads
 /// with a warning, and the next save lists it. A listed file whose bytes
 /// changed, one deleted and one truncated are each a finding that names the

@@ -1288,9 +1288,11 @@ mode use canvas operations; source file mutation is unavailable.
   tools for design creation, styling, layout, components and structural
   changes; the open canvas hot-reloads about 300 ms after save. Keep the JSX
   well-formed.
-- JSON metadata and identity sidecars are editable: inspect their schema,
-  preserve existing identities, and validate the complete project after edits.
-  Generated previews and exports are outputs, not authoring source.
+- JSON metadata is editable: inspect its schema, preserve existing
+  identities, and validate the complete project after edits. Never edit the
+  `.ids.json` id sidecars: the editor keeps them in sync, and a missing or
+  damaged one is rebuilt from the ids in the source. Generated previews and
+  exports are outputs, not authoring source.
 - Do not mix lanes on the same nodes in one step: finish canvas edits (they
   autosave) before editing the file, and vice versa.
 

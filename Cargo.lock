@@ -5438,6 +5438,7 @@ dependencies = [
  "fanta-doc",
  "fanta-format",
  "fanta-headless",
+ "fanta-text",
  "flate2",
  "hex",
  "hmac",

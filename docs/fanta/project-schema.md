@@ -18,9 +18,9 @@ CSS, HTML and a browser viewer) are an export written outside the project
 | `.fanta/` | Fanta's private state: `history.git` holds the snapshots taken around saves. Ignores itself for git | No — never edit, and never run `git` against it; delete it to drop the snapshots |
 | `pages/<slug>/page.json` | Page ID, name, and order | Change name/order with care; keep the ID |
 | `pages/<slug>/page.fnx` | One page's node tree | Yes — see [the hand-edit contract](#fnx-source-and-the-hand-edit-contract) |
-| `pages/<slug>/page.ids.json` | Id and sibling-order sidecar | No — the editor keeps it in sync and rebuilds a missing one |
+| `pages/<slug>/page.ids.json` | Id and sibling-order sidecar | No — the editor keeps it in sync, and the load rebuilds a missing or damaged one from the ids in the source |
 | `components/<slug>/def.json` | Component identity and definition | Keep IDs and root consistent |
-| `components/<slug>/master.fnx` + `master.ids.json` | One component master's tree and its sidecar | Yes, like a page |
+| `components/<slug>/master.fnx` + `master.ids.json` | One component master's tree and its sidecar | As for a page: the `.fnx` yes, the sidecar no |
 | `components/<set>/set.json`, `components/<set>/<variant>/` | A variant set's axes, values and default, and one folder per variant | No — use the editor's variant ops |
 | `doc/variables.json`, `doc/active_modes.json` | Tokens (`color`, `float`, `string`, `boolean`, `typography`, `enum` with its `options`, `image` asset ids) and current modes | Yes, as valid JSON |
 | `doc/metadata.json`, `doc/motion.json`, `doc/flow_start.json`, `doc/styles.json` | Project metadata, animation, prototype start, shared styles | Yes, as valid JSON |
@@ -91,7 +91,7 @@ added, and an existing code never changes meaning.
 
 | Code | Meaning |
 | --- | --- |
-| `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded, or, when the editor or the engine opens the project, an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are, even when the file is repaired before the save |
+| `asset.damaged` | An asset file the load cannot use: a file in `assets/` whose bytes differ from its record in `assets/index.json`, which is then not loaded; a file linked by path that is not an image, video or sound (such as `.env` or `.git/config`), which is never loaded, so no save, copy or export holds it; or, when the editor or the engine opens the project, an image linked by path whose file does not decode. The finding names the file and each node that shows a placeholder for it; a save leaves the file and its index record as they are, even when the file is repaired before the save |
 | `asset.unindexed` | A file in `assets/` named by an asset id that `assets/index.json` does not list (warning). It is loaded, and the next save lists it |
 | `edit.not_kept` | In a web-storage project, a hand edit to a node's SVG or CSS could not be applied, or sits where the loader does not read (an inline `style`); the next save does not keep it |
 | `edit.selector_outside_dialect` | In a web-storage project, a CSS rule's selector is not a single node id; the next save does not keep the rule |
@@ -99,7 +99,7 @@ added, and an existing code never changes meaning.
 | `id.not_a_node` | In a web-storage project, an `id` in the SVG or CSS is not a node id |
 | `design.unavailable` | A page or component is left out of the opened project because a file in its folder does not parse, its FNX source does not decode, or, for a component master, the page or component it is placed in is left out. The finding names the folder; a save leaves every file in it as it is, and the design comes back once the file is repaired |
 | `snapshot.unavailable` | A save was written without the snapshots that would let it be undone, because git is not installed or failed. The message says why |
-| `font.substituted` | Text renders in another font than the family it names, because no font in the project's `fonts/` folder, the bundled fonts or the installed fonts provides it; the message names the family and the font used instead. Also a file or folder in `fonts/` that is not used: a linked folder (`fonts` itself included), a link to a file outside the project, a file over 32 MiB, a file that is not a readable font, or a different file for a family another open project registered first. The finding names the file or folder |
+| `font.substituted` | Text renders in another font than the family it names, because no font in the project's `fonts/` folder, the bundled fonts or the installed fonts provides it; the message names the family and the font used instead. Also a file or folder in `fonts/` that is not used: a linked folder (`fonts` itself included), a link to a file outside the project, a file over 32 MiB, a file that is not a readable font, a different file for a family another open project registered first, or any file when the cloud engine opens the project, which it does without the project's fonts. The finding names the file or folder |
 | `load.failed` | The project does not load, for a reason no other finding explains |
 | `load.omitted_geometry` | Auto-layout geometry left out of the source could not be solved on load |
 | `manifest.file_missing` | A design's `page.fnx`, `master.fnx` or, in a web-storage project, `nodes.json` is gone (error), or a web-storage design's SVG or stylesheet is gone (warning) |
@@ -150,9 +150,11 @@ a stored asset, and records the path in `doc/asset_library.json`
 is never copied into `assets/` or listed in the index. A save into a folder
 that does not hold the file (Save As, a new project, an import, the web
 export) stores a linked image, video or sound in that folder's `assets/`
-and names it by ID instead; it copies no other linked file. A path that
-leaves the project is refused and never read, and a linked file that is
-gone keeps a placeholder until it is back.
+and names it by ID instead. A linked file that is not an image, video or
+sound, such as `.env`, is not loaded, so no save, copy or export holds it;
+what counts is the file's content, so an image in a dot-folder loads like
+any other. A path that leaves the project is refused and never read, and a
+linked file that is gone keeps a placeholder until it is back.
 
 ## Editing and recovery
 
