@@ -52,7 +52,7 @@ fn main() -> Result<()> {
         .map(PathBuf::from)
         .context("usage: design_system_sample <project directory>")?;
     let doc = design_system()?;
-    fanta_format::write_legacy_project_tree(&output, &doc, &BTreeMap::new())
+    fanta_format::write_project_tree(&output, &doc, &BTreeMap::new())
         .with_context(|| format!("writing the sample to {}", output.display()))?;
     Ok(())
 }
