@@ -13,7 +13,7 @@ funnel. New native series remain empty until an instrumented build sends events.
 
 ## Collection preference
 
-Product and AI metrics are on by default (`telemetry.metrics` is `true` in
+Product and AI metrics and error reports are on by default (`telemetry.metrics` is `true` in
 `assets/settings/default.json`). An explicit `false` in user, machine or profile
 settings always wins, so an installation that already opted out stays out. An
 installation that never chose starts sending metrics after it updates to a build
@@ -47,6 +47,7 @@ finish. Built-in feature defaults and permitted local overrides still apply.
 | `$feature_flag_called` | `$feature_flag` and `$feature_flag_response` |
 | `Fanta Workflow` | `workflow`, `phase`, `source`, optional `surface`, format, duration and numeric document/output counts |
 | `Fanta Upgrade Prompt` | `reason` (`signed_out` or `no_credits`) and `surface`: the app told the person they need an account or credits |
+| `$exception` | One per panic: `$exception_list` with the scrubbed message and one source location, and `crashed_version` |
 | `Fanta Document Edited` | First clean-to-dirty transition: `source`, page/node/selection counts |
 | `Fanta History Applied` | Applied undo or redo |
 | `Fanta Prototype Interaction` | Exit, restart, previous, or next |
@@ -93,6 +94,23 @@ flushes cannot attribute an event to a different variant. System IDs,
 emails, names, document contents, paths, prompts, query text, and control
 values are excluded. Unlisted events and properties are not forwarded.
 GeoIP enrichment is disabled.
+
+## Error reports
+
+A panic is reported to PostHog error tracking at the next launch, from the
+record the crash handler writes in the logs folder. The event holds the type
+`panic`, the message, `mechanism.handled: false`, one frame with the panic's
+function, file and line, and `crashed_version`, the version that panicked.
+Before it is sent, home directories in the message become `~`, every file path
+outside the repository's own sources becomes `<path>`, and the message is cut
+to 500 characters. A dependency's source file is reduced to its file name.
+
+Error reports follow the usage metrics switch. A panic found while metrics are
+off is marked as handled and never sent later. Crash diagnostics
+(`telemetry.diagnostics`) is a separate switch that also uploads crash dumps;
+it stays off by default. Crashes that are not Rust panics are not reported.
+[ADR 0033](../decisions/0033-report-editor-panics-to-posthog-alongside-sentry.md)
+records the decision.
 
 ## Account link
 
@@ -174,8 +192,8 @@ and its current Apple recorder is iOS-only. Native session paths and screen
 events are analytics, not visual recordings. This integration captures no
 screenshots, raw keystrokes, prompts, responses, tool arguments, or document
 contents. Web/mobile replay capabilities do not provide a native macOS recorder.
-Native crash stack reporting and backend payment/webhook accounting remain
-separate integrations.
+Crash dumps with full stack traces and backend payment/webhook accounting
+remain separate integrations.
 
 ## Configuration and verification
 

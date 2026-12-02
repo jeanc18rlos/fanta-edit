@@ -2,9 +2,10 @@ use anyhow::{Context as _, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use futures::AsyncReadExt as _;
 use http_client::{AsyncBody, HttpClient, Method, Request};
+use regex::{Captures, Regex};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, env};
+use std::{collections::HashMap, env, sync::LazyLock};
 use telemetry_events::{Event, EventRequestBody};
 use url::{Host, Url};
 
@@ -15,6 +16,16 @@ const PLANS: &[&str] = &["free", "pro", "pro_trial", "business", "vip", "student
 /// Set on an event recorded while signed in; they choose its identity and are never forwarded as properties.
 pub(super) const USER_ID: &str = "fanta_user_id";
 pub(super) const ORGANIZATION_ID: &str = "fanta_organization_id";
+const MAX_PANIC_MESSAGE_CHARACTERS: usize = 500;
+
+static HOME_DIRECTORY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:/Users/|/home/|[a-z]:\\Users\\)[^/\\\s]+").expect("valid regex")
+});
+static PATH_LIKE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\S*[/\\]\S*").expect("valid regex"));
+static REPOSITORY_SOURCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^crates/[A-Za-z0-9_\-/]+\.rs(?::\d+){0,2}$").expect("valid regex")
+});
 
 #[derive(Clone)]
 pub(super) struct PostHog {
@@ -143,6 +154,9 @@ impl PostHog {
             properties.extend(event_properties);
             if event.event_type == "$identify" {
                 properties.insert("$anon_distinct_id".into(), json!(distinct_id));
+            }
+            if event.event_type == "$exception" {
+                properties.insert("$exception_list".into(), exception_list(event));
             }
             if user_id.is_some()
                 && let Some(organization_id) = account_identifier(event, ORGANIZATION_ID)
@@ -301,6 +315,83 @@ impl PostHog {
     }
 }
 
+/// PostHog's error-tracking shape for one panic: its scrubbed message and its source location
+/// as the only frame.
+fn exception_list(event: &telemetry::Event) -> Value {
+    let text = |key: &str| {
+        event
+            .event_properties
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let function = text("exception_function");
+    let mut frame = json!({
+        "platform": "custom",
+        "lang": "rust",
+        "function": if function.is_empty() || PATH_LIKE.is_match(function) || function.len() > 512 {
+            "<unknown>"
+        } else {
+            function
+        },
+        "filename": scrub_source_file(text("exception_file")),
+        "in_app": true,
+        "resolved": true,
+    });
+    if let Some(line) = event
+        .event_properties
+        .get("exception_line")
+        .and_then(Value::as_u64)
+    {
+        frame["lineno"] = json!(line);
+    }
+    json!([{
+        "type": "panic",
+        "value": scrub_panic_message(text("exception_message")),
+        "mechanism": { "handled": false, "synthetic": false },
+        "stacktrace": { "type": "raw", "frames": [frame] },
+    }])
+}
+
+/// A panic message with every file path outside the repository's own sources removed.
+/// Home directories become `~` first, so a path with spaces loses its user name too.
+fn scrub_panic_message(message: &str) -> String {
+    let message = HOME_DIRECTORY.replace_all(message, "~");
+    let message = PATH_LIKE.replace_all(&message, |captures: &Captures| {
+        let token = &captures[0];
+        if is_repository_source(token) {
+            token.to_owned()
+        } else {
+            "<path>".to_owned()
+        }
+    });
+    message
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(MAX_PANIC_MESSAGE_CHARACTERS)
+        .collect()
+}
+
+fn scrub_source_file(file: &str) -> String {
+    if is_repository_source(file) {
+        return file.to_owned();
+    }
+    // A dependency's path names the machine that built the app; its file name is enough.
+    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
+    format!("<external>/{name}")
+}
+
+fn is_repository_source(token: &str) -> bool {
+    REPOSITORY_SOURCE
+        .is_match(token.trim_matches(|character: char| !character.is_ascii_alphanumeric()))
+}
+
 /// An account or organization id as the backend issues them. Anything else, such as an email, is not an id.
 fn account_identifier<'a>(event: &'a telemetry::Event, key: &str) -> Option<&'a str> {
     event
@@ -362,6 +453,8 @@ fn filtered_properties(event: &telemetry::Event) -> Option<Map<String, Value>> {
         "Fanta Settings Viewed" => (&["page"], &[], &[]),
         "Fanta Settings Closed" => (&[], &[], &[]),
         "Fanta Upgrade Prompt" => (&["reason", "surface"], &[], &[]),
+        // The message and location reach PostHog only through `exception_list`, which scrubs them.
+        "$exception" => (&["crashed_version"], &[], &[]),
         "Fanta AI Feedback" => (
             &[
                 "outcome",
@@ -784,6 +877,80 @@ mod tests {
                 (json!("App Opened"), json!("installation-id"), json!(false), None, None),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn panic_messages_lose_private_paths_and_keep_repository_sources() {
+        let scrubbed = scrub_panic_message(
+            "could not open /Users/jean/secret.fnx: No such file\n\
+             at (crates/fig_viewer/src/document.rs:12:5), then \"/Users/jean/My Designs/plan.fnx\" \
+             and C:\\Users\\jean\\notes.txt and /home/jean/.config/fanta/settings.json",
+        );
+        assert_eq!(
+            scrubbed,
+            "could not open <path> No such file at (crates/fig_viewer/src/document.rs:12:5), \
+             then <path> <path> and <path> and <path>"
+        );
+        for private in ["jean", "secret", "plan.fnx", "notes", "settings.json", "/Users", "/home"] {
+            assert!(!scrubbed.contains(private), "{private} survived: {scrubbed}");
+        }
+        assert_eq!(
+            scrub_panic_message(&"a".repeat(2000)).chars().count(),
+            MAX_PANIC_MESSAGE_CHARACTERS
+        );
+        assert_eq!(
+            scrub_source_file("crates/fig_viewer/src/view.rs"),
+            "crates/fig_viewer/src/view.rs"
+        );
+        assert_eq!(
+            scrub_source_file("/Users/builder/.cargo/registry/src/index/tokio-1.40.0/src/park.rs"),
+            "<external>/park.rs"
+        );
+        assert_eq!(scrub_source_file("crates/../../secret.rs"), "<external>/secret.rs");
+    }
+
+    #[test]
+    fn capture_reports_a_panic_as_one_scrubbed_exception() -> Result<()> {
+        let request = request(vec![event(
+            "$exception",
+            0,
+            json!({
+                "exception_message": "called `Option::unwrap()` on a `None` value in /Users/jean/secret.fnx",
+                "exception_file": "crates/fig_viewer/src/view.rs",
+                "exception_line": 5870,
+                "exception_function": "fig_viewer::view::FigView::start_prototype",
+                "crashed_version": "2.0.0",
+                "backtrace": "private frames",
+            }),
+        )?]);
+        let body = posthog()?
+            .capture_body(&request, "2026-10-19T12:00:00Z".parse()?)?
+            .context("Expected the exception")?;
+        let properties = &body["batch"][0]["properties"];
+        assert_eq!(body["batch"][0]["event"], "$exception");
+        assert_eq!(properties["crashed_version"], "2.0.0");
+        assert_eq!(
+            properties["$exception_list"],
+            json!([{
+                "type": "panic",
+                "value": "called `Option::unwrap()` on a `None` value in <path>",
+                "mechanism": { "handled": false, "synthetic": false },
+                "stacktrace": { "type": "raw", "frames": [{
+                    "platform": "custom",
+                    "lang": "rust",
+                    "function": "fig_viewer::view::FigView::start_prototype",
+                    "filename": "crates/fig_viewer/src/view.rs",
+                    "lineno": 5870,
+                    "in_app": true,
+                    "resolved": true,
+                }] },
+            }])
+        );
+        let text = properties.to_string();
+        for private in ["jean", "secret", "exception_message", "backtrace", "private"] {
+            assert!(!text.contains(private), "{private} was forwarded");
+        }
         Ok(())
     }
 

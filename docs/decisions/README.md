@@ -69,4 +69,5 @@ these rules or when the index below is stale.
 | [0030](0030-gate-merges-on-one-fast-required-check-and.md) | Gate merges on one fast required check and run each suite on the cheapest platform that can witness it | accepted | 2026-11-12 |
 | [0031](0031-split-the-desktop-layer-into-three-editor-layers.md) | Split the desktop layer into three editor layers | proposed | 2026-11-12 |
 | [0032](0032-send-editor-product-metrics-straight-to-posthog-on.md) | Send editor product metrics straight to PostHog, on by default | proposed | 2026-12-02 |
+| [0033](0033-report-editor-panics-to-posthog-alongside-sentry.md) | Report editor panics to PostHog alongside Sentry | proposed | 2026-12-02 |
 <!-- decisions:end -->

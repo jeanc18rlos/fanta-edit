@@ -13,7 +13,7 @@ release process, and user-facing disclosure.
 
 | Service surface | Current Fanta default | Why it changed | Re-enable when |
 | --- | --- | --- | --- |
-| Telemetry metrics | `"metrics": true`, with opt-out | Fanta controls the events and properties sent to its PostHog project. Events are linked to the Fanta account while signed in. | Enabled. See [PostHog in Fanta](posthog.md). |
+| Telemetry metrics | `"metrics": true`, with opt-out | Fanta controls the events and properties sent to its PostHog project. Events are linked to the Fanta account while signed in, and include a scrubbed report of each panic. | Enabled. See [PostHog in Fanta](posthog.md). |
 | Diagnostics and crash upload | `"diagnostics": false` | Crash reports can contain sensitive metadata and need Fanta-owned handling. | Fanta has crash ingestion, symbolication, retention rules, alerting, and disclosure. |
 | Auto-update | `"auto_update": true` for v2 direct-distribution builds | Downloads require a trusted release signature and matching Apple signing team. | Configure the release public key and secrets, publish a full signed release, and verify the backend feed and end-to-end installation. |
 | Hosted server URL | `"server_url": "https://api-v2.fantaisa.net"` | Account, docs, release, collaboration, telemetry, and cloud routes must not target inherited upstream hosts by default. | `api-v2.fantaisa.net` has compatible routes, or cloud-dependent features are gated. |

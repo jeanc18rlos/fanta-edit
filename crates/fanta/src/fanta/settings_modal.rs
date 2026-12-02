@@ -347,7 +347,7 @@ fn preference_pages(
             toggle(
                 "metrics",
                 "Share usage metrics",
-                "On by default. Turn off to stop product and AI metrics. While you are signed in they are linked to your Fanta account. Document and prompt contents stay private.",
+                "On by default. Turn off to stop usage metrics and error reports. While you are signed in they are linked to your Fanta account. Document and prompt contents stay private.",
                 telemetry.metrics,
             ),
             action(

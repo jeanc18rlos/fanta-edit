@@ -444,7 +444,15 @@ def definitions():
         "Break down by source to compare entry points.",
         funnel([workflow("sign_in", "started"), workflow("sign_in")], hours=1),
     )
+    add(
+        "panics",
+        "Panics by app version",
+        "Editor panics reported at the next launch, by the version that panicked. "
+        "Each carries a scrubbed message and one source location; crash dumps are not sent.",
+        trends([event("$exception", "Panics")], "crashed_version"),
+    )
     placements = {
+        "fanta:insight:panics": (0, 103, 12, 5, "errors"),
         "fanta:insight:conversion-funnel": (0, 87, 12, 6, "conversion"),
         "fanta:insight:upgrade-prompts": (0, 93, 6, 5, "conversion"),
         "fanta:insight:upgrade-prompt-checkout": (6, 93, 6, 5, "conversion"),
@@ -504,6 +512,7 @@ def definitions():
                 "experiments": "Experiment readiness",
                 "ai": "AI usage and performance",
                 "conversion": "Conversion",
+                "errors": "Errors",
             },
         },
         "insights": insights,
