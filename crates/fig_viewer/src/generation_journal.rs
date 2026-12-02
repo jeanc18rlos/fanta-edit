@@ -228,6 +228,39 @@ impl GenerationJournal {
             .context("Could not load local generation recovery. Existing history was preserved.")
     }
 
+    pub(super) async fn generation_telemetry_timestamp(&self, id: &str) -> Result<u64> {
+        // PostHog deduplication requires the same timestamp when recovery observes a job again.
+        let namespace = self.namespace.clone();
+        let key = format!(
+            "telemetry-terminal-{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_URL, id.as_bytes())
+        );
+        let timestamp: u64 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+            .try_into()
+            .context("The generation measurement timestamp is out of range.")?;
+        self.store
+            .write(move |connection| {
+                connection.with_savepoint("fanta_generation_telemetry", || {
+                    if let Some(previous) = connection.select_row_bound::<(&str, &str), String>(
+                        "SELECT value FROM scoped_kv_store WHERE namespace = ? AND key = ?",
+                    )?((&namespace, &key))?
+                    {
+                        return previous
+                            .parse::<u64>()
+                            .context("The saved generation measurement timestamp is invalid.");
+                    }
+                    connection.exec_bound::<(&str, &str, &str)>(
+                        "INSERT INTO scoped_kv_store(namespace, key, value) VALUES (?, ?, ?)",
+                    )?((&namespace, &key, &timestamp.to_string()))?;
+                    Ok(timestamp)
+                })
+            })
+            .await
+            .context("Could not save the generation measurement receipt.")
+    }
+
     pub(super) async fn prepare(&self, submission: SavedSubmission) -> Result<JournalRecord> {
         self.change(move |journal| {
             validate_submission(&submission)?;
@@ -785,6 +818,44 @@ mod tests {
             finished: false,
             dispatch: SavedDispatch::Unknown,
         }
+    }
+
+    #[gpui::test]
+    async fn generation_telemetry_receipt_survives_reopen() {
+        async {
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join("history.sqlite");
+            let database = store(&path).await?;
+            let journal = GenerationJournal::new(database.clone(), scope())?;
+            let (first, repeated) = futures::join!(
+                journal.generation_telemetry_timestamp("server-generation"),
+                journal.generation_telemetry_timestamp("server-generation")
+            );
+            let timestamp = first?;
+            assert_eq!(timestamp, repeated?);
+            let key = format!(
+                "telemetry-terminal-{}",
+                Uuid::new_v5(&Uuid::NAMESPACE_URL, b"server-generation")
+            );
+            let receipt = database
+                .scoped(&journal.namespace)
+                .read(&key)?
+                .context("persisted measurement receipt")?;
+            assert_eq!(receipt, timestamp.to_string());
+            drop(journal);
+            drop(database);
+            let reopened = GenerationJournal::new(store(&path).await?, scope())?;
+            assert_eq!(
+                reopened
+                    .generation_telemetry_timestamp("server-generation")
+                    .await?,
+                timestamp
+            );
+            assert!(reopened.load().await?.records.is_empty());
+            anyhow::Ok(())
+        }
+        .await
+        .expect("durable generation measurement receipt");
     }
 
     #[test]

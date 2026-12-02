@@ -1,4 +1,11 @@
-use std::{cell::Cell, collections::HashMap, io::Cursor, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    io::Cursor,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -334,6 +341,8 @@ struct GenerationResponse {
     dispatch_state: Option<String>,
     #[serde(default)]
     retry_requires_input: bool,
+    #[serde(skip)]
+    telemetry_timestamp_ms: Option<u64>,
 }
 
 fn deserialize_generation_seed<'de, D>(
@@ -403,6 +412,175 @@ impl GenerationResponse {
     fn should_poll(&self) -> bool {
         self.pending() && !self.awaiting_input()
     }
+}
+
+struct GenerationTelemetry {
+    event_type: &'static str,
+    started_at: Instant,
+    properties: Option<HashMap<String, Value>>,
+}
+
+impl GenerationTelemetry {
+    fn new(
+        event_type: &'static str,
+        trace_id: String,
+        model: String,
+        mode: GenerationMode,
+    ) -> Self {
+        let properties = HashMap::from([
+            ("$ai_trace_id".into(), trace_id.into()),
+            ("$ai_session_id".into(), Value::Null),
+            (
+                "$ai_span_id".into(),
+                uuid::Uuid::new_v4().to_string().into(),
+            ),
+            (
+                "$ai_span_name".into(),
+                if event_type == "$ai_generation" {
+                    "media_generation"
+                } else {
+                    "media_generation_request"
+                }
+                .into(),
+            ),
+            ("$ai_model".into(), model.into()),
+            ("$ai_provider".into(), "fanta".into()),
+            ("$ai_stream".into(), false.into()),
+            ("generation_kind".into(), mode.label().to_lowercase().into()),
+            ("source".into(), "generation_workspace".into()),
+        ]);
+        telemetry::send_event(telemetry::Event {
+            event_type: "Fanta AI Generation Started".into(),
+            event_properties: properties.clone(),
+        });
+        Self {
+            event_type,
+            started_at: Instant::now(),
+            properties: Some(properties),
+        }
+    }
+
+    fn observe_message_response(&mut self, response: &Value) {
+        let Some(properties) = self.properties.as_mut() else {
+            return;
+        };
+        for (source, destination) in [
+            ("input_tokens", "$ai_input_tokens"),
+            ("output_tokens", "$ai_output_tokens"),
+            (
+                "cache_creation_input_tokens",
+                "$ai_cache_creation_input_tokens",
+            ),
+            ("cache_read_input_tokens", "$ai_cache_read_input_tokens"),
+        ] {
+            if let Some(count) = response["usage"][source].as_u64() {
+                properties.insert(destination.into(), count.into());
+            }
+        }
+        properties.insert("$ai_cache_reporting_exclusive".into(), true.into());
+    }
+
+    fn finish_response(&mut self, response: &GenerationResponse) {
+        if let Some(properties) = self.properties.as_mut() {
+            properties.insert(
+                "$ai_trace_id".into(),
+                generation_telemetry_trace_id(&response.id)
+                    .to_string()
+                    .into(),
+            );
+        }
+        self.finish(match response.status.as_str() {
+            "succeeded" => "succeeded",
+            "failed" => "failed",
+            "canceled" => "canceled",
+            _ => "interrupted",
+        });
+    }
+
+    fn take_event(&mut self, status: &'static str) -> Option<telemetry::Event> {
+        let mut properties = self.properties.take()?;
+        properties.extend([
+            (
+                "$ai_latency".into(),
+                self.started_at.elapsed().as_secs_f64().into(),
+            ),
+            ("$ai_is_error".into(), (status == "failed").into()),
+            ("status".into(), status.into()),
+        ]);
+        Some(telemetry::Event {
+            event_type: self.event_type.into(),
+            event_properties: properties,
+        })
+    }
+
+    fn finish(&mut self, status: &'static str) {
+        if let Some(event) = self.take_event(status) {
+            telemetry::send_event(event);
+        }
+    }
+}
+
+impl Drop for GenerationTelemetry {
+    fn drop(&mut self) {
+        self.finish("interrupted");
+    }
+}
+
+fn generation_telemetry_trace_id(generation_id: &str) -> uuid::Uuid {
+    uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_URL,
+        format!("fanta:posthog:media:{generation_id}").as_bytes(),
+    )
+}
+
+fn generation_completion_event(
+    response: &GenerationResponse,
+    mode: GenerationMode,
+    fallback_model: &str,
+) -> Option<telemetry::Event> {
+    if response.pending() {
+        return None;
+    }
+    let timestamp = response.telemetry_timestamp_ms?;
+    let trace_id = generation_telemetry_trace_id(&response.id);
+    let mut properties = HashMap::from([
+        ("$ai_trace_id".into(), trace_id.to_string().into()),
+        ("$ai_session_id".into(), Value::Null),
+        (
+            "$ai_span_id".into(),
+            uuid::Uuid::new_v5(&trace_id, b"generation")
+                .to_string()
+                .into(),
+        ),
+        (
+            "$insert_id".into(),
+            uuid::Uuid::new_v5(&trace_id, b"terminal")
+                .to_string()
+                .into(),
+        ),
+        ("$ai_span_name".into(), "media_generation".into()),
+        (
+            "$ai_model".into(),
+            response.model.as_deref().unwrap_or(fallback_model).into(),
+        ),
+        ("$ai_provider".into(), "fanta".into()),
+        ("source".into(), "generation_workspace".into()),
+        ("generation_kind".into(), mode.label().to_lowercase().into()),
+        ("status".into(), response.status.clone().into()),
+        ("$ai_is_error".into(), (response.status == "failed").into()),
+        ("output_count".into(), response.output.len().into()),
+        ("fanta_event_timestamp_ms".into(), timestamp.into()),
+    ]);
+    if let Some(credits) = response
+        .billed_credits
+        .filter(|credits| credits.is_finite() && *credits >= 0.0)
+    {
+        properties.insert("billed_credits".into(), credits.into());
+    }
+    Some(telemetry::Event {
+        event_type: "$ai_generation".into(),
+        event_properties: properties,
+    })
 }
 
 fn parse_generation_response(value: Value) -> Result<GenerationResponse> {
@@ -1117,12 +1295,29 @@ fn restore_journal(snapshot: JournalSnapshot, account: Arc<str>) -> Result<Resto
     Ok((submissions, history, unreadable))
 }
 
+async fn prepare_generation_telemetry(
+    journal: &GenerationJournal,
+    response: &mut GenerationResponse,
+    metrics_enabled: bool,
+) {
+    if response.pending() || !metrics_enabled {
+        return;
+    }
+    match journal.generation_telemetry_timestamp(&response.id).await {
+        Ok(timestamp) => response.telemetry_timestamp_ms = Some(timestamp),
+        // silent: a missing receipt only loses an analytics timestamp, never the generation
+        Err(error) => log::warn!("Could not save a generation measurement receipt: {error:#}"),
+    }
+}
+
 async fn persist_generation_status(
     journal: &GenerationJournal,
     response: &mut GenerationResponse,
     account: Option<Arc<str>>,
     cx: &gpui::AsyncApp,
 ) -> Result<Option<RestoredJournal>> {
+    let metrics_enabled = cx.update(|cx| Client::global(cx).telemetry().metrics_enabled());
+    prepare_generation_telemetry(journal, response, metrics_enabled).await;
     let (changed, observed) = journal.observe_generation(response.saved_result()).await?;
     response.honor_saved_claim(observed.as_ref());
     if !changed {
@@ -1161,6 +1356,15 @@ fn status_save_failure(
         "The result shown here is not affected."
     };
     Some(format!("Could not save this generation's status. {next}").into())
+}
+
+/// Why a rejected generation request sends the person to their account, if it does.
+fn upgrade_prompt_reason(status: u16) -> Option<&'static str> {
+    match status {
+        401 => Some("signed_out"),
+        402 => Some("no_credits"),
+        _ => None,
+    }
 }
 
 #[derive(Debug)]
@@ -3078,7 +3282,7 @@ impl GenerationWorkspace {
         }
         let client = self.client.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
-            let result = client.sign_in_with_optional_connect(true, cx).await;
+            let result = client.sign_in_from("generation_workspace", true, cx).await;
             this.update(cx, |this, cx| {
                 this.task = None;
                 match result {
@@ -3207,8 +3411,19 @@ impl GenerationWorkspace {
         self.error = None;
         self.status = "Creating vector artwork…".into();
         self.task = Some(cx.spawn(async move |this, cx| {
+            let mut generation_telemetry = GenerationTelemetry::new(
+                "$ai_generation",
+                saved.key.clone(), model.id.clone(), GenerationMode::Vector,
+            );
             let response = api_json(&client, &base_url, Method::POST, "/v1/messages", Some(request), None, account.as_deref(), cx.background_executor()).await;
+            if let Ok(response) = &response {
+                generation_telemetry.observe_message_response(response);
+            }
             let result = response.and_then(|response| parse_vector_message(&response));
+            if let Some(properties) = generation_telemetry.properties.as_mut() {
+                properties.insert("output_count".into(), usize::from(result.is_ok()).into());
+            }
+            generation_telemetry.finish(if result.is_ok() { "succeeded" } else { "failed" });
             let recovery_error = match &result {
                 Ok((message_id, svg)) => match std::str::from_utf8(svg) {
                     Ok(svg) => journal.record_completed(saved, SavedRunResult::VectorMessage {
@@ -3309,6 +3524,7 @@ impl GenerationWorkspace {
         self.status = "Saving your request for recovery…".into();
         self.task = Some(cx.spawn(async move |this, cx| {
             let mut released = 0;
+            let mut generation_telemetry = GenerationTelemetry::new("$ai_span", key.clone(), model.clone(), mode);
             let result = async {
                 if !unreadable.is_empty() {
                     released = journal.release_unreadable(key.clone(), unreadable).await?;
@@ -3354,6 +3570,7 @@ impl GenerationWorkspace {
                 let accepted = journal.accept(&key, response.saved_result()).await
                     .with_context(|| format!("Generation {} was accepted, but its recovery record could not be saved. Retry the same request", response.id))?;
                 response.honor_saved_claim(accepted.result.as_ref());
+                prepare_generation_telemetry(&journal, &mut response, client.telemetry().metrics_enabled()).await;
                 let snapshot = journal.load().await?;
                 let restored = cx.background_spawn({
                     let account = account.clone().context("Sign in to restore your experiments.")?;
@@ -3391,13 +3608,22 @@ impl GenerationWorkspace {
                         true
                     }).log_err().unwrap_or(false);
                     if applied && response.should_poll() {
-                        Self::poll(this.clone(), client, base_url, response.id, account.clone(), journal.clone(), cx).await;
+                        if let Some(response) = Self::poll(this.clone(), client, base_url, response.id, account.clone(), journal.clone(), cx).await {
+                            generation_telemetry.finish_response(&response);
+                        } else {
+                            generation_telemetry.finish("interrupted");
+                        }
+                    } else if applied {
+                        generation_telemetry.finish_response(&response);
+                    } else {
+                        generation_telemetry.finish("interrupted");
                     }
                 }
                 Err(mut error) => {
                     if let Some(notice) = released_unreadable_notice(released) {
                         error = anyhow!("{error} {notice}");
                     }
+                    generation_telemetry.finish("failed");
                     let mut discarded = false;
                     if error.downcast_ref::<ApiRejected>().is_some_and(|error| {
                         error.unreserved && error.status < 500 && error.status != 409 && !retrying
@@ -3439,7 +3665,7 @@ impl GenerationWorkspace {
         account: Option<Arc<str>>,
         journal: GenerationJournal,
         cx: &mut gpui::AsyncApp,
-    ) {
+    ) -> Option<GenerationResponse> {
         for _ in 0..300 {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             let result = api_json(
@@ -3497,10 +3723,10 @@ impl GenerationWorkspace {
                         .log_err()
                         .unwrap_or(false);
                     if !applied {
-                        return;
+                        return None;
                     }
                     if !response.should_poll() {
-                        return;
+                        return Some(response);
                     }
                 }
                 Err(error) => {
@@ -3518,7 +3744,7 @@ impl GenerationWorkspace {
                         cx.notify();
                     })
                     .log_err();
-                    return;
+                    return None;
                 }
             }
         }
@@ -3533,6 +3759,7 @@ impl GenerationWorkspace {
             cx.notify();
         })
         .log_err();
+        None
     }
 
     fn check_status(&mut self, run: RunSummary, cx: &mut Context<Self>) {
@@ -3667,7 +3894,7 @@ impl GenerationWorkspace {
                         .log_err()
                         .unwrap_or(false);
                     if applied && response.should_poll() {
-                        Self::poll(
+                        drop(Self::poll(
                             this.clone(),
                             client,
                             base_url,
@@ -3676,7 +3903,7 @@ impl GenerationWorkspace {
                             journal.clone(),
                             cx,
                         )
-                        .await;
+                        .await);
                     }
                 }
                 Err(error) => {
@@ -3704,6 +3931,11 @@ impl GenerationWorkspace {
     fn accept_response(&mut self, response: &GenerationResponse, cx: &mut Context<Self>) {
         if !response_targets_active_run(self.active_run.as_ref(), &response.id) {
             return;
+        }
+        if let Some(run) = self.active_run.as_ref()
+            && let Some(event) = generation_completion_event(response, run.mode, &run.model)
+        {
+            telemetry::send_event(event);
         }
         if let Some(title) = response.title.as_deref() {
             self.active_title = Some(title.to_owned());
@@ -4433,6 +4665,7 @@ impl GenerationWorkspace {
                 this.task = None;
                 match result {
                     Ok(true) => {
+                        this.record_output_feedback("generation_save");
                         this.error = None;
                         this.status = "Result saved.".into();
                     }
@@ -4509,6 +4742,7 @@ impl GenerationWorkspace {
                 this.task = None;
                 match result {
                     Ok(_) => {
+                        this.record_output_feedback("generation_project_asset");
                         this.error = None;
                         this.status = "Added to project assets. Expand Assets in the file inspector to place it.".into();
                     }
@@ -4654,11 +4888,25 @@ impl GenerationWorkspace {
                     return;
                 }
                 this.task = None;
-                match result { Ok(()) => { this.error = None; this.status = "Added to your design. Save the design to keep it.".into(); }, Err(error) => this.fail(error, cx) }
+                match result { Ok(()) => { this.record_output_feedback("generation_canvas"); this.error = None; this.status = "Added to your design. Save the design to keep it.".into(); }, Err(error) => this.fail(error, cx) }
                 cx.notify();
             }).log_err();
         }));
         cx.notify();
+    }
+
+    fn record_output_feedback(&self, source: &'static str) {
+        let Some(run) = self.active_run.as_ref() else {
+            return;
+        };
+        telemetry::event!(
+            "Fanta AI Feedback",
+            outcome = "applied",
+            source,
+            generation_kind = run.mode.label().to_lowercase(),
+            model = run.model,
+            output_count = 1,
+        );
     }
 
     fn generate_design(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5552,6 +5800,9 @@ async fn api_json(
     if !status.is_success() {
         // An error body is not always JSON: a proxy answers 502 with an HTML page.
         let value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        if let Some(reason) = upgrade_prompt_reason(status.as_u16()) {
+            telemetry::upgrade_prompt(reason, "generation_workspace");
+        }
         let message = match status.as_u16() {
             401 => "Your Fanta session expired. Sign in again to continue.".into(),
             402 => "You need more Fanta credits. Open Credits & billing to top up.".into(),
@@ -6605,6 +6856,105 @@ fn preview_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_prompt_reason_separates_expired_sessions_from_empty_balances() {
+        assert_eq!(upgrade_prompt_reason(401), Some("signed_out"));
+        assert_eq!(upgrade_prompt_reason(402), Some("no_credits"));
+        assert_eq!(upgrade_prompt_reason(429), None);
+        assert_eq!(upgrade_prompt_reason(500), None);
+    }
+
+    #[test]
+    fn generation_telemetry_keeps_token_counts_without_message_content() {
+        let mut telemetry = GenerationTelemetry::new(
+            "$ai_generation",
+            uuid::Uuid::new_v4().to_string(),
+            "claude-sonnet-5".into(),
+            GenerationMode::Vector,
+        );
+        telemetry.observe_message_response(&json!({
+            "content": [{"type": "text", "text": "private artwork"}],
+            "usage": {
+                "input_tokens": 120,
+                "output_tokens": 25,
+                "cache_creation_input_tokens": 20,
+                "cache_read_input_tokens": 30
+            }
+        }));
+        let event = telemetry.take_event("succeeded").expect("generation event");
+        assert_eq!(event.event_properties["$ai_input_tokens"], 120);
+        assert_eq!(event.event_properties["$ai_output_tokens"], 25);
+        assert_eq!(
+            event.event_properties["$ai_cache_creation_input_tokens"],
+            20
+        );
+        assert_eq!(event.event_properties["$ai_cache_read_input_tokens"], 30);
+        assert_eq!(event.event_properties["$ai_is_error"], false);
+        assert_eq!(event.event_properties["$ai_session_id"], Value::Null);
+        assert!(!format!("{:?}", event.event_properties).contains("private artwork"));
+        assert!(telemetry.take_event("interrupted").is_none());
+    }
+
+    #[test]
+    fn generation_telemetry_does_not_invent_missing_token_usage() {
+        let mut telemetry = GenerationTelemetry::new(
+            "$ai_span",
+            uuid::Uuid::new_v4().to_string(),
+            "fanta-image-1".into(),
+            GenerationMode::Image,
+        );
+        telemetry.observe_message_response(&json!({"error": "private provider error"}));
+        let event = telemetry.take_event("failed").expect("generation event");
+        assert!(!event.event_properties.contains_key("$ai_input_tokens"));
+        assert!(!event.event_properties.contains_key("$ai_output_tokens"));
+        assert_eq!(event.event_properties["$ai_is_error"], true);
+        assert_eq!(event.event_properties["status"], "failed");
+        assert!(!format!("{:?}", event.event_properties).contains("private provider error"));
+    }
+
+    #[test]
+    fn generation_completion_telemetry_deduplicates_recovered_billing() -> Result<()> {
+        let mut response = parse_generation_response(json!({
+            "id": "opaque-server-job",
+            "status": "succeeded",
+            "model": "fanta-image-1",
+            "billed_credits": 2.5,
+            "output": [{"url": "https://private.example/artwork.png"}],
+            "title": "Private artwork title"
+        }))?;
+        assert!(
+            generation_completion_event(&response, GenerationMode::Image, "fallback").is_none()
+        );
+        response.telemetry_timestamp_ms = Some(1_792_382_400_000);
+        let first = generation_completion_event(&response, GenerationMode::Image, "fallback")
+            .context("first terminal event")?;
+        let recovered = generation_completion_event(&response, GenerationMode::Image, "fallback")
+            .context("recovered terminal event")?;
+        assert_eq!(first, recovered);
+        assert_eq!(first.event_properties["billed_credits"], 2.5);
+        assert_eq!(first.event_properties["output_count"], 1);
+        assert_eq!(
+            first.event_properties["fanta_event_timestamp_ms"],
+            1_792_382_400_000u64
+        );
+        assert!(!first.event_properties.contains_key("$ai_latency"));
+        let encoded = serde_json::to_string(&first.event_properties)?;
+        assert!(!encoded.contains("opaque-server-job"));
+        assert!(!encoded.contains("private.example"));
+        assert!(!encoded.contains("Private artwork title"));
+        let mut attempt = GenerationTelemetry::new(
+            "$ai_span",
+            uuid::Uuid::new_v4().to_string(),
+            "fanta-image-1".into(),
+            GenerationMode::Image,
+        );
+        let event = attempt.take_event("succeeded").context("attempt event")?;
+        assert_eq!(event.event_type, "$ai_span");
+        assert!(!event.event_properties.contains_key("billed_credits"));
+        assert!(!event.event_properties.contains_key("output_count"));
+        Ok(())
+    }
 
     #[test]
     fn gallery_uses_server_semantic_title_and_never_model_timestamp_as_name() {

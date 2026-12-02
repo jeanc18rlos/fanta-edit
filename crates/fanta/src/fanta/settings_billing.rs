@@ -688,6 +688,57 @@ pub(super) async fn perform_billing_action(
     range: BillingUsageRange,
     cx: &mut AsyncWindowContext,
 ) -> Result<BillingActionOutcome> {
+    let source = match &action {
+        BillingAction::PlanRequested { .. } => Some("checkout"),
+        BillingAction::AddCreditsRequested => Some("credits"),
+        BillingAction::ManageSubscriptionRequested => Some("manage_subscription"),
+        BillingAction::ExportUsageRequested => Some("usage_export"),
+        BillingAction::RestorePurchasesRequested => Some("restore_purchases"),
+        BillingAction::SyncPurchasesRequested => Some("sync_purchases"),
+        BillingAction::RedeemCodeRequested => Some("redeem_code"),
+        BillingAction::ReceiptRequested { .. } => Some("receipt"),
+        BillingAction::TabSelected(_)
+        | BillingAction::UsageRangeSelected(_)
+        | BillingAction::RefreshRequested => None,
+    };
+    // The latest upgrade prompt of this run, so prompt and checkout form one funnel.
+    let surface = telemetry::last_upgrade_prompt_surface().unwrap_or("settings");
+    let started = std::time::Instant::now();
+    if let Some(source) = source {
+        telemetry::event!(
+            "Fanta Workflow",
+            workflow = "billing",
+            source,
+            surface,
+            phase = "started"
+        );
+    }
+    let result = run_billing_action(action, client, token, server_url, range, cx).await;
+    if let Some(source) = source {
+        telemetry::event!(
+            "Fanta Workflow",
+            workflow = "billing",
+            source,
+            surface,
+            phase = if result.is_ok() {
+                "completed"
+            } else {
+                "failed"
+            },
+            duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+        );
+    }
+    result
+}
+
+async fn run_billing_action(
+    action: BillingAction,
+    client: Arc<Client>,
+    token: Arc<str>,
+    server_url: String,
+    range: BillingUsageRange,
+    cx: &mut AsyncWindowContext,
+) -> Result<BillingActionOutcome> {
     ensure_account(&client, &token)?;
     match action {
         BillingAction::TabSelected(_) | BillingAction::UsageRangeSelected(_) => {

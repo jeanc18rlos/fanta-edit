@@ -11,6 +11,42 @@ use gpui::{TestAppContext, point, size};
 use project::FakeFs;
 use settings::SettingsStore;
 
+#[cfg(feature = "fanta-gpui-ui")]
+#[test]
+fn toolbar_telemetry_tracks_interactions_without_user_text() {
+    use fanta_gpui::toolbar::{
+        ToolbarAction, ToolbarControlValue, ToolbarMode, ToolbarSecondaryControl, ToolbarTool,
+    };
+
+    assert_eq!(
+        toolbar_telemetry_action(&ToolbarAction::ToolChangeRequested {
+            mode: ToolbarMode::Design,
+            tool: ToolbarTool::Rectangle,
+        }),
+        Some("toolbar.tool.Rectangle")
+    );
+    assert_eq!(
+        toolbar_telemetry_action(&ToolbarAction::CommandQueryChanged {
+            query: "private document title".into(),
+        }),
+        None
+    );
+    assert_eq!(
+        toolbar_telemetry_action(&ToolbarAction::ControlChangeRequested {
+            mode: ToolbarMode::Motion,
+            control: ToolbarSecondaryControl::MotionAnimationStyle,
+            value: ToolbarControlValue::Text("private animation name".into()),
+        }),
+        None
+    );
+    assert_eq!(
+        toolbar_telemetry_action(&ToolbarAction::ChromeControlInvoked {
+            id: "private custom control".into(),
+        }),
+        None
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn video_fill_assets_collects_distinct_sources_from_shape_and_frame_paints() {

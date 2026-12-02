@@ -47,6 +47,7 @@ use agent_settings::{AgentProfileId, AgentSettings};
 use command_palette_hooks::CommandPaletteFilter;
 use context_server::ContextServerId;
 use editor::{Editor, SelectionEffects, scroll::Autoscroll};
+#[cfg(any(test, feature = "test-support"))]
 use feature_flags::FeatureFlagAppExt as _;
 use fs::Fs;
 use gpui::{
@@ -844,7 +845,7 @@ pub fn init(
     })
     .detach();
 
-    cx.on_flags_ready(|_, cx| {
+    cx.observe_global::<feature_flags::FeatureFlagStore>(|cx| {
         update_command_palette_filter(cx);
     })
     .detach();

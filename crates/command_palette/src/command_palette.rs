@@ -595,7 +595,7 @@ impl PickerDelegate for CommandPaletteDelegate {
         telemetry::event!(
             "Action Invoked",
             source = "command palette",
-            action = command.name
+            action = command.action.name()
         );
         self.matches.clear();
         self.commands.clear();

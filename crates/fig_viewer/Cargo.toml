@@ -69,6 +69,7 @@ sha2.workspace = true
 skia-safe.workspace = true
 smallvec.workspace = true
 tempfile.workspace = true
+telemetry.workspace = true
 theme.workspace = true
 ui.workspace = true
 ui_input.workspace = true

@@ -603,6 +603,7 @@ fn main() {
             session.id().to_owned(),
             cx,
         );
+        telemetry.start_posthog(cx);
         cx.subscribe(&user_store, {
             let telemetry = telemetry.clone();
             move |_, evt: &client::user::Event, cx| match evt {

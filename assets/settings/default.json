@@ -1724,10 +1724,13 @@
   "word_diff_enabled": true,
   // Control what info is collected by Fanta.
   "telemetry": {
-    // Send debug info like crash reports.
+    // Upload crash dumps.
     "diagnostics": false,
-    // Send anonymized usage data like what languages you're using Fanta with.
-    "metrics": false,
+    // Share product workflows, AI performance and error reports (a panic's
+    // message and source location) with Fanta's PostHog project, linked to your
+    // Fanta account while signed in, without document or prompt contents. Set
+    // to false to opt out.
+    "metrics": true,
     // Allow sending requests to Anthropic models that cannot be offered with
     // Zero Data Retention
     "anthropic_retention": false,
