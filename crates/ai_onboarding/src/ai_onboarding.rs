@@ -67,7 +67,7 @@ impl FantaAiOnboarding {
                     let client = client.clone();
                     cx.spawn(async move |cx| client.cancel_sign_in(cx)).detach();
                 } else {
-                    client.sign_in_and_report(true, cx);
+                    client.sign_in_and_report("onboarding", true, cx);
                 }
             }),
             dismiss_onboarding: None,

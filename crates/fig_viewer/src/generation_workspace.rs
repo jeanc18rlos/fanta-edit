@@ -1358,6 +1358,15 @@ fn status_save_failure(
     Some(format!("Could not save this generation's status. {next}").into())
 }
 
+/// Why a rejected generation request sends the person to their account, if it does.
+fn upgrade_prompt_reason(status: u16) -> Option<&'static str> {
+    match status {
+        401 => Some("signed_out"),
+        402 => Some("no_credits"),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 struct ApiRejected {
     status: u16,
@@ -3273,7 +3282,7 @@ impl GenerationWorkspace {
         }
         let client = self.client.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
-            let result = client.sign_in_with_optional_connect(true, cx).await;
+            let result = client.sign_in_from("generation_workspace", true, cx).await;
             this.update(cx, |this, cx| {
                 this.task = None;
                 match result {
@@ -5791,6 +5800,9 @@ async fn api_json(
     if !status.is_success() {
         // An error body is not always JSON: a proxy answers 502 with an HTML page.
         let value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        if let Some(reason) = upgrade_prompt_reason(status.as_u16()) {
+            telemetry::upgrade_prompt(reason, "generation_workspace");
+        }
         let message = match status.as_u16() {
             401 => "Your Fanta session expired. Sign in again to continue.".into(),
             402 => "You need more Fanta credits. Open Credits & billing to top up.".into(),
@@ -6844,6 +6856,14 @@ fn preview_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_prompt_reason_separates_expired_sessions_from_empty_balances() {
+        assert_eq!(upgrade_prompt_reason(401), Some("signed_out"));
+        assert_eq!(upgrade_prompt_reason(402), Some("no_credits"));
+        assert_eq!(upgrade_prompt_reason(429), None);
+        assert_eq!(upgrade_prompt_reason(500), None);
+    }
 
     #[test]
     fn generation_telemetry_keeps_token_counts_without_message_content() {

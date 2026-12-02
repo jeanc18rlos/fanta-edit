@@ -859,7 +859,7 @@ impl AccountConfigurationView {
         self.sign_in_task = Some(cx.spawn({
             let client = self.client.clone();
             async move |this, cx| {
-                let result = client.sign_in_with_optional_connect(true, cx).await;
+                let result = client.sign_in_from("ai_models", true, cx).await;
                 this.update(cx, |this, cx| {
                     this.sign_in_task = None;
                     this.sign_in_error = result.err().map(|error| error.to_string().into());

@@ -45,7 +45,8 @@ finish. Built-in feature defaults and permitted local overrides still apply.
 | `Panel Button Clicked` | `name`: the panel's persistent identifier |
 | `Project Opened` | `project_type`, when available |
 | `$feature_flag_called` | `$feature_flag` and `$feature_flag_response` |
-| `Fanta Workflow` | `workflow`, `phase`, `source`, optional format, duration and numeric document/output counts |
+| `Fanta Workflow` | `workflow`, `phase`, `source`, optional `surface`, format, duration and numeric document/output counts |
+| `Fanta Upgrade Prompt` | `reason` (`signed_out` or `no_credits`) and `surface`: the app told the person they need an account or credits |
 | `Fanta Document Edited` | First clean-to-dirty transition: `source`, page/node/selection counts |
 | `Fanta History Applied` | Applied undo or redo |
 | `Fanta Prototype Interaction` | Exit, restart, previous, or next |
@@ -58,19 +59,35 @@ finish. Built-in feature defaults and permitted local overrides still apply.
 | `Fanta AI Feedback` | Successful generated-output save, asset addition, or canvas placement |
 
 Workflow names cover project creation, document open/import, save/autosave,
-Save As, export, prototype start, and billing actions. Proposal
+Save As, export, prototype start, sign-in, sign-out and billing actions. Proposal
 preview/accept/revert workflows are not instrumented yet, so the dashboard's
 proposal charts stay empty. Phases distinguish started, completed, failed, and canceled operations.
 Billing completion means the native handoff or action completed, such as opening
 checkout; it is not a confirmed payment or revenue event.
+
+Conversion events use fixed identifiers only:
+
+| Event | Fires from | Values |
+| --- | --- | --- |
+| `Fanta Workflow`, `workflow` `sign_in` | Onboarding card, title bar button, Settings → Account, the Fanta provider under AI & models, the generation workspace, and the `client: sign in` command | `source`: `onboarding`, `title_bar`, `settings`, `ai_models`, `generation_workspace`, `command`; `phase`: `started`, `completed`, `failed`, `canceled` |
+| `Fanta Workflow`, `workflow` `sign_out` | Any sign-out that removes credentials, including one forced by an expired session | `phase`: `completed` |
+| `Fanta Upgrade Prompt` | Agent panel turn that fails for lack of credits or of a sign-in on the Fanta provider; generation request answered 401 or 402; billing action tried while signed out | `reason`: `no_credits`, `signed_out`; `surface`: `agent_panel`, `generation_workspace`, `settings_billing` |
+| `Fanta Workflow`, `workflow` `billing` | Billing actions in Settings | `source`: the action; `surface`: where this run's latest upgrade prompt appeared, or `settings` |
+
+Restoring a saved session at launch is not a sign-in. The app does not
+distinguish a plan requirement from an empty balance, so there is no
+`plan_required` reason.
 
 Examples of native action identifiers are `toolbar.tool.Rectangle`,
 `toolbar.command.Export`, `editor.mode.Motion`, and `editor.workspace.Variables`.
 These measure specific interactions, rather than every pointer click.
 
 Shared properties are app version, operating system/version, architecture,
-release channel, anonymous installation ID, current native screen, and a UUIDv7
-analytics session ID. Sessions rotate after 30 minutes of inactivity or 24 hours.
+release channel, anonymous installation ID, current native screen, a UUIDv7
+analytics session ID, `signed_in` and, while an account is loaded, `plan`
+(`free`, `pro`, `pro_trial`, `business`, `vip` or `student`; Plus and Max report
+as `pro`). Both describe the moment the event was recorded, so a sign-in's own
+`completed` event can still say `signed_in: false`. Sessions rotate after 30 minutes of inactivity or 24 hours.
 Evaluated flag values are attached at capture time as `$feature/<key>` so later
 flushes cannot attribute an event to a different variant. Account
 IDs, system IDs, document contents, paths, prompts, query text, and control

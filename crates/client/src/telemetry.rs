@@ -53,6 +53,7 @@ struct TelemetryState {
     installation_id: Option<Arc<str>>, // Per app installation (different for dev, nightly, preview, and stable)
     session_id: Option<String>,        // Per app launch
     metrics_id: Option<Arc<str>>,      // Per logged-in user
+    plan: Option<&'static str>,
     release_channel: Option<ReleaseChannel>,
     architecture: &'static str,
     events_queue: Vec<EventWrapper>,
@@ -225,6 +226,7 @@ impl Telemetry {
             installation_id: None,
             session_id: None,
             metrics_id: None,
+            plan: None,
             events_queue: Vec::new(),
             flush_events_task: None,
             log_file: None,
@@ -529,7 +531,15 @@ impl Telemetry {
         let metrics_id: Option<Arc<str>> = metrics_id.map(|id| id.into());
         state.metrics_id.clone_from(&metrics_id);
         state.is_staff = Some(is_staff);
+        if metrics_id.is_none() {
+            state.plan = None;
+        }
         drop(state);
+    }
+
+    /// The signed-in account's plan, as one of a fixed set of identifiers.
+    pub fn set_plan(self: &Arc<Self>, plan: Option<&'static str>) {
+        self.state.lock().plan = plan;
     }
 
     pub fn report_assistant_event(self: &Arc<Self>, event: AssistantEventData) {
@@ -804,6 +814,12 @@ impl Telemetry {
         event_data
             .event_properties
             .insert("$screen_name".into(), state.current_screen.into());
+        event_data.event_properties.remove("plan");
+        if let Some(plan) = state.plan {
+            event_data
+                .event_properties
+                .insert("plan".into(), plan.into());
+        }
         event_data
             .event_properties
             .retain(|key, _| !key.starts_with("$feature/"));
@@ -998,6 +1014,50 @@ mod tests {
     use telemetry_events::FlexibleEvent;
     use util::rel_path::RelPath;
     use worktree::{PathChange, ProjectEntryId, WorktreeId};
+
+    #[gpui::test]
+    fn test_account_state_snapshots_at_capture_and_clears_on_sign_out(cx: &mut TestAppContext) {
+        init_test(cx);
+        let telemetry = cx.update(|cx| {
+            let telemetry = Telemetry::new_with_posthog(
+                Arc::new(FakeSystemClock::new()),
+                FakeHttpClient::with_200_response(),
+                None,
+                cx,
+            );
+            telemetry.state.lock().max_queue_size = 100;
+            telemetry
+        });
+        let report = || {
+            telemetry.report_event(Event::Flexible(FlexibleEvent {
+                event_type: "Fanta Upgrade Prompt".into(),
+                event_properties: HashMap::from([
+                    ("reason".into(), "no_credits".into()),
+                    ("plan".into(), "private plan text".into()),
+                ]),
+            }))
+        };
+        report();
+        telemetry.set_authenticated_user_info(Some("private-user-id".into()), false);
+        telemetry.set_plan(Some("pro"));
+        report();
+        telemetry.set_authenticated_user_info(None, false);
+        report();
+
+        let state = telemetry.state.lock();
+        let account_state = state
+            .events_queue
+            .iter()
+            .map(|wrapper| {
+                let Event::Flexible(event) = &wrapper.event;
+                (wrapper.signed_in, event.event_properties.get("plan").cloned())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            account_state,
+            [(false, None), (true, Some("pro".into())), (false, None)]
+        );
+    }
 
     #[gpui::test]
     fn test_posthog_sessions_rotate_and_flags_snapshot_at_capture(cx: &mut TestAppContext) {

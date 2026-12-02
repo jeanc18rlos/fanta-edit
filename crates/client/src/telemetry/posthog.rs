@@ -11,6 +11,7 @@ use url::{Host, Url};
 const DEFAULT_HOST: &str = "https://us.i.posthog.com";
 const DEFAULT_API_KEY: &str = "phc_CF8iQnQPbBLYAQtjcorwRCEvAuCRocW9c6RHj4925iHM";
 const MAX_FLAGS_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+const PLANS: &[&str] = &["free", "pro", "pro_trial", "business", "vip", "student"];
 
 #[derive(Clone)]
 pub(super) struct PostHog {
@@ -130,8 +131,16 @@ impl PostHog {
                 ("$lib".into(), json!("fanta-native")),
                 ("$process_person_profile".into(), json!(false)),
                 ("$geoip_disable".into(), json!(true)),
+                ("signed_in".into(), json!(wrapper.signed_in)),
             ]);
             properties.extend(event_properties);
+            if let Some(plan) = event
+                .event_properties
+                .get("plan")
+                .filter(|plan| plan.as_str().is_some_and(|plan| PLANS.contains(&plan)))
+            {
+                properties.insert("plan".into(), plan.clone());
+            }
             let session_id = event
                 .event_properties
                 .get("$session_id")
@@ -300,7 +309,7 @@ fn filtered_properties(event: &telemetry::Event) -> Option<Map<String, Value>> {
             &["$feature_flag_response"],
         ),
         "Fanta Workflow" => (
-            &["workflow", "phase", "source", "format"],
+            &["workflow", "phase", "source", "surface", "format"],
             &[
                 "duration_ms",
                 "page_count",
@@ -321,6 +330,7 @@ fn filtered_properties(event: &telemetry::Event) -> Option<Map<String, Value>> {
         "Fanta History Applied" | "Fanta Prototype Interaction" => (&["action"], &[], &[]),
         "Fanta Settings Viewed" => (&["page"], &[], &[]),
         "Fanta Settings Closed" => (&[], &[], &[]),
+        "Fanta Upgrade Prompt" => (&["reason", "surface"], &[], &[]),
         "Fanta AI Feedback" => (
             &[
                 "outcome",
@@ -635,6 +645,7 @@ mod tests {
             "$lib": "fanta-native",
             "$process_person_profile": false,
             "$geoip_disable": true,
+            "signed_in": true,
         });
         let mut button_properties = properties.clone();
         button_properties
@@ -651,6 +662,74 @@ mod tests {
                 ],
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn capture_attaches_account_state_as_fixed_values_only() -> Result<()> {
+        let mut signed_out = event("App Opened", 0, json!({ "plan": "pro" }))?;
+        signed_out.signed_in = false;
+        let request = request(vec![
+            signed_out,
+            event("App Opened", 0, json!({ "plan": "private organization name" }))?,
+            event("App Opened", 0, json!({}))?,
+        ]);
+        let body = posthog()?
+            .capture_body(&request, "2026-10-19T12:00:00Z".parse()?)?
+            .context("Expected allowlisted events")?;
+        let account_state = body["batch"]
+            .as_array()
+            .context("Expected batch")?
+            .iter()
+            .map(|event| {
+                let properties = &event["properties"];
+                assert!(!properties.to_string().contains("private"));
+                (properties["signed_in"].clone(), properties.get("plan").cloned())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            account_state,
+            [
+                (json!(false), Some(json!("pro"))),
+                (json!(true), None),
+                (json!(true), None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conversion_schemas_keep_fixed_identifiers_and_drop_message_text() -> Result<()> {
+        let prompt = filtered_properties(&telemetry::Event {
+            event_type: "Fanta Upgrade Prompt".into(),
+            event_properties: serde_json::from_value(json!({
+                "reason":"no_credits", "surface":"agent_panel",
+                "message":"private error text", "account_id":"private-user-id",
+            }))?,
+        })
+        .context("Expected upgrade prompt schema")?;
+        assert_eq!(
+            prompt,
+            serde_json::from_value::<Map<String, Value>>(
+                json!({"reason":"no_credits","surface":"agent_panel"})
+            )?
+        );
+        for (workflow, phase) in [("sign_in", "canceled"), ("sign_out", "completed")] {
+            let properties = filtered_properties(&telemetry::Event {
+                event_type: "Fanta Workflow".into(),
+                event_properties: serde_json::from_value(json!({
+                    "workflow":workflow, "phase":phase, "source":"settings",
+                    "surface":"agent_panel", "email":"private@example.com",
+                }))?,
+            })
+            .context("Expected workflow schema")?;
+            assert_eq!(
+                properties,
+                serde_json::from_value::<Map<String, Value>>(json!({
+                    "workflow":workflow, "phase":phase, "source":"settings", "surface":"agent_panel",
+                }))?
+            );
+        }
         Ok(())
     }
 

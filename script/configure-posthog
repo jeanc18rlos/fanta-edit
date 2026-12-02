@@ -81,7 +81,7 @@ def trends(series, breakdown=None, unit=None, prefix=None):
     return {"kind": "InsightVizNode", "source": source}
 
 
-def funnel(series, hours=24, aggregate_by=None):
+def funnel(series, hours=24, aggregate_by=None, breakdown=None):
     series = [{key: value for key, value in item.items() if key not in ("math", "name")} for item in series]
     settings = {
         "funnelVizType": "steps",
@@ -91,17 +91,17 @@ def funnel(series, hours=24, aggregate_by=None):
     }
     if aggregate_by:
         settings["funnelAggregateByHogQL"] = aggregate_by
-    return {
-        "kind": "InsightVizNode",
-        "source": {
-            "kind": "FunnelsQuery",
-            "version": 2,
-            "dateRange": {"date_from": "-30d"},
-            "properties": [property_filter("event_source", "fanta")],
-            "series": series,
-            "funnelsFilter": settings,
-        },
+    source = {
+        "kind": "FunnelsQuery",
+        "version": 2,
+        "dateRange": {"date_from": "-30d"},
+        "properties": [property_filter("event_source", "fanta")],
+        "series": series,
+        "funnelsFilter": settings,
     }
+    if breakdown:
+        source["breakdownFilter"] = {"breakdown": breakdown, "breakdown_type": "event", "breakdown_limit": 10}
+    return {"kind": "InsightVizNode", "source": source}
 
 
 def definitions():
@@ -392,7 +392,64 @@ def definitions():
         "No provider, model or USD cost is inferred.",
         trends([event("$ai_span", "Input tokens", external_request, "sum", "$ai_input_tokens"), event("$ai_span", "Output tokens", external_request, "sum", "$ai_output_tokens")]),
     )
+    upgrade_prompt = event("Fanta Upgrade Prompt", "Upgrade prompt shown")
+    billing = [property_filter("workflow", "billing")]
+    checkout_opened = event(
+        "Fanta Workflow",
+        "Checkout opened",
+        [*billing, property_filter("phase", "completed"), property_filter("source", ["checkout", "credits"])],
+    )
+    add(
+        "conversion-funnel",
+        "Conversion: open, sign in, generate, prompt, checkout",
+        "Installation conversion over 14 days. Billing completed means the native action finished, "
+        "such as opening checkout on the web; it is not a confirmed payment.",
+        funnel(
+            [
+                event("App Opened"),
+                workflow("sign_in", label="Signed in"),
+                event("$ai_generation", "AI generation succeeded", succeeded),
+                upgrade_prompt,
+                event("Fanta Workflow", "Billing action started", [*billing, property_filter("phase", "started")]),
+                event("Fanta Workflow", "Billing action completed", [*billing, property_filter("phase", "completed")]),
+            ],
+            hours=336,
+        ),
+    )
+    add(
+        "upgrade-prompts",
+        "Upgrade prompts by reason",
+        "Times the app told a person they need an account or credits, by reason. "
+        "Break down by surface to see which panel showed it.",
+        trends([upgrade_prompt], "reason"),
+    )
+    add(
+        "upgrade-prompt-checkout",
+        "Upgrade prompt to checkout opened, by reason",
+        "Installations that opened plan or credit checkout within 24 hours of an upgrade prompt, "
+        "by the prompt's reason. Opening checkout is not a payment.",
+        funnel([upgrade_prompt, checkout_opened], breakdown="reason"),
+    )
+    add(
+        "weekly-installations-by-plan",
+        "Weekly active installations by plan",
+        "Installations with any event in the trailing seven days, by the plan known when the event was "
+        "recorded. Signed-out installations have no plan. Plus and Max report as pro.",
+        trends([{**event(None, "Active installations", math="weekly_active"), "name": "All events"}], "plan"),
+    )
+    add(
+        "sign-in-conversion",
+        "Sign-in: started to completed installations",
+        "Installations that completed a sign-in within one hour of starting one. "
+        "Break down by source to compare entry points.",
+        funnel([workflow("sign_in", "started"), workflow("sign_in")], hours=1),
+    )
     placements = {
+        "fanta:insight:conversion-funnel": (0, 87, 12, 6, "conversion"),
+        "fanta:insight:upgrade-prompts": (0, 93, 6, 5, "conversion"),
+        "fanta:insight:upgrade-prompt-checkout": (6, 93, 6, 5, "conversion"),
+        "fanta:insight:weekly-installations-by-plan": (0, 98, 6, 5, "conversion"),
+        "fanta:insight:sign-in-conversion": (6, 98, 6, 5, "conversion"),
         "fanta:insight:activation": (0, 9, 8, 6, "product"),
         "fanta:insight:active-installations": (8, 9, 4, 6, "product"),
         "fanta:insight:editing-retention": (0, 15, 6, 6, "product"),
@@ -446,6 +503,7 @@ def definitions():
                 "workflows": "Workflows and feature adoption",
                 "experiments": "Experiment readiness",
                 "ai": "AI usage and performance",
+                "conversion": "Conversion",
             },
         },
         "insights": insights,

@@ -898,6 +898,9 @@ impl UserStore {
             amount: response.plan.usage.edit_predictions.used as i32,
         }));
         self.plan_info = Some(response.plan);
+        if let Some(client) = self.client.upgrade() {
+            client.telemetry.set_plan(self.plan().map(telemetry_plan));
+        }
         cx.emit(Event::PrivateUserInfoUpdated);
     }
 
@@ -1084,6 +1087,18 @@ impl EditPredictionUsage {
     }
 }
 
+/// The plan as analytics names it: a fixed identifier, never an account or organization id.
+fn telemetry_plan(plan: Plan) -> &'static str {
+    match plan {
+        Plan::FantaFree => "free",
+        Plan::FantaPro => "pro",
+        Plan::FantaProTrial => "pro_trial",
+        Plan::FantaBusiness => "business",
+        Plan::FantaVip => "vip",
+        Plan::FantaStudent => "student",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,6 +1107,16 @@ mod tests {
     use gpui::TestAppContext;
     use http_client::FakeHttpClient;
     use settings::SettingsStore;
+
+    #[test]
+    fn telemetry_plan_names_every_plan_with_a_short_identifier() {
+        assert_eq!(telemetry_plan(Plan::FantaFree), "free");
+        assert_eq!(telemetry_plan(Plan::FantaPro), "pro");
+        assert_eq!(telemetry_plan(Plan::FantaProTrial), "pro_trial");
+        assert_eq!(telemetry_plan(Plan::FantaBusiness), "business");
+        assert_eq!(telemetry_plan(Plan::FantaVip), "vip");
+        assert_eq!(telemetry_plan(Plan::FantaStudent), "student");
+    }
 
     #[gpui::test]
     async fn test_failed_account_load_after_sign_in_signs_out_and_tells_the_user(

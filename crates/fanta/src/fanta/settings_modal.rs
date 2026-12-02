@@ -1052,6 +1052,7 @@ impl SettingsWindow {
         }
         let client = Client::global(cx);
         let Some(token) = client.account_access_token() else {
+            telemetry::upgrade_prompt("signed_out", "settings_billing");
             self.notice("Sign in to Fanta before managing purchases.", cx);
             return;
         };
@@ -1281,7 +1282,7 @@ impl SettingsWindow {
             SettingsAction::SignInRequested => {
                 let client = Client::global(cx);
                 cx.spawn_in(window, async move |this, cx| {
-                    let result = client.sign_in_with_optional_connect(false, cx).await;
+                    let result = client.sign_in_from("settings", false, cx).await;
                     this.update_in(cx, |this, _, cx| match result {
                         Ok(()) => {
                             // The client status watcher loads account and billing after sign-in.

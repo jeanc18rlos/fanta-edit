@@ -701,12 +701,15 @@ pub(super) async fn perform_billing_action(
         | BillingAction::UsageRangeSelected(_)
         | BillingAction::RefreshRequested => None,
     };
+    // The latest upgrade prompt of this run, so prompt and checkout form one funnel.
+    let surface = telemetry::last_upgrade_prompt_surface().unwrap_or("settings");
     let started = std::time::Instant::now();
     if let Some(source) = source {
         telemetry::event!(
             "Fanta Workflow",
             workflow = "billing",
             source,
+            surface,
             phase = "started"
         );
     }
@@ -716,6 +719,7 @@ pub(super) async fn perform_billing_action(
             "Fanta Workflow",
             workflow = "billing",
             source,
+            surface,
             phase = if result.is_ok() {
                 "completed"
             } else {
