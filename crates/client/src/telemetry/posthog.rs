@@ -12,6 +12,9 @@ const DEFAULT_HOST: &str = "https://us.i.posthog.com";
 const DEFAULT_API_KEY: &str = "phc_CF8iQnQPbBLYAQtjcorwRCEvAuCRocW9c6RHj4925iHM";
 const MAX_FLAGS_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const PLANS: &[&str] = &["free", "pro", "pro_trial", "business", "vip", "student"];
+/// Set on an event recorded while signed in; they choose its identity and are never forwarded as properties.
+pub(super) const USER_ID: &str = "fanta_user_id";
+pub(super) const ORGANIZATION_ID: &str = "fanta_organization_id";
 
 #[derive(Clone)]
 pub(super) struct PostHog {
@@ -120,8 +123,12 @@ impl PostHog {
             let Some(event_properties) = filtered_properties(event) else {
                 continue;
             };
+            let user_id = account_identifier(event, USER_ID);
+            if event.event_type == "$identify" && user_id.is_none() {
+                continue;
+            }
             let mut properties = Map::from_iter([
-                ("distinct_id".into(), json!(distinct_id)),
+                ("distinct_id".into(), json!(user_id.unwrap_or(distinct_id))),
                 ("app_version".into(), json!(request.app_version)),
                 ("os".into(), json!(request.os_name)),
                 ("os_version".into(), json!(request.os_version)),
@@ -129,11 +136,19 @@ impl PostHog {
                 ("release_channel".into(), json!(request.release_channel)),
                 ("event_source".into(), json!("fanta")),
                 ("$lib".into(), json!("fanta-native")),
-                ("$process_person_profile".into(), json!(false)),
+                ("$process_person_profile".into(), json!(user_id.is_some())),
                 ("$geoip_disable".into(), json!(true)),
                 ("signed_in".into(), json!(wrapper.signed_in)),
             ]);
             properties.extend(event_properties);
+            if event.event_type == "$identify" {
+                properties.insert("$anon_distinct_id".into(), json!(distinct_id));
+            }
+            if user_id.is_some()
+                && let Some(organization_id) = account_identifier(event, ORGANIZATION_ID)
+            {
+                properties.insert("$groups".into(), json!({ "org": organization_id }));
+            }
             if let Some(plan) = event
                 .event_properties
                 .get("plan")
@@ -286,6 +301,21 @@ impl PostHog {
     }
 }
 
+/// An account or organization id as the backend issues them. Anything else, such as an email, is not an id.
+fn account_identifier<'a>(event: &'a telemetry::Event, key: &str) -> Option<&'a str> {
+    event
+        .event_properties
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || "-_".contains(character))
+        })
+}
+
 fn safe_string(value: &Value) -> bool {
     value
         .as_str()
@@ -298,7 +328,8 @@ fn filtered_properties(event: &telemetry::Event) -> Option<Map<String, Value>> {
         "App Opened"
         | "App First Opened"
         | "App First Opened For Release Channel"
-        | "App Closed" => (&[], &[], &[]),
+        | "App Closed"
+        | "$identify" => (&[], &[], &[]),
         "Project Opened" => (&["project_type"], &[], &[]),
         "Action Invoked" | "Fanta Action Invoked" => (&["action"], &[], &[]),
         "Panel Button Clicked" => (&["name"], &[], &[]),
@@ -693,6 +724,64 @@ mod tests {
                 (json!(false), Some(json!("pro"))),
                 (json!(true), None),
                 (json!(true), None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn capture_links_signed_in_events_to_the_account_and_its_organization() -> Result<()> {
+        let request = request(vec![
+            event("$identify", 0, json!({ "fanta_user_id": "user-id" }))?,
+            event(
+                "App Opened",
+                0,
+                json!({ "fanta_user_id": "user-id", "fanta_organization_id": "organization-id" }),
+            )?,
+            event("App Opened", 0, json!({ "fanta_organization_id": "organization-id" }))?,
+            event("App Opened", 0, json!({ "fanta_user_id": "private@example.com" }))?,
+            event("$identify", 0, json!({ "fanta_user_id": "private@example.com" }))?,
+            event("$identify", 0, json!({}))?,
+        ]);
+        let body = posthog()?
+            .capture_body(&request, "2026-10-19T12:00:00Z".parse()?)?
+            .context("Expected allowlisted events")?;
+        let identities = body["batch"]
+            .as_array()
+            .context("Expected batch")?
+            .iter()
+            .map(|event| {
+                let properties = &event["properties"];
+                let text = properties.to_string();
+                assert!(!text.contains("fanta_user_id") && !text.contains("private"));
+                (
+                    event["event"].clone(),
+                    properties["distinct_id"].clone(),
+                    properties["$process_person_profile"].clone(),
+                    properties.get("$anon_distinct_id").cloned(),
+                    properties.get("$groups").cloned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            identities,
+            [
+                (
+                    json!("$identify"),
+                    json!("user-id"),
+                    json!(true),
+                    Some(json!("installation-id")),
+                    None
+                ),
+                (
+                    json!("App Opened"),
+                    json!("user-id"),
+                    json!(true),
+                    None,
+                    Some(json!({ "org": "organization-id" }))
+                ),
+                (json!("App Opened"), json!("installation-id"), json!(false), None, None),
+                (json!("App Opened"), json!("installation-id"), json!(false), None, None),
             ]
         );
         Ok(())

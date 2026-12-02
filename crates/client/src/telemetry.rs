@@ -54,6 +54,7 @@ struct TelemetryState {
     session_id: Option<String>,        // Per app launch
     metrics_id: Option<Arc<str>>,      // Per logged-in user
     plan: Option<&'static str>,
+    organization_id: Option<Arc<str>>,
     release_channel: Option<ReleaseChannel>,
     architecture: &'static str,
     events_queue: Vec<EventWrapper>,
@@ -227,6 +228,7 @@ impl Telemetry {
             session_id: None,
             metrics_id: None,
             plan: None,
+            organization_id: None,
             events_queue: Vec::new(),
             flush_events_task: None,
             log_file: None,
@@ -529,17 +531,31 @@ impl Telemetry {
         }
 
         let metrics_id: Option<Arc<str>> = metrics_id.map(|id| id.into());
+        let signed_in_as_another_user = metrics_id.is_some() && state.metrics_id != metrics_id;
         state.metrics_id.clone_from(&metrics_id);
         state.is_staff = Some(is_staff);
         if metrics_id.is_none() {
             state.plan = None;
+            state.organization_id = None;
         }
         drop(state);
+        if signed_in_as_another_user {
+            // Links this installation's earlier events to the account in PostHog.
+            self.report_event(Event::Flexible(telemetry::Event {
+                event_type: "$identify".into(),
+                event_properties: Default::default(),
+            }));
+        }
     }
 
     /// The signed-in account's plan, as one of a fixed set of identifiers.
     pub fn set_plan(self: &Arc<Self>, plan: Option<&'static str>) {
         self.state.lock().plan = plan;
+    }
+
+    /// The signed-in account's active organization, which groups its events.
+    pub fn set_organization_id(self: &Arc<Self>, organization_id: Option<Arc<str>>) {
+        self.state.lock().organization_id = organization_id;
     }
 
     pub fn report_assistant_event(self: &Arc<Self>, event: AssistantEventData) {
@@ -814,11 +830,24 @@ impl Telemetry {
         event_data
             .event_properties
             .insert("$screen_name".into(), state.current_screen.into());
-        event_data.event_properties.remove("plan");
+        for account_property in ["plan", posthog::USER_ID, posthog::ORGANIZATION_ID] {
+            event_data.event_properties.remove(account_property);
+        }
         if let Some(plan) = state.plan {
             event_data
                 .event_properties
                 .insert("plan".into(), plan.into());
+        }
+        if let Some(user_id) = &state.metrics_id {
+            event_data
+                .event_properties
+                .insert(posthog::USER_ID.into(), user_id.as_ref().into());
+            if let Some(organization_id) = &state.organization_id {
+                event_data.event_properties.insert(
+                    posthog::ORGANIZATION_ID.into(),
+                    organization_id.as_ref().into(),
+                );
+            }
         }
         event_data
             .event_properties
@@ -1034,12 +1063,16 @@ mod tests {
                 event_properties: HashMap::from([
                     ("reason".into(), "no_credits".into()),
                     ("plan".into(), "private plan text".into()),
+                    (posthog::USER_ID.into(), "forged-user-id".into()),
                 ]),
             }))
         };
         report();
-        telemetry.set_authenticated_user_info(Some("private-user-id".into()), false);
+        telemetry.set_authenticated_user_info(Some("user-id".into()), false);
         telemetry.set_plan(Some("pro"));
+        telemetry.set_organization_id(Some("organization-id".into()));
+        // Account refreshes repeat the same user and must not identify again.
+        telemetry.set_authenticated_user_info(Some("user-id".into()), false);
         report();
         telemetry.set_authenticated_user_info(None, false);
         report();
@@ -1050,12 +1083,35 @@ mod tests {
             .iter()
             .map(|wrapper| {
                 let Event::Flexible(event) = &wrapper.event;
-                (wrapper.signed_in, event.event_properties.get("plan").cloned())
+                let property = |key: &str| {
+                    event
+                        .event_properties
+                        .get(key)
+                        .and_then(|value| value.as_str())
+                };
+                (
+                    event.event_type.as_str(),
+                    wrapper.signed_in,
+                    property("plan"),
+                    property(posthog::USER_ID),
+                    property(posthog::ORGANIZATION_ID),
+                )
             })
             .collect::<Vec<_>>();
         assert_eq!(
             account_state,
-            [(false, None), (true, Some("pro".into())), (false, None)]
+            [
+                ("Fanta Upgrade Prompt", false, None, None, None),
+                ("$identify", true, None, Some("user-id"), None),
+                (
+                    "Fanta Upgrade Prompt",
+                    true,
+                    Some("pro"),
+                    Some("user-id"),
+                    Some("organization-id")
+                ),
+                ("Fanta Upgrade Prompt", false, None, None, None),
+            ]
         );
     }
 

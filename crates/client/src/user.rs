@@ -713,6 +713,9 @@ impl UserStore {
         let Some(client) = self.client.upgrade() else {
             return Task::ready(Ok(()));
         };
+        client
+            .telemetry()
+            .set_organization_id(Some(organization_id.0.clone()));
         let Some(system_id) = client.telemetry().system_id().map(|id| id.to_string()) else {
             // Without a system ID we have no addressable target row on the
             // server, so the selection stays purely session-local.
@@ -900,6 +903,11 @@ impl UserStore {
         self.plan_info = Some(response.plan);
         if let Some(client) = self.client.upgrade() {
             client.telemetry.set_plan(self.plan().map(telemetry_plan));
+            client.telemetry.set_organization_id(
+                self.current_organization
+                    .as_ref()
+                    .map(|organization| organization.id.0.clone()),
+            );
         }
         cx.emit(Event::PrivateUserInfoUpdated);
     }

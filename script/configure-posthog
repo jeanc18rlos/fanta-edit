@@ -137,7 +137,7 @@ def definitions():
     add(
         "active-installations",
         "Daily active installations",
-        "Unique anonymous installations opening the app or committing document edits. "
+        "Unique persons opening the app or committing document edits: an account once signed in, an installation before. "
         "Each series is counted independently; do not sum them to obtain a combined user total.",
         trends([event("App Opened", math="dau"), event("Fanta Document Edited", math="dau")]),
     )
@@ -150,7 +150,7 @@ def definitions():
     add(
         "editing-retention",
         "Weekly editing retention",
-        "Recurring weekly retention of anonymous installations committing document edits, "
+        "Recurring weekly retention of persons committing document edits, "
         "over eight weeks. This does not join activity across devices or reinstalls.",
         {
             "kind": "InsightVizNode",
@@ -491,7 +491,7 @@ def definitions():
         "dashboard": {
             "name": "Fanta / Product intelligence",
             "description": "Exploratory native Fanta activation, retention, workflow adoption, reliability and AI performance. "
-            "Users are anonymous installations. New installs start with usage metrics enabled; existing explicit "
+            "Users are Fanta accounts once signed in and installations before that. Usage metrics are on by default; explicit "
             "choices are preserved. Collection runs only while usage metrics are enabled. Opt out in "
             "Settings → Privacy & data → Diagnostics & data. "
             "Native macOS visual session replay is unsupported by PostHog. Missing AI usage or USD "
@@ -513,7 +513,7 @@ def definitions():
             "Charts fill after a rebuilt Fanta app sends usage events. New installs start with usage metrics "
             "enabled, with an opt-out. Existing explicit choices are preserved. Collection runs only while usage "
             "metrics are enabled. Change this in **Settings → Privacy & data → Diagnostics & data**. "
-            "Users are anonymous installations; reinstalls and other devices count separately.\n\n"
+            "Users are Fanta accounts once signed in; before sign-in, each installation counts separately.\n\n"
             "**Feature rollouts:** use exact compiled keys such as `create-thread-tool`, `acp-beta`, "
             "`diff-review` or `lsp-tool` with boolean values. `agent-thread-worktree-label` supports "
             "`both`, `worktree` and `branch`. Set evaluation runtime to **All**. Review staff and server "

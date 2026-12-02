@@ -20,7 +20,7 @@ installation that never chose starts sending metrics after it updates to a build
 with this default. Crash diagnostics (`telemetry.diagnostics`) stay off.
 
 To opt out, open Settings → Privacy & data → Diagnostics & data and turn off
-**Share anonymous usage metrics**. The equivalent user setting is:
+**Share usage metrics**. The equivalent user setting is:
 
 ```json
 {
@@ -83,16 +83,34 @@ Examples of native action identifiers are `toolbar.tool.Rectangle`,
 These measure specific interactions, rather than every pointer click.
 
 Shared properties are app version, operating system/version, architecture,
-release channel, anonymous installation ID, current native screen, a UUIDv7
+release channel, installation ID, current native screen, a UUIDv7
 analytics session ID, `signed_in` and, while an account is loaded, `plan`
 (`free`, `pro`, `pro_trial`, `business`, `vip` or `student`; Plus and Max report
 as `pro`). Both describe the moment the event was recorded, so a sign-in's own
 `completed` event can still say `signed_in: false`. Sessions rotate after 30 minutes of inactivity or 24 hours.
 Evaluated flag values are attached at capture time as `$feature/<key>` so later
-flushes cannot attribute an event to a different variant. Account
-IDs, system IDs, document contents, paths, prompts, query text, and control
+flushes cannot attribute an event to a different variant. System IDs,
+emails, names, document contents, paths, prompts, query text, and control
 values are excluded. Unlisted events and properties are not forwarded.
-PostHog person profiles and GeoIP enrichment are disabled.
+GeoIP enrichment is disabled.
+
+## Account link
+
+A signed-out installation is anonymous: its events use the installation ID and
+create no PostHog person profile. When an account loads after sign-in, the app
+sends `$identify` with the Fanta user ID as `distinct_id` and the installation
+ID as `$anon_distinct_id`, which joins the installation's earlier events to
+that account. This is the internal user ID the backend and the dashboard use
+(`user.id` in `/v1/me/profile`), never the sign-in provider's ID or an email.
+While signed in, events use the user ID, turn person profiles on, and carry
+`$groups: {"org": <active organization ID>}`, the group the backend uses. No
+person properties are set: the account is known to PostHog by its IDs and the
+`plan` value only.
+
+After sign-out, events go back to the installation ID. PostHog keeps the link
+it already made, so that installation's later signed-out events still belong
+to the first account that signed in on it. Turning metrics off stops all of
+this, including `$identify`.
 
 Events are batched at 50 events or 30 seconds in release builds and flushed
 when the application quits. Original timestamps and event UUIDs are preserved.
@@ -144,8 +162,8 @@ exposure. No feature flag payloads or local evaluation secrets are needed.
 
 The integration supports future experiment attribution and rollout gates already
 compiled into Fanta. It does not launch an experiment without implemented
-variants and a defined outcome. Retention/funnel charts use anonymous
-installations; they do not join customer accounts across devices. Multi-step AI
+variants and a defined outcome. Retention/funnel charts count PostHog persons:
+an account once it has signed in, an installation before that. Multi-step AI
 funnels describe installation conversion, rather than exact request success.
 
 ## Native replay limits

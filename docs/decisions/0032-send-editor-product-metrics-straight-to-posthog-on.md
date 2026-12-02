@@ -24,10 +24,12 @@ opt-out. The landing page and the backend already report to PostHog project
 Send an allowlist of product and AI events from the app directly to PostHog
 project 410640, with `telemetry.metrics` on by default. An explicit `false`
 wins, and Settings → Privacy & data turns it off, which clears the queue and
-stops feature-flag polling. Events carry an anonymous installation id and
-counts. They never carry prompts, paths, document content or account ids,
-and they never fall back to the inherited telemetry route. Crash diagnostics
-stay off.
+stops feature-flag polling. Events carry an installation id and counts. On
+sign-in the app links the installation to the account: it sends `$identify`
+with the internal Fanta user id, and while signed in events use that id, the
+active organization as the `org` group and the plan. They never carry emails,
+names, prompts, paths or document content, and they never fall back to the
+inherited telemetry route. Crash diagnostics stay off.
 
 ## Options considered
 
@@ -48,8 +50,11 @@ stay off.
 - Bad: an installation that never set a preference starts reporting when it
   updates. The default needs a clear disclosure in the app, the docs and the
   privacy policy, and collecting by default is not consent under EU rules.
-- Bad: usage is per anonymous installation, so it does not join the account
-  events the backend sends.
+- Good: editor usage joins the account events the backend and the dashboard
+  send, so one person's path from install to payment is one PostHog person.
+- Bad: metrics are no longer anonymous once signed in. The Settings toggle,
+  the docs and the privacy policy must say so, and PostHog becomes a processor
+  of account-linked usage data.
 - Follow-up: [ADR 0028](0028-choose-the-tools-that-run-the-business.md) names
   PostHog EU, but project 410640 is on PostHog's US cloud. Decide whether to
   move it. A move changes the token and host in every surface.

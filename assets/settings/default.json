@@ -1726,8 +1726,9 @@
   "telemetry": {
     // Send debug info like crash reports.
     "diagnostics": false,
-    // Share anonymous product workflows and AI performance with Fanta's PostHog
-    // project, without document or prompt contents. Set to false to opt out.
+    // Share product workflows and AI performance with Fanta's PostHog project,
+    // linked to your Fanta account while signed in, without document or prompt
+    // contents. Set to false to opt out.
     "metrics": true,
     // Allow sending requests to Anthropic models that cannot be offered with
     // Zero Data Retention

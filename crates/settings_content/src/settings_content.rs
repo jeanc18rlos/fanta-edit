@@ -544,8 +544,9 @@ pub struct TelemetrySettingsContent {
     ///
     /// Default: false
     pub diagnostics: Option<bool>,
-    /// Share anonymous product workflows and AI performance metadata with PostHog.
-    /// Document and prompt contents are excluded. Set to false to opt out.
+    /// Share product workflows and AI performance metadata with PostHog, linked to
+    /// the Fanta account while signed in. Document and prompt contents are excluded.
+    /// Set to false to opt out.
     ///
     /// Default: true
     pub metrics: Option<bool>,
