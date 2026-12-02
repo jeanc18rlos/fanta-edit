@@ -13,7 +13,7 @@ release process, and user-facing disclosure.
 
 | Service surface | Current Fanta default | Why it changed | Re-enable when |
 | --- | --- | --- | --- |
-| Telemetry metrics | `"metrics": false` | Fanta does not yet own analytics ingestion, retention, dashboards, or privacy language. | Fanta has an analytics endpoint, schema validation, retention policy, opt-out UX, and docs. |
+| Telemetry metrics | `"metrics": true`, with opt-out | Fanta controls the events and properties sent to its PostHog project. | Enabled. See [PostHog in Fanta](posthog.md). |
 | Diagnostics and crash upload | `"diagnostics": false` | Crash reports can contain sensitive metadata and need Fanta-owned handling. | Fanta has crash ingestion, symbolication, retention rules, alerting, and disclosure. |
 | Auto-update | `"auto_update": true` for v2 direct-distribution builds | Downloads require a trusted release signature and matching Apple signing team. | Configure the release public key and secrets, publish a full signed release, and verify the backend feed and end-to-end installation. |
 | Hosted server URL | `"server_url": "https://api-v2.fantaisa.net"` | Account, docs, release, collaboration, telemetry, and cloud routes must not target inherited upstream hosts by default. | `api-v2.fantaisa.net` has compatible routes, or cloud-dependent features are gated. |
@@ -33,7 +33,7 @@ and configured HTTP MCP are not disabled by the realtime-cloud setting. See the
 - [assets/settings/default.json](../../assets/settings/default.json)
   - The first pass changed the agent model from the inherited hosted provider to `anthropic`;
     current defaults instead use the managed `Fanta` provider.
-  - Default telemetry diagnostics and metrics changed to `false`.
+  - Default telemetry diagnostics and metrics changed to `false`. Metrics are now `true` again: see [PostHog in Fanta](posthog.md).
   - Default auto-update changed to `false`.
   - Default `server_url` changed from the inherited upstream host to `https://api.fantaisa.net`.
   - The inherited hosted language model provider entry was removed.
@@ -88,12 +88,10 @@ Minimum resources:
 - User deletion/export path if account-linked data is stored.
 - Settings UX and docs for opt-out.
 
-Recommended first version:
-
-- Keep metrics default-off.
-- Add a local development endpoint that logs received events.
-- Add tests or manual QA proving disabled metrics produce no network request.
-- Only later add production ingestion.
+The native app now sends an allowlist of events and properties to PostHog and
+reads remote feature flags from it. Metrics are on by default; users opt out in
+Settings → Privacy & data → Diagnostics & data. What is collected, the opt-out
+behaviour and the verification steps are in [PostHog in Fanta](posthog.md).
 
 Policy requirements:
 

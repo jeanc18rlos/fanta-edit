@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use collections::HashMap;
@@ -71,6 +72,8 @@ pub struct FeatureFlagStore {
     staff: bool,
     server_flags: HashMap<String, String>,
     server_flags_received: bool,
+    remote_flags: std::collections::HashMap<String, serde_json::Value>,
+    remote_flag_exposures: RefCell<std::collections::HashMap<String, serde_json::Value>>,
 
     _settings_subscription: Option<Subscription>,
 }
@@ -123,6 +126,21 @@ impl FeatureFlagStore {
         }
     }
 
+    pub fn update_remote_flags(
+        &mut self,
+        flags: std::collections::HashMap<String, serde_json::Value>,
+    ) {
+        self.remote_flag_exposures
+            .get_mut()
+            .retain(|name, value| flags.get(name) == Some(value));
+        self.remote_flags = flags;
+    }
+
+    pub fn clear_remote_flags(&mut self) {
+        self.remote_flags.clear();
+        self.remote_flag_exposures.get_mut().clear();
+    }
+
     /// The user's override key for this flag, read directly from
     /// [`FeatureFlagsSettings`].
     pub fn override_for<'a>(flag_name: &str, cx: &'a App) -> Option<&'a str> {
@@ -158,9 +176,9 @@ impl FeatureFlagStore {
         });
     }
 
-    /// The resolved value of the flag for the current user, taking overrides,
-    /// `enabled_for_all`, staff rules, and server flags into account in that
-    /// order of precedence. Overrides are read directly from
+    /// The resolved value of the flag for the current user, taking
+    /// `enabled_for_all`, overrides, remote flags, staff rules, and server flags
+    /// into account in that order of precedence. Overrides are read directly from
     /// [`FeatureFlagsSettings`].
     pub fn try_flag_value<T: FeatureFlag>(&self, cx: &App) -> Option<T::Value> {
         // `enabled_for_all` always wins, including over user overrides.
@@ -174,6 +192,32 @@ impl FeatureFlagStore {
             {
                 return variant_from_key::<T::Value>(override_key);
             }
+        }
+
+        if let Some(value) = self.remote_flags.get(T::NAME) {
+            let resolved = match value {
+                serde_json::Value::Bool(true) => Some(T::Value::on_variant()),
+                serde_json::Value::Bool(false) => Some(T::Value::default()),
+                serde_json::Value::String(variant_key) => variant_from_key::<T::Value>(variant_key),
+                _ => None,
+            };
+            if resolved.is_some() {
+                let mut exposures = self.remote_flag_exposures.borrow_mut();
+                if exposures.get(T::NAME) != Some(value) {
+                    exposures.insert(T::NAME.to_string(), value.clone());
+                    telemetry::send_event(telemetry::Event {
+                        event_type: "$feature_flag_called".to_string(),
+                        event_properties: std::collections::HashMap::from([
+                            (
+                                "$feature_flag".to_string(),
+                                serde_json::Value::String(T::NAME.to_string()),
+                            ),
+                            ("$feature_flag_response".to_string(), value.clone()),
+                        ]),
+                    });
+                }
+            }
+            return resolved;
         }
 
         // Staff default: resolve to the enabled variant.
@@ -203,6 +247,7 @@ impl FeatureFlagStore {
     /// [`crate::FeatureFlagAppExt::flag_value`] would return.
     pub fn resolved_key(&self, descriptor: &FeatureFlagDescriptor, cx: &App) -> &'static str {
         let on_variant_key = (descriptor.on_variant_key)();
+        let default_variant_key = (descriptor.default_variant_key)();
 
         if (descriptor.enabled_for_all)() {
             return on_variant_key;
@@ -214,13 +259,22 @@ impl FeatureFlagStore {
                 .overrides
                 .get(descriptor.name)
             {
-                if let Some(variant) = (descriptor.variants)()
+                return (descriptor.variants)()
                     .into_iter()
                     .find(|v| v.override_key == requested.as_str())
-                {
-                    return variant.override_key;
-                }
+                    .map_or(default_variant_key, |variant| variant.override_key);
             }
+        }
+
+        if let Some(value) = self.remote_flags.get(descriptor.name) {
+            return match value {
+                serde_json::Value::Bool(true) => on_variant_key,
+                serde_json::Value::String(variant_key) => (descriptor.variants)()
+                    .into_iter()
+                    .find(|variant| variant.override_key == variant_key.as_str())
+                    .map_or(default_variant_key, |variant| variant.override_key),
+                _ => default_variant_key,
+            };
         }
 
         if (cfg!(debug_assertions) || self.staff)
@@ -234,7 +288,7 @@ impl FeatureFlagStore {
             return on_variant_key;
         }
 
-        (descriptor.default_variant_key)()
+        default_variant_key
     }
 
     /// Whether this flag is forced on by `enabled_for_all` and therefore not
@@ -275,6 +329,14 @@ mod tests {
             false
         }
     }
+    register_feature_flag!(DemoFlag);
+
+    struct StaffFlag;
+    impl FeatureFlag for StaffFlag {
+        const NAME: &'static str = "staff-demo";
+        type Value = PresenceFlag;
+    }
+    register_feature_flag!(StaffFlag);
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug, EnumFeatureFlag)]
     enum Intensity {
@@ -290,6 +352,26 @@ mod tests {
         fn enabled_for_all() -> bool {
             true
         }
+    }
+    register_feature_flag!(IntensityFlag);
+
+    struct RemoteIntensityFlag;
+    impl FeatureFlag for RemoteIntensityFlag {
+        const NAME: &'static str = "remote-intensity";
+        type Value = Intensity;
+        fn enabled_for_staff() -> bool {
+            false
+        }
+    }
+    register_feature_flag!(RemoteIntensityFlag);
+
+    fn resolved_key<T: FeatureFlag + 'static>(
+        store: &FeatureFlagStore,
+        cx: &App,
+    ) -> Option<&'static str> {
+        FeatureFlagStore::known_flags()
+            .find(|descriptor| (descriptor.type_id)() == TypeId::of::<T>())
+            .map(|descriptor| store.resolved_key(descriptor, cx))
     }
 
     fn init_settings_store(cx: &mut App) {
@@ -336,12 +418,195 @@ mod tests {
     #[gpui::test]
     fn enabled_for_all_wins_over_override(cx: &mut App) {
         init_settings_store(cx);
-        let store = FeatureFlagStore::default();
+        let mut store = FeatureFlagStore::default();
+        store.update_remote_flags(std::collections::HashMap::from([(
+            IntensityFlag::NAME.to_string(),
+            serde_json::Value::Bool(false),
+        )]));
         set_override(IntensityFlag::NAME, "high", cx);
         assert_eq!(
             store.try_flag_value::<IntensityFlag>(cx),
             Some(Intensity::Low)
         );
+        assert_eq!(resolved_key::<IntensityFlag>(&store, cx), Some("low"));
+        assert!(store.remote_flag_exposures.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn remote_false_beats_staff_and_server_flags(cx: &mut App) {
+        init_settings_store(cx);
+        let mut store = FeatureFlagStore::default();
+        store.update_server_flags(true, vec![StaffFlag::NAME.to_string()]);
+        assert!(store.has_flag::<StaffFlag>(cx));
+
+        store.update_remote_flags(std::collections::HashMap::from([(
+            StaffFlag::NAME.to_string(),
+            serde_json::Value::Bool(false),
+        )]));
+
+        assert_eq!(
+            store.try_flag_value::<StaffFlag>(cx),
+            Some(PresenceFlag::Off)
+        );
+        assert_eq!(resolved_key::<StaffFlag>(&store, cx), Some("off"));
+        assert!(!store.has_flag::<StaffFlag>(cx));
+    }
+
+    #[gpui::test]
+    fn remote_enum_variant_matches_resolved_key(cx: &mut App) {
+        init_settings_store(cx);
+        let mut store = FeatureFlagStore::default();
+        store.update_remote_flags(std::collections::HashMap::from([(
+            RemoteIntensityFlag::NAME.to_string(),
+            serde_json::Value::String("high".to_string()),
+        )]));
+
+        assert_eq!(
+            store.try_flag_value::<RemoteIntensityFlag>(cx),
+            Some(Intensity::High)
+        );
+        assert_eq!(
+            resolved_key::<RemoteIntensityFlag>(&store, cx),
+            Some("high")
+        );
+
+        store.update_remote_flags(std::collections::HashMap::from([(
+            RemoteIntensityFlag::NAME.to_string(),
+            serde_json::Value::Bool(true),
+        )]));
+        assert_eq!(
+            store.try_flag_value::<RemoteIntensityFlag>(cx),
+            Some(Intensity::Low)
+        );
+        assert_eq!(resolved_key::<RemoteIntensityFlag>(&store, cx), Some("low"));
+    }
+
+    #[gpui::test]
+    fn remote_flags_replace_and_clear_without_changing_server_flags(cx: &mut App) {
+        init_settings_store(cx);
+        let mut store = FeatureFlagStore::default();
+        store.update_remote_flags(std::collections::HashMap::from([(
+            DemoFlag::NAME.to_string(),
+            serde_json::Value::Bool(false),
+        )]));
+        store.update_server_flags(false, vec![DemoFlag::NAME.to_string()]);
+        assert!(!store.has_flag::<DemoFlag>(cx));
+
+        store.update_remote_flags(std::collections::HashMap::new());
+        assert!(store.has_flag::<DemoFlag>(cx));
+
+        store.update_remote_flags(std::collections::HashMap::from([(
+            DemoFlag::NAME.to_string(),
+            serde_json::Value::Bool(false),
+        )]));
+        store.clear_remote_flags();
+        assert!(store.has_flag::<DemoFlag>(cx));
+    }
+
+    #[gpui::test]
+    fn overrides_win_over_remote_flags(cx: &mut App) {
+        init_settings_store(cx);
+        let mut store = FeatureFlagStore::default();
+        store.update_remote_flags(std::collections::HashMap::from([
+            (DemoFlag::NAME.to_string(), serde_json::Value::Bool(true)),
+            (
+                RemoteIntensityFlag::NAME.to_string(),
+                serde_json::Value::String("high".to_string()),
+            ),
+        ]));
+        set_override(DemoFlag::NAME, "off", cx);
+        set_override(RemoteIntensityFlag::NAME, "low", cx);
+
+        assert_eq!(
+            store.try_flag_value::<DemoFlag>(cx),
+            Some(PresenceFlag::Off)
+        );
+        assert_eq!(resolved_key::<DemoFlag>(&store, cx), Some("off"));
+        assert_eq!(
+            store.try_flag_value::<RemoteIntensityFlag>(cx),
+            Some(Intensity::Low)
+        );
+        assert_eq!(resolved_key::<RemoteIntensityFlag>(&store, cx), Some("low"));
+        assert!(store.remote_flag_exposures.borrow().is_empty());
+
+        set_override(RemoteIntensityFlag::NAME, "unknown", cx);
+        assert_eq!(store.try_flag_value::<RemoteIntensityFlag>(cx), None);
+        assert_eq!(resolved_key::<RemoteIntensityFlag>(&store, cx), Some("low"));
+        assert!(store.remote_flag_exposures.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn invalid_remote_value_matches_default_resolved_key(cx: &mut App) {
+        init_settings_store(cx);
+        let mut store = FeatureFlagStore::default();
+        store.update_remote_flags(std::collections::HashMap::from([(
+            StaffFlag::NAME.to_string(),
+            serde_json::Value::Null,
+        )]));
+
+        assert_eq!(store.try_flag_value::<StaffFlag>(cx), None);
+        assert_eq!(resolved_key::<StaffFlag>(&store, cx), Some("off"));
+        assert!(store.remote_flag_exposures.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn unknown_remote_variant_uses_default_without_recording_an_exposure(cx: &mut App) {
+        init_settings_store(cx);
+        let mut store = FeatureFlagStore::default();
+        store.update_remote_flags(std::collections::HashMap::from([(
+            RemoteIntensityFlag::NAME.to_string(),
+            serde_json::Value::String("new-variant".to_string()),
+        )]));
+
+        assert_eq!(store.try_flag_value::<RemoteIntensityFlag>(cx), None);
+        assert_eq!(resolved_key::<RemoteIntensityFlag>(&store, cx), Some("low"));
+        assert!(store.remote_flag_exposures.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn remote_exposures_only_record_typed_access_and_reset_when_flags_change(cx: &mut App) {
+        init_settings_store(cx);
+        let mut store = FeatureFlagStore::default();
+        let flags = std::collections::HashMap::from([(
+            DemoFlag::NAME.to_string(),
+            serde_json::Value::Bool(true),
+        )]);
+        store.update_remote_flags(flags.clone());
+
+        assert_eq!(resolved_key::<DemoFlag>(&store, cx), Some("on"));
+        assert!(store.remote_flag_exposures.borrow().is_empty());
+        assert!(store.has_flag::<DemoFlag>(cx));
+        assert_eq!(*store.remote_flag_exposures.borrow(), flags);
+
+        store.update_remote_flags(flags.clone());
+        assert_eq!(*store.remote_flag_exposures.borrow(), flags);
+        assert!(store.has_flag::<DemoFlag>(cx));
+        assert_eq!(*store.remote_flag_exposures.borrow(), flags);
+
+        let flags = std::collections::HashMap::from([(
+            DemoFlag::NAME.to_string(),
+            serde_json::Value::Bool(false),
+        )]);
+        store.update_remote_flags(flags.clone());
+        assert!(store.remote_flag_exposures.borrow().is_empty());
+        assert!(!store.has_flag::<DemoFlag>(cx));
+        assert_eq!(*store.remote_flag_exposures.borrow(), flags);
+
+        store.clear_remote_flags();
+        assert!(store.remote_flag_exposures.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn legacy_server_enum_announcement_uses_default_variant(cx: &mut App) {
+        init_settings_store(cx);
+        let mut store = FeatureFlagStore::default();
+        store.update_server_flags(false, vec![RemoteIntensityFlag::NAME.to_string()]);
+
+        assert_eq!(
+            store.try_flag_value::<RemoteIntensityFlag>(cx),
+            Some(Intensity::Low)
+        );
+        assert_eq!(resolved_key::<RemoteIntensityFlag>(&store, cx), Some("low"));
     }
 
     #[gpui::test]

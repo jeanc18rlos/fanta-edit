@@ -36,6 +36,23 @@ const TERMS_OF_USE_URL: &str = "https://www.fantaisa.net/terms";
 #[cfg(feature = "mac_app_store")]
 const FILES_AND_FOLDERS_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders";
 
+fn settings_page_name(page: SettingsPage) -> &'static str {
+    match page {
+        SettingsPage::General => "general",
+        SettingsPage::Appearance => "appearance",
+        SettingsPage::Canvas => "canvas",
+        SettingsPage::Editor => "editor",
+        SettingsPage::AiModels => "ai_models",
+        SettingsPage::McpTools => "mcp_tools",
+        SettingsPage::Account => "account",
+        SettingsPage::Privacy => "privacy",
+        SettingsPage::Billing => "billing",
+        SettingsPage::Usage => "usage",
+        SettingsPage::Plans => "plans",
+        SettingsPage::Activity => "activity",
+    }
+}
+
 fn legal_document_url(id: &str) -> Option<&'static str> {
     match id {
         "privacy_policy" => Some(PRIVACY_POLICY_URL),
@@ -330,7 +347,7 @@ fn preference_pages(
             toggle(
                 "metrics",
                 "Share anonymous usage metrics",
-                "Send usage measurements without document contents.",
+                "On by default. Turn off to stop product and AI metrics. Document and prompt contents stay private.",
                 telemetry.metrics,
             ),
             action(
@@ -672,13 +689,21 @@ fn apply_toggle_setting(settings: &mut SettingsContent, id: &str, value: bool) -
         "diagnostics" => {
             settings
                 .telemetry
-                .get_or_insert_with(Default::default)
+                .get_or_insert(settings::TelemetrySettingsContent {
+                    diagnostics: None,
+                    metrics: None,
+                    anthropic_retention: None,
+                })
                 .diagnostics = Some(value);
         }
         "metrics" => {
             settings
                 .telemetry
-                .get_or_insert_with(Default::default)
+                .get_or_insert(settings::TelemetrySettingsContent {
+                    diagnostics: None,
+                    metrics: None,
+                    anthropic_retention: None,
+                })
                 .metrics = Some(value);
         }
         _ => return false,
@@ -794,6 +819,9 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.on_release(|_, _| telemetry::event!("Fanta Settings Closed"))
+            .detach();
+        telemetry::event!("Fanta Settings Viewed", page = settings_page_name(page));
         let mcp_servers = workspace
             .upgrade()
             .map(|workspace| settings_mcp::mcp_server_views(&workspace, cx))
@@ -907,6 +935,9 @@ impl SettingsWindow {
     }
 
     fn select_page(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.data.selected_page != page {
+            telemetry::event!("Fanta Settings Viewed", page = settings_page_name(page));
+        }
         self.data.selected_page = page;
         self.sync_screen(cx);
         if matches!(
@@ -1638,6 +1669,25 @@ mod tests {
             Some(false)
         );
         assert!(!apply_toggle_setting(&mut content, "unsupported", true));
+    }
+
+    #[test]
+    fn telemetry_toggles_preserve_unrelated_privacy_choices() {
+        for value in [false, true] {
+            let mut content = SettingsContent::default();
+            assert!(apply_toggle_setting(&mut content, "metrics", value));
+            let telemetry = content.telemetry.as_ref().expect("metrics setting");
+            assert_eq!(telemetry.metrics, Some(value));
+            assert_eq!(telemetry.diagnostics, None);
+            assert_eq!(telemetry.anthropic_retention, None);
+
+            let mut content = SettingsContent::default();
+            assert!(apply_toggle_setting(&mut content, "diagnostics", value));
+            let telemetry = content.telemetry.as_ref().expect("diagnostics setting");
+            assert_eq!(telemetry.diagnostics, Some(value));
+            assert_eq!(telemetry.metrics, None);
+            assert_eq!(telemetry.anthropic_retention, None);
+        }
     }
 
     #[test]

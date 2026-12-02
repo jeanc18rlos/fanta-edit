@@ -58,7 +58,10 @@ fn prompt_and_create(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
         let created = cx
             .background_spawn({
                 let root = root.clone();
-                async move { create_project(&root) }
+                async move {
+                    crate::ProductWorkflow::start("project_create", "new_design")
+                        .finish(create_project(&root))
+                }
             })
             .await;
         if let Err(error) = created {

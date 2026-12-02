@@ -534,9 +534,10 @@ actually driven. Nothing here claims more than that record supports.
 
 ## Network and privacy
 
-- **Telemetry is off in the default settings.** `assets/settings/default.json`
-  sets `telemetry.diagnostics`, `telemetry.metrics` and
-  `telemetry.anthropic_retention` to `false`. That is a statement about the
+- **Usage metrics are on by default, with an opt-out.**
+  `assets/settings/default.json` sets `telemetry.metrics` to `true` and keeps
+  `telemetry.diagnostics` and `telemetry.anthropic_retention` at `false`.
+  [PostHog in Fanta](../fanta/posthog.md) lists what is sent. That is a statement about the
   default settings, **not** a claim that nothing leaves the machine — no one has
   audited every outbound path in this build.
 - **Font downloads reach GitHub.** A document using a font you do not have

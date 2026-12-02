@@ -1,0 +1,641 @@
+#!/usr/bin/env python3
+"""Print Fanta's PostHog dashboard definitions, or provision them with --apply.
+
+No network requests or credentials are needed for the default --dry-run.
+--apply requires POSTHOG_PERSONAL_API_KEY with dashboard:read, dashboard:write,
+insight:read and insight:write scopes for the selected project. Existing managed
+definitions are updated; other tags and dashboard memberships are preserved.
+
+Query schema: https://github.com/PostHog/posthog/blob/master/frontend/src/queries/schema.json
+REST API: https://posthog.com/docs/api
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import os
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+MANAGED_TAG = "managed-by:fanta-posthog"
+DASHBOARD_TAG = "fanta:dashboard:product-intelligence"
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
+def property_filter(key, value=None, operator="exact"):
+    result = {"type": "event", "key": key, "operator": operator}
+    if value is not None:
+        result["value"] = value if isinstance(value, list) else [value]
+    return result
+
+
+def event(name, label=None, properties=None, math="total", math_property=None):
+    result = {
+        "kind": "EventsNode",
+        "event": name,
+        "name": name,
+        "custom_name": label or name,
+        "properties": properties or [],
+        "math": math,
+    }
+    if math_property:
+        result["math_property"] = math_property
+        result["math_property_type"] = "event"
+        result["properties"] = [*result["properties"], property_filter(math_property, operator="is_set")]
+    return result
+
+
+def workflow(names, phase="completed", label=None):
+    return event(
+        "Fanta Workflow",
+        label or f"{names}: {phase}",
+        [property_filter("workflow", names), property_filter("phase", phase)],
+    )
+
+
+def trends(series, breakdown=None, unit=None, prefix=None):
+    settings = {"display": "ActionsLineGraph", "showLegend": True}
+    if unit:
+        settings["aggregationAxisFormat"] = unit
+    if prefix:
+        settings["aggregationAxisPrefix"] = prefix
+    source = {
+        "kind": "TrendsQuery",
+        "version": 2,
+        "dateRange": {"date_from": "-30d"},
+        "interval": "day",
+        "properties": [property_filter("event_source", "fanta")],
+        "series": series,
+        "trendsFilter": settings,
+    }
+    if breakdown:
+        source["breakdownFilter"] = {
+            "breakdowns": [{"property": breakdown, "type": "event"}],
+            "breakdown_limit": 10,
+        }
+    return {"kind": "InsightVizNode", "source": source}
+
+
+def funnel(series, hours=24, aggregate_by=None):
+    series = [{key: value for key, value in item.items() if key not in ("math", "name")} for item in series]
+    settings = {
+        "funnelVizType": "steps",
+        "funnelOrderType": "ordered",
+        "funnelWindowInterval": hours,
+        "funnelWindowIntervalUnit": "hour",
+    }
+    if aggregate_by:
+        settings["funnelAggregateByHogQL"] = aggregate_by
+    return {
+        "kind": "InsightVizNode",
+        "source": {
+            "kind": "FunnelsQuery",
+            "version": 2,
+            "dateRange": {"date_from": "-30d"},
+            "properties": [property_filter("event_source", "fanta")],
+            "series": series,
+            "funnelsFilter": settings,
+        },
+    }
+
+
+def definitions():
+    insights = []
+
+    def add(key, title, description, query):
+        insights.append(
+            {
+                "name": f"Fanta / {title}",
+                "description": description,
+                "saved": True,
+                "tags": [MANAGED_TAG, f"fanta:insight:{key}"],
+                "query": query,
+            }
+        )
+
+    add(
+        "activation",
+        "Activation: open, create, edit, save, export",
+        "Installation conversion over seven days. Steps can span documents and launches; "
+        "this measures product activation, not one document's lifecycle.",
+        funnel(
+            [
+                event("App Opened"),
+                workflow("project_create", label="Project created"),
+                event("Fanta Document Edited", "Document edited", [property_filter("source", "edit")]),
+                workflow(["document_save", "document_save_as"], label="Document saved"),
+                workflow("export", label="Export completed"),
+            ],
+            hours=168,
+        ),
+    )
+    add(
+        "active-installations",
+        "Daily active installations",
+        "Unique anonymous installations opening the app or committing document edits. "
+        "Each series is counted independently; do not sum them to obtain a combined user total.",
+        trends([event("App Opened", math="dau"), event("Fanta Document Edited", math="dau")]),
+    )
+    editing_entity = {
+        "id": "Fanta Document Edited",
+        "name": "Committed document edit",
+        "type": "events",
+        "properties": [property_filter("source", "edit")],
+    }
+    add(
+        "editing-retention",
+        "Weekly editing retention",
+        "Recurring weekly retention of anonymous installations committing document edits, "
+        "over eight weeks. This does not join activity across devices or reinstalls.",
+        {
+            "kind": "InsightVizNode",
+            "source": {
+                "kind": "RetentionQuery",
+                "dateRange": {"date_from": "-56d"},
+                "properties": [property_filter("event_source", "fanta")],
+                "retentionFilter": {
+                    "period": "Week",
+                    "retentionType": "retention_recurring",
+                    "totalIntervals": 8,
+                    "targetEntity": editing_entity,
+                    "returningEntity": copy.deepcopy(editing_entity),
+                },
+            },
+        },
+    )
+    add(
+        "native-paths",
+        "Native workflow paths",
+        "Common native event sequences, with workflow kind and phase shown as separate steps. "
+        "High-frequency edit, button and flag events are excluded to expose navigation and drop-off.",
+        {
+            "kind": "InsightVizNode",
+            "source": {
+                "kind": "PathsQuery",
+                "dateRange": {"date_from": "-30d"},
+                "properties": [property_filter("event_source", "fanta")],
+                "pathsFilter": {
+                    "includeEventTypes": ["hogql"],
+                    "pathsHogQLExpression": "if(event = 'Fanta Workflow', concat('workflow.', properties.workflow, '.', properties.phase), event)",
+                    "excludeEvents": ["Fanta Document Edited", "Fanta Button Clicked", "$feature_flag_called"],
+                    "stepLimit": 5,
+                    "edgeLimit": 30,
+                },
+            },
+        },
+    )
+    add(
+        "workflow-adoption",
+        "Completed workflows",
+        "Successful native workflows by kind, including create, open, save, export, prototype and billing.",
+        trends([event("Fanta Workflow", properties=[property_filter("phase", "completed")])], "workflow"),
+    )
+    for name, title in [("document_open", "Open"), ("document_save", "Save"), ("export", "Export")]:
+        add(
+            f"{name}-conversion",
+            f"{title}: started to completed installations",
+            "Installation conversion within one hour. Multiple attempts can contribute to the same "
+            "installation's conversion; this is not an operation success rate.",
+            funnel([workflow(name, "started"), workflow(name)], hours=1),
+        )
+    add(
+        "workflow-outcomes",
+        "Workflow failures and cancellations",
+        "Failed and canceled workflow event counts by workflow. Cancellations are shown separately "
+        "from failures and are not evidence of an application error.",
+        trends(
+            [
+                event("Fanta Workflow", "Failed", [property_filter("phase", "failed")]),
+                event("Fanta Workflow", "Canceled", [property_filter("phase", "canceled")]),
+            ],
+            "workflow",
+        ),
+    )
+    add(
+        "workflow-latency",
+        "Workflow duration p90",
+        "90th percentile elapsed milliseconds for completed workflows that report a duration.",
+        trends(
+            [event("Fanta Workflow", properties=[property_filter("phase", "completed")], math="p90", math_property="duration_ms")],
+            "workflow",
+            unit="duration_ms",
+        ),
+    )
+    add(
+        "document-edits",
+        "Committed edits and previews",
+        "Document edit events by source. Preview events do not imply a committed edit or a saved document.",
+        trends([event("Fanta Document Edited")], "source"),
+    )
+    add(
+        "history",
+        "Undo and redo",
+        "Applied document history operations by action.",
+        trends([event("Fanta History Applied")], "action"),
+    )
+    add(
+        "settings",
+        "Settings pages viewed",
+        "Settings page visits by static page identifier.",
+        trends([event("Fanta Settings Viewed")], "page"),
+    )
+    add(
+        "billing",
+        "Billing workflow outcomes",
+        "Native billing workflow phase counts. A completed workflow is not necessarily a paid "
+        "subscription or verified revenue; payment-provider events are required for those metrics.",
+        trends([event("Fanta Workflow", properties=[property_filter("workflow", "billing")])], "phase"),
+    )
+    add(
+        "proposals",
+        "Proposal preview, acceptance and revert",
+        "Completed native proposal workflow counts. Reverts are reported independently of acceptance.",
+        trends(
+            [event("Fanta Workflow", properties=[property_filter("workflow", ["proposal_preview", "proposal_accept", "proposal_revert"]), property_filter("phase", "completed")])],
+            "workflow",
+        ),
+    )
+    add(
+        "proposal-conversion",
+        "Proposal preview to acceptance installations",
+        "Installation conversion within 24 hours; proposals are not joined by document or proposal ID.",
+        funnel([workflow("proposal_preview"), workflow("proposal_accept")]),
+    )
+    add(
+        "prototype",
+        "Prototype interactions",
+        "Native prototype player exit and restart interactions.",
+        trends([event("Fanta Prototype Interaction")], "action"),
+    )
+    add(
+        "flags",
+        "Feature flag exposures",
+        "Actual remote flag reads, deduplicated by flag/value per launch, by flag key. "
+        "This dashboard does not create or activate flags or experiments.",
+        trends([event("$feature_flag_called")], "$feature_flag"),
+    )
+    add(
+        "create-thread-exposures",
+        "Create-thread flag exposure values",
+        "Actual create-thread-tool reads by returned flag value. The flag already gates compiled "
+        "native tools; this chart does not create a rollout or change default behavior.",
+        trends([event("$feature_flag_called", properties=[property_filter("$feature_flag", "create-thread-tool")])], "$feature_flag_response"),
+    )
+    add(
+        "create-thread-ai-outcomes",
+        "AI outcomes by create-thread flag",
+        "Succeeded and failed generations by event-time $feature/create-thread-tool. Missing "
+        "assignments are excluded. This comparison is exploratory, not a randomized experiment.",
+        trends(
+            [event("$ai_generation", status.title(), [property_filter("status", status), property_filter("$feature/create-thread-tool", operator="is_set")]) for status in ("succeeded", "failed")],
+            "$feature/create-thread-tool",
+        ),
+    )
+
+    succeeded = [property_filter("status", "succeeded")]
+    add(
+        "ai-generation-conversion",
+        "AI started to succeeded installations",
+        "Installation conversion within one hour. Multiple generations can contribute to the same "
+        "installation's conversion, so this is not a generation success rate. "
+        "Use shared $ai_span_id values to inspect individual requests in AI Observability.",
+        funnel(
+            [
+                event("Fanta AI Generation Started"),
+                event("$ai_generation", "Succeeded", succeeded),
+            ],
+            hours=1,
+        ),
+    )
+    add(
+        "ai-outcomes",
+        "AI generation outcomes",
+        "Terminal generation outcomes by status; cancellation is distinct from provider or application failure.",
+        trends([event("$ai_generation")], "status"),
+    )
+    add(
+        "ai-models",
+        "AI generations by model",
+        "Generation counts by reported model. Provider-side model resolution can differ from a selected model alias.",
+        trends([event("$ai_generation")], "$ai_model"),
+    )
+    add(
+        "ai-latency",
+        "AI generation latency p50 and p90",
+        "Successful generation latency in seconds, split by model.",
+        trends(
+            [event("$ai_generation", "Median", succeeded, "median", "$ai_latency"), event("$ai_generation", "p90", succeeded, "p90", "$ai_latency")],
+            "$ai_model",
+            unit="duration",
+        ),
+    )
+    add(
+        "ai-first-token",
+        "AI time to first token p90",
+        "90th percentile first-token latency in seconds where the provider reports it. "
+        "Missing values are not estimated as zero.",
+        trends([event("$ai_generation", properties=succeeded, math="p90", math_property="$ai_time_to_first_token")], "$ai_model", unit="duration"),
+    )
+    add(
+        "ai-tokens",
+        "AI reported input and output tokens",
+        "Sums only token usage supplied by the AI provider. Missing provider usage is not estimated.",
+        trends(
+            [event("$ai_generation", "Input tokens", math="sum", math_property="$ai_input_tokens"), event("$ai_generation", "Output tokens", math="sum", math_property="$ai_output_tokens")],
+            "$ai_model",
+        ),
+    )
+    add(
+        "ai-usd",
+        "AI reported cost in USD",
+        "Sum of explicitly reported $ai_total_cost_usd by model. This chart remains empty where "
+        "providers do not report cost. Product credits are not converted to dollars.",
+        trends([event("$ai_generation", math="sum", math_property="$ai_total_cost_usd")], "$ai_model", prefix="$"),
+    )
+    add(
+        "ai-credits",
+        "AI billed product credits",
+        "Sum of billed_credits reported by Fanta, separate from provider USD cost.",
+        trends([event("$ai_generation", math="sum", math_property="billed_credits")], "source"),
+    )
+    add(
+        "ai-tools",
+        "AI tool spans",
+        "Native tool-call spans by static tool name. Media submissions and external-agent requests "
+        "are excluded. Prompt contents and tool arguments are excluded.",
+        trends([event("$ai_span", properties=[property_filter("$ai_span_name", "tool_call")])], "tool_name"),
+    )
+    external_request = [property_filter("$ai_span_name", "external_agent_request")]
+    add(
+        "external-ai-outcomes",
+        "External AI request outcomes",
+        "External ACP request spans by reported outcome. These are whole external-agent requests, "
+        "not individual model generations; model and provider names are not inferred.",
+        trends([event("$ai_span", properties=external_request)], "status"),
+    )
+    add(
+        "external-ai-latency",
+        "External AI request latency p90",
+        "90th percentile elapsed seconds for external ACP requests by outcome. "
+        "This includes the full request, including provider and tool execution time.",
+        trends([event("$ai_span", properties=external_request, math="p90", math_property="$ai_latency")], "status", unit="duration"),
+    )
+    add(
+        "external-ai-tokens",
+        "External AI reported tokens",
+        "Input and output token totals reported by external ACP responses. Missing usage is excluded. "
+        "No provider, model or USD cost is inferred.",
+        trends([event("$ai_span", "Input tokens", external_request, "sum", "$ai_input_tokens"), event("$ai_span", "Output tokens", external_request, "sum", "$ai_output_tokens")]),
+    )
+    placements = {
+        "fanta:insight:activation": (0, 9, 8, 6, "product"),
+        "fanta:insight:active-installations": (8, 9, 4, 6, "product"),
+        "fanta:insight:editing-retention": (0, 15, 6, 6, "product"),
+        "fanta:insight:native-paths": (6, 15, 6, 6, "product"),
+        "fanta:insight:workflow-adoption": (0, 21, 6, 5, "product"),
+        "fanta:insight:document_open-conversion": (0, 26, 4, 5, "workflows"),
+        "fanta:insight:document_save-conversion": (4, 26, 4, 5, "workflows"),
+        "fanta:insight:export-conversion": (8, 26, 4, 5, "workflows"),
+        "fanta:insight:workflow-outcomes": (0, 31, 6, 5, "workflows"),
+        "fanta:insight:workflow-latency": (6, 21, 6, 5, "workflows"),
+        "fanta:insight:document-edits": (6, 31, 6, 5, "workflows"),
+        "fanta:insight:history": (0, 36, 4, 5, "workflows"),
+        "fanta:insight:settings": (4, 36, 4, 5, "workflows"),
+        "fanta:insight:billing": (0, 41, 4, 5, "workflows"),
+        "fanta:insight:proposals": (8, 41, 4, 5, "workflows"),
+        "fanta:insight:proposal-conversion": (0, 46, 12, 5, "workflows"),
+        "fanta:insight:prototype": (4, 41, 4, 5, "workflows"),
+        "fanta:insight:flags": (8, 36, 4, 5, "workflows"),
+        "fanta:insight:create-thread-exposures": (0, 51, 6, 5, "experiments"),
+        "fanta:insight:create-thread-ai-outcomes": (6, 51, 6, 5, "experiments"),
+        "fanta:insight:ai-generation-conversion": (0, 56, 8, 6, "ai"),
+        "fanta:insight:ai-outcomes": (8, 56, 4, 6, "ai"),
+        "fanta:insight:ai-models": (0, 62, 4, 5, "ai"),
+        "fanta:insight:ai-latency": (4, 62, 8, 5, "ai"),
+        "fanta:insight:ai-first-token": (0, 67, 6, 5, "ai"),
+        "fanta:insight:ai-tokens": (6, 67, 6, 5, "ai"),
+        "fanta:insight:ai-usd": (0, 72, 4, 5, "ai"),
+        "fanta:insight:ai-credits": (4, 72, 4, 5, "ai"),
+        "fanta:insight:ai-tools": (8, 72, 4, 5, "ai"),
+        "fanta:insight:external-ai-outcomes": (0, 77, 6, 5, "ai"),
+        "fanta:insight:external-ai-latency": (6, 77, 6, 5, "ai"),
+        "fanta:insight:external-ai-tokens": (0, 82, 12, 5, "ai"),
+    }
+    tile_layouts = {
+        tag: {"layouts": {"sm": {"x": x, "y": y, "w": width, "h": height}}, "group_key": group}
+        for tag, (x, y, width, height, group) in placements.items()
+    }
+    return {
+        "dashboard": {
+            "name": "Fanta / Product intelligence",
+            "description": "Exploratory native Fanta activation, retention, workflow adoption, reliability and AI performance. "
+            "Users are anonymous installations. New installs start with usage metrics enabled; existing explicit "
+            "choices are preserved. Collection runs only while usage metrics are enabled. Opt out in "
+            "Settings → Privacy & data → Diagnostics & data. "
+            "Native macOS visual session replay is unsupported by PostHog. Missing AI usage or USD "
+            "cost is not estimated. Managed by script/configure-posthog.",
+            "tags": [MANAGED_TAG, DASHBOARD_TAG],
+            "group_titles": {
+                "start": "Start here",
+                "product": "Activation and retention",
+                "workflows": "Workflows and feature adoption",
+                "experiments": "Experiment readiness",
+                "ai": "AI usage and performance",
+            },
+        },
+        "insights": insights,
+        "tile_layouts": tile_layouts,
+        "runbook": {
+            "body": "### Fanta intelligence runbook\n\n"
+            "Charts fill after a rebuilt Fanta app sends usage events. New installs start with usage metrics "
+            "enabled, with an opt-out. Existing explicit choices are preserved. Collection runs only while usage "
+            "metrics are enabled. Change this in **Settings → Privacy & data → Diagnostics & data**. "
+            "Users are anonymous installations; reinstalls and other devices count separately.\n\n"
+            "**Feature rollouts:** use exact compiled keys such as `create-thread-tool`, `acp-beta`, "
+            "`diff-review` or `lsp-tool` with boolean values. `agent-thread-worktree-label` supports "
+            "`both`, `worktree` and `branch`. Set evaluation runtime to **All**. Review staff and server "
+            "defaults before creating remote flags: a remote false value can override them.\n\n"
+            "**Experiments:** choose a real behavior change, hypothesis and success measure first. "
+            "Create a draft, confirm which installation or account identity receives each variant, "
+            "then test both code paths before launch. Boolean gates need real enabled/disabled behavior; "
+            "arbitrary control/test strings do not create working variants. No rollout or experiment was activated.\n\n"
+            "**Reading the data:** user funnels can join multiple attempts or documents. AI USD cost and "
+            "token charts use reported values only; credits are separate. External-agent requests are "
+            "separate from model generations. Native macOS visual session replay is currently unsupported.",
+            "agent_context": "managed-by:fanta-posthog; fanta:text:intelligence-runbook. "
+            "Companion insights use fanta:insight:* tags. Definitions are exploratory, not governed catalog metrics. "
+            "The create-thread flag charts use actual exposures and event-time flag properties; they do not imply randomized assignment.",
+        },
+    }
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        # Never forward the management credential to a redirect target.
+        return None
+
+
+class PostHogAPI:
+    def __init__(self, host, project_id, api_key):
+        self.host = host.rstrip("/")
+        self.prefix = f"/api/projects/{project_id}/"
+        self.api_key = api_key
+        self.opener = build_opener(NoRedirect())
+
+    def request(self, method, path, body=None):
+        url = urljoin(self.host + self.prefix, path)
+        parsed = urlsplit(url)
+        if parsed.netloc != urlsplit(self.host).netloc or parsed.scheme != "https" or not parsed.path.startswith(self.prefix):
+            raise ValueError("Refusing a PostHog request outside the selected project origin")
+        request = Request(
+            url,
+            data=json.dumps(body).encode() if body is not None else None,
+            method=method,
+            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json", "Accept": "application/json"},
+        )
+        try:
+            with self.opener.open(request, timeout=30) as response:
+                result = response.read(MAX_RESPONSE_BYTES + 1)
+        except HTTPError as error:
+            raise RuntimeError(f"PostHog {method} {parsed.path} returned HTTP {error.code}; "
+                               "check project access and dashboard/insight read/write scopes") from None
+        except URLError:
+            raise RuntimeError(f"PostHog {method} {parsed.path} could not connect") from None
+        if len(result) > MAX_RESPONSE_BYTES:
+            raise RuntimeError("PostHog API response exceeded the size limit")
+        try:
+            return json.loads(result)
+        except (ValueError, UnicodeError):
+            raise RuntimeError("PostHog returned an invalid JSON response") from None
+
+    def list_all(self, resource):
+        path = f"{resource}/?limit=100" + ("&basic=true" if resource == "insights" else "")
+        resources = []
+        visited = set()
+        while path:
+            if path in visited:
+                raise RuntimeError("PostHog repeated a pagination URL")
+            visited.add(path)
+            page = self.request("GET", path)
+            if not isinstance(page, dict) or not isinstance(page.get("results"), list):
+                raise RuntimeError("PostHog returned an invalid paginated response")
+            resources.extend(item for item in page["results"] if not item.get("deleted"))
+            path = page.get("next")
+            if path is not None and not isinstance(path, str):
+                raise RuntimeError("PostHog returned an invalid pagination URL")
+        return resources
+
+
+def match_resource(resources, desired):
+    identifier = next(tag for tag in desired["tags"] if tag != MANAGED_TAG)
+    tagged = [item for item in resources if identifier in item.get("tags", [])]
+    matches = tagged or [item for item in resources if item.get("name") == desired["name"]]
+    if len(matches) > 1:
+        raise ValueError(f"Multiple resources match {desired['name']}; resolve duplicates before applying")
+    return matches[0] if matches else None
+
+
+def upsert(api, resource, desired, existing, dashboard_id=None):
+    body = copy.deepcopy(desired)
+    if existing:
+        detail = api.request("GET", f"{resource}/{existing['id']}/?basic=true")
+        body["tags"] = sorted(set(body["tags"]) | set(detail.get("tags", [])))
+        if "group_titles" in body:
+            body["group_titles"] = {**(detail.get("group_titles") or {}), **body["group_titles"]}
+        if dashboard_id is not None:
+            # The legacy write field remains supported; read modern tile memberships so
+            # omission of that legacy field cannot remove an unrelated dashboard's tile.
+            if "dashboard_tiles" not in detail:
+                raise RuntimeError("PostHog omitted dashboard memberships; refusing to replace them")
+            memberships = {tile["dashboard_id"] for tile in detail["dashboard_tiles"] if not tile.get("deleted")}
+            if dashboard_id not in memberships:
+                body["dashboards"] = sorted(memberships | {dashboard_id})
+        if all(set(detail.get(key, [])) == set(value) if key == "tags" else detail.get(key) == value for key, value in body.items()):
+            return detail, "unchanged"
+        updated = api.request("PATCH", f"{resource}/{existing['id']}/", body)
+        return updated, "updated"
+    if dashboard_id is not None:
+        body["dashboards"] = [dashboard_id]
+    return api.request("POST", f"{resource}/", body), "created"
+
+
+def apply(api, pack):
+    dashboards = api.list_all("dashboards")
+    insights = api.list_all("insights")
+    dashboard_match = match_resource(dashboards, pack["dashboard"])
+    insight_matches = [match_resource(insights, desired) for desired in pack["insights"]]
+    dashboard, operation = upsert(api, "dashboards", pack["dashboard"], dashboard_match)
+    dashboard_id = dashboard["id"]
+    print(f"Dashboard {operation}: {api.host}/project/{api.prefix.split('/')[3]}/dashboard/{dashboard_id}")
+    resolved_insights = {}
+    for desired, existing in zip(pack["insights"], insight_matches):
+        insight, operation = upsert(api, "insights", desired, existing, dashboard_id)
+        resolved_insights[insight["id"]] = desired["tags"][1]
+        print(f"Insight {operation}: {desired['name']}")
+    dashboard = api.request("GET", f"dashboards/{dashboard_id}/")
+    runbooks = [tile for tile in dashboard.get("tiles", []) if (tile.get("text") or {}).get("body", "").startswith("### Fanta intelligence runbook")]
+    if len(runbooks) > 1:
+        raise ValueError("Multiple intelligence runbooks exist; resolve duplicates before applying")
+    runbook = runbooks[0] if runbooks else None
+    if not runbook or any(runbook["text"].get(key) != value for key, value in pack["runbook"].items()):
+        tile = {"text": copy.deepcopy(pack["runbook"])}
+        if runbook:
+            tile["id"] = runbook["id"]
+            tile["text"]["id"] = runbook["text"]["id"]
+        api.request("PATCH", f"dashboards/{dashboard_id}/", {"tiles": [tile]})
+        print("Experiment and interpretation runbook updated")
+    dashboard = api.request("GET", f"dashboards/{dashboard_id}/")
+    updates = []
+    for tile in dashboard.get("tiles", []):
+        insight_id = (tile.get("insight") or {}).get("id")
+        tag = resolved_insights.get(insight_id)
+        if tag:
+            layout = pack["tile_layouts"][tag]
+        elif (tile.get("text") or {}).get("body", "").startswith("### Fanta intelligence runbook"):
+            layout = {"layouts": {"sm": {"x": 0, "y": 0, "w": 12, "h": 9}}, "group_key": "start"}
+        else:
+            continue
+        desired = {**layout, "show_description": True}
+        if any(tile.get(key) != value for key, value in desired.items()):
+            updates.append({"id": tile["id"], **desired})
+    if updates:
+        api.request("PATCH", f"dashboards/{dashboard_id}/", {"tiles": updates})
+        print("Managed dashboard layout updated")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dry-run", action="store_true", help="Print definitions without credentials or network requests (default)")
+    modes.add_argument("--apply", action="store_true", help="Create or update the managed dashboard and insights")
+    parser.add_argument("--host", default="https://us.posthog.com", help="PostHog application origin, not the ingestion host")
+    parser.add_argument("--project-id", type=int, default=410640)
+    arguments = parser.parse_args()
+    host = urlsplit(arguments.host)
+    if host.scheme != "https" or not host.hostname or host.username or host.password or host.path not in ("", "/") or host.query or host.fragment:
+        parser.error("--host must be an HTTPS origin without credentials, path, query or fragment")
+    if arguments.project_id <= 0:
+        parser.error("--project-id must be positive")
+    pack = definitions()
+    if not arguments.apply:
+        print(json.dumps({"host": arguments.host.rstrip("/"), "project_id": arguments.project_id, **pack}, indent=2))
+        return 0
+    api_key = os.environ.get("POSTHOG_PERSONAL_API_KEY", "").strip()
+    if not api_key or any(character.isspace() or ord(character) < 32 for character in api_key):
+        parser.error("--apply requires POSTHOG_PERSONAL_API_KEY in the environment")
+    try:
+        apply(PostHogAPI(arguments.host, arguments.project_id, api_key), pack)
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError) as error:
+        # API error bodies are intentionally not printed: they can echo credentials.
+        print(f"PostHog setup failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

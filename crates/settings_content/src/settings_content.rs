@@ -536,15 +536,16 @@ impl From<Option<String>> for AudioOutputDeviceName {
     }
 }
 
-/// Control what info is collected by Fanta.
+/// Control what information Fanta collects.
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Debug, MergeFrom)]
 pub struct TelemetrySettingsContent {
-    /// Send debug info like crash reports.
+    /// Send crash diagnostics.
     ///
-    /// Default: true
+    /// Default: false
     pub diagnostics: Option<bool>,
-    /// Send anonymized usage data like what languages you're using Fanta with.
+    /// Share anonymous product workflows and AI performance metadata with PostHog.
+    /// Document and prompt contents are excluded. Set to false to opt out.
     ///
     /// Default: true
     pub metrics: Option<bool>,
