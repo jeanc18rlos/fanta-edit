@@ -316,7 +316,7 @@ impl RuntimeProgram {
         }
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index)?;
-            let path = entry.name().to_owned();
+            let path = entry.name()?.into_owned();
             validate_path(&path)?;
             if entry.is_dir()
                 || entry
@@ -897,12 +897,11 @@ mod tests {
             let mut entry = archive.by_index(index).expect("entry");
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes).expect("read entry");
-            if entry.name() == "doc.json" {
+            let name = entry.name().expect("entry name").into_owned();
+            if name == "doc.json" {
                 bytes.extend_from_slice(b" ");
             }
-            tampered
-                .start_file(entry.name().to_owned(), options)
-                .expect("start entry");
+            tampered.start_file(name, options).expect("start entry");
             tampered.write_all(&bytes).expect("write entry");
         }
         tampered
