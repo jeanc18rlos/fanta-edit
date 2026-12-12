@@ -16,7 +16,7 @@ is `telemetry.diagnostics`, which is off by default and stays off: the
 founder has not approved sending minidumps. So today a panic in a released
 build reaches nobody.
 
-[ADR 0032](0032-send-editor-product-metrics-straight-to-posthog-on.md) turned
+[ADR 0034](0034-send-editor-product-metrics-straight-to-posthog-on.md) turned
 usage metrics on by default and sends them to PostHog. On 2026-12-02 the
 founder asked to send panics there as well.
 
@@ -71,6 +71,6 @@ covers the metrics switch for every event, this one included.
 ## References
 
 - [ADR 0028](0028-choose-the-tools-that-run-the-business.md),
-  [ADR 0032](0032-send-editor-product-metrics-straight-to-posthog-on.md)
+  [ADR 0034](0034-send-editor-product-metrics-straight-to-posthog-on.md)
 - [PostHog in Fanta](../fanta/posthog.md)
 - `crates/fanta/src/reliability.rs`, `crates/client/src/telemetry/posthog.rs`

@@ -109,7 +109,7 @@ Error reports follow the usage metrics switch. A panic found while metrics are
 off is marked as handled and never sent later. Crash diagnostics
 (`telemetry.diagnostics`) is a separate switch that also uploads crash dumps;
 it stays off by default. Crashes that are not Rust panics are not reported.
-[ADR 0033](../decisions/0033-report-editor-panics-to-posthog-alongside-sentry.md)
+[ADR 0035](../decisions/0035-report-editor-panics-to-posthog-alongside-sentry.md)
 records the decision.
 
 ## Account link
