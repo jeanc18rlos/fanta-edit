@@ -172,7 +172,7 @@ pub fn init(client: &Arc<Client>, cx: &mut App) {
         let client = client.clone();
         move |_: &SignIn, cx| {
             if let Some(client) = client.upgrade() {
-                client.sign_in_and_report(false, cx);
+                client.sign_in_and_report("command", false, cx);
             }
         }
     })
@@ -252,6 +252,19 @@ pub struct SignInCanceled;
 #[derive(Error, Debug)]
 #[error("Sign-in did not complete.")]
 pub struct SignInEndedElsewhere;
+
+fn sign_in_phase(result: &Result<()>) -> &'static str {
+    match result {
+        Ok(()) => "completed",
+        Err(error)
+            if error.downcast_ref::<SignInCanceled>().is_some()
+                || error.downcast_ref::<SignInEndedElsewhere>().is_some() =>
+        {
+            "canceled"
+        }
+        Err(_) => "failed",
+    }
+}
 
 #[derive(Error, Debug)]
 pub enum EstablishConnectionError {
@@ -741,10 +754,15 @@ impl Client {
     }
 
     /// Signs in from a control that has no place to show an error: failures become account notices.
-    pub fn sign_in_and_report(self: &Arc<Self>, try_provider: bool, cx: &mut App) {
+    pub fn sign_in_and_report(
+        self: &Arc<Self>,
+        source: &'static str,
+        try_provider: bool,
+        cx: &mut App,
+    ) {
         let client = self.clone();
         cx.spawn(async move |cx| {
-            if let Err(error) = client.sign_in_with_optional_connect(try_provider, cx).await
+            if let Err(error) = client.sign_in_from(source, try_provider, cx).await
                 && error.downcast_ref::<SignInCanceled>().is_none()
                 && error.downcast_ref::<SignInEndedElsewhere>().is_none()
             {
@@ -1151,6 +1169,42 @@ impl Client {
         }
 
         Ok(())
+    }
+
+    /// Signs in for the control named by `source`, a fixed identifier, and records the attempt
+    /// as the `sign_in` workflow.
+    pub async fn sign_in_from(
+        self: &Arc<Self>,
+        source: &'static str,
+        try_provider: bool,
+        cx: &AsyncApp,
+    ) -> Result<()> {
+        // An attempt that finds the account connected, or joins a pending one, is not a new sign-in.
+        let recorded = self.account_access_token().is_none()
+            && !matches!(
+                *self.status().borrow(),
+                Status::Authenticating | Status::Reauthenticating
+            );
+        let started = Instant::now();
+        if recorded {
+            ::telemetry::event!(
+                "Fanta Workflow",
+                workflow = "sign_in",
+                source,
+                phase = "started"
+            );
+        }
+        let result = self.sign_in_with_optional_connect(try_provider, cx).await;
+        if recorded {
+            ::telemetry::event!(
+                "Fanta Workflow",
+                workflow = "sign_in",
+                source,
+                phase = sign_in_phase(&result),
+                duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            );
+        }
+        result
     }
 
     /// Performs a sign-in and also (optionally) connects to Collab.
@@ -1850,6 +1904,9 @@ impl Client {
             state.stored_credentials = None;
             state.credentials.take().is_some()
         };
+        if had_credentials {
+            ::telemetry::event!("Fanta Workflow", workflow = "sign_out", phase = "completed");
+        }
         self.cloud_client.clear_credentials();
         self.disconnect(cx);
 
@@ -2172,6 +2229,14 @@ mod tests {
     use settings::SettingsStore;
     use std::future;
 
+    #[test]
+    fn sign_in_phase_separates_completed_canceled_and_failed_attempts() {
+        assert_eq!(sign_in_phase(&Ok(())), "completed");
+        assert_eq!(sign_in_phase(&Err(SignInCanceled.into())), "canceled");
+        assert_eq!(sign_in_phase(&Err(SignInEndedElsewhere.into())), "canceled");
+        assert_eq!(sign_in_phase(&Err(anyhow!("network error"))), "failed");
+    }
+
     #[derive(Default)]
     struct CountingCredentialsProvider {
         credentials: Mutex<Option<(String, Vec<u8>)>>,
@@ -2416,7 +2481,7 @@ mod tests {
         client.override_authenticate(|cx| {
             cx.background_spawn(async { Err(anyhow!("Could not open the sign-in page.")) })
         });
-        cx.update(|cx| client.sign_in_and_report(false, cx));
+        cx.update(|cx| client.sign_in_and_report("test", false, cx));
         cx.run_until_parked();
         assert_eq!(
             client.account_notices().borrow().as_deref(),
@@ -2426,7 +2491,7 @@ mod tests {
         client.set_status(Status::SignedOut, &cx.to_async());
         *client.state.write().account_notice.0.borrow_mut() = None;
         client.override_authenticate(|cx| cx.background_spawn(future::pending()));
-        cx.update(|cx| client.sign_in_and_report(false, cx));
+        cx.update(|cx| client.sign_in_and_report("test", false, cx));
         cx.run_until_parked();
         assert_eq!(*client.status().borrow(), Status::Authenticating);
 
@@ -2584,10 +2649,10 @@ mod tests {
         });
         client.override_authenticate(|cx| cx.background_spawn(future::pending()));
         cx.update(|cx| {
-            client.sign_in_and_report(false, cx);
+            client.sign_in_and_report("test", false, cx);
         });
         cx.run_until_parked();
-        cx.update(|cx| client.sign_in_and_report(false, cx));
+        cx.update(|cx| client.sign_in_and_report("test", false, cx));
         cx.run_until_parked();
         client.cancel_sign_in(&cx.to_async());
         cx.run_until_parked();
@@ -2605,9 +2670,9 @@ mod tests {
                 Err(anyhow!("Could not open the sign-in page."))
             })
         });
-        cx.update(|cx| client.sign_in_and_report(false, cx));
+        cx.update(|cx| client.sign_in_and_report("test", false, cx));
         cx.run_until_parked();
-        cx.update(|cx| client.sign_in_and_report(false, cx));
+        cx.update(|cx| client.sign_in_and_report("test", false, cx));
         cx.run_until_parked();
         fail_tx.send(()).ok();
         cx.run_until_parked();

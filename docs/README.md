@@ -45,7 +45,8 @@ How Fanta is built and decided:
   [`runtime-bundle.md`](./fanta/runtime-bundle.md) for compiling a project into the bundle the runtime loads,
   [`website-export.md`](./fanta/website-export.md) for publishing a static viewer,
   [`windows-development.md`](./fanta/windows-development.md) for building and testing on Windows, and
-  [`code-first-audit.md`](./fanta/code-first-audit.md) for the architecture review, plus
+  [`code-first-audit.md`](./fanta/code-first-audit.md) for the architecture review,
+  [`posthog.md`](./fanta/posthog.md) for native analytics and remote feature flags, plus
   [`disabled-services-binnacle.md`](./fanta/disabled-services-binnacle.md),
   the record of which inherited Fanta services are switched off and why.
 - [`live-mcp-v2.md`](./live-mcp-v2.md) and

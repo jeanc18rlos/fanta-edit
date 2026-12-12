@@ -1550,13 +1550,26 @@ impl project::ProjectItem for FigItem {
                         cx,
                     )
                 });
-                return Ok(item);
+                return crate::ProductWorkflow::start("document_open", "native_project")
+                    .finish(Ok(item));
             }
             let item = cx.new(|cx| {
                 let load_path = abs_path.clone();
                 let load_project_root = project_root.clone();
                 let project_reads = Arc::new(ProjectReads::default());
                 let load_task = cx.spawn({
+                    let workflow = crate::ProductWorkflow::start(
+                        "document_open",
+                        if load_project_root.is_some() {
+                            "native_project"
+                        } else if load_path.extension().and_then(|extension| extension.to_str())
+                            == Some("fig")
+                        {
+                            "fig_import"
+                        } else {
+                            "native_import"
+                        },
+                    );
                     let project = project.downgrade();
                     let project_reads = project_reads.clone();
                     async move |this, cx| {
@@ -1628,6 +1641,15 @@ impl project::ProjectItem for FigItem {
                             }
                         }
                         let load_result = load.await;
+                        let workflow = if let Ok((document, _, _, _)) = &load_result {
+                            workflow
+                                .count("page_count", document.doc.pages().len())
+                                .count("node_count", document.doc.scene.len())
+                                .count("asset_count", document.raw_assets.len())
+                        } else {
+                            workflow
+                        };
+                        let load_result = workflow.finish(load_result);
 
                         let (document, materialized, session, import_warning) = match load_result {
                             Ok((document, materialized, session, import_warning)) => {
@@ -3023,6 +3045,7 @@ impl FigItem {
             .context("the document is still loading")?;
         let did = document.doc.undo().context("undoing canvas operation")?;
         if did {
+            telemetry::event!("Fanta History Applied", action = "undo");
             let surviving_selection = document
                 .doc
                 .selection
@@ -3057,6 +3080,7 @@ impl FigItem {
             .context("the document is still loading")?;
         let did = document.doc.redo().context("redoing canvas operation")?;
         if did {
+            telemetry::event!("Fanta History Applied", action = "redo");
             let surviving_selection = document
                 .doc
                 .selection
@@ -3082,6 +3106,18 @@ impl FigItem {
         let was_dirty = self.dirty;
         if self.document.ready().is_some() {
             self.dirty = true;
+        }
+        if !was_dirty
+            && self.dirty
+            && let Some(document) = self.document.ready()
+        {
+            telemetry::event!(
+                "Fanta Document Edited",
+                source = if transient { "preview" } else { "edit" },
+                page_count = document.doc.pages().len(),
+                node_count = document.doc.scene.len(),
+                selection_count = document.doc.selection.len(),
+            );
         }
         // Preview frames fire per pointer move; once the dirty transition has
         // been announced, heavyweight listeners can ignore the rest.
@@ -3280,7 +3316,18 @@ impl FigItem {
             .lock()
             .expect("save test barrier")
             .take();
-        cx.spawn(async move |this, cx| {
+        let workflow = crate::ProductWorkflow::start(
+            "document_save",
+            match (computed_source_layout, kind) {
+                (true, _) => "computed_layout",
+                (false, SaveKind::Auto) => "autosave",
+                (false, SaveKind::Explicit) => "explicit",
+            },
+        )
+        .count("page_count", doc.pages().len())
+        .count("node_count", doc.scene.len())
+        .count("asset_count", raw_assets.len());
+        let save = cx.spawn(async move |this, cx| {
             write_lease.wait_for_turn().await;
             let prepared = this.update(cx, |this, _| {
                 anyhow::ensure!(
@@ -3442,10 +3489,22 @@ impl FigItem {
             })?;
             drop(write_lease);
             result.map(|_| materializing.then_some(target))
-        })
+        });
+        cx.background_spawn(async move { workflow.finish(save.await) })
     }
 
     pub(crate) fn save_as(
+        &mut self,
+        project: Entity<Project>,
+        destination: ProjectPath,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let workflow = crate::ProductWorkflow::start("document_save_as", "explicit");
+        let save = self.save_as_destination(project, destination, cx);
+        cx.background_spawn(async move { workflow.finish(save.await) })
+    }
+
+    fn save_as_destination(
         &mut self,
         project: Entity<Project>,
         destination: ProjectPath,

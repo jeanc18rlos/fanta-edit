@@ -1013,6 +1013,15 @@ impl ToolCallLayout {
     }
 }
 
+/// Why a failed turn sends the person to their Fanta account, if it does.
+fn upgrade_prompt_reason(error: &ThreadError) -> Option<&'static str> {
+    match error {
+        ThreadError::PaymentRequired => Some("no_credits"),
+        ThreadError::NoCredentials { .. } => Some("signed_out"),
+        _ => None,
+    }
+}
+
 fn full_path_for_empty_project_path(file: &dyn language::File, cx: &App) -> Option<String> {
     if file.path().file_name().is_some() {
         return None;
@@ -2201,8 +2210,22 @@ impl ThreadView {
         // again.
         self.resume_turn_after_compaction = false;
         self.emit_thread_error_telemetry(&error, cx);
+        if self.uses_fanta_account(cx)
+            && let Some(reason) = upgrade_prompt_reason(&error)
+        {
+            telemetry::upgrade_prompt(reason, "agent_panel");
+        }
         self.thread_error = Some(error);
         cx.notify();
+    }
+
+    fn uses_fanta_account(&self, cx: &App) -> bool {
+        self.as_native_thread(cx).is_some_and(|thread| {
+            thread
+                .read(cx)
+                .model()
+                .is_some_and(|model| model.provider_id().0.as_ref() == "Fanta")
+        })
     }
 
     fn emit_thread_error_telemetry(&self, error: &ThreadError, cx: &mut Context<Self>) {
@@ -11511,12 +11534,7 @@ impl ThreadView {
     }
 
     fn render_payment_required_error(&self, cx: &mut Context<Self>) -> Callout {
-        let fanta_account = self.as_native_thread(cx).is_some_and(|thread| {
-            thread
-                .read(cx)
-                .model()
-                .is_some_and(|model| model.provider_id().0.as_ref() == "Fanta")
-        });
+        let fanta_account = self.uses_fanta_account(cx);
         let message = if fanta_account {
             "Your Fanta credits are exhausted. Add credits or subscribe to keep using the agent."
         } else {
@@ -13076,6 +13094,22 @@ mod tests {
     use std::path::Path;
     use util::path;
     use workspace::MultiWorkspace;
+
+    #[test]
+    fn upgrade_prompt_reason_covers_credit_and_sign_in_errors_only() {
+        assert_eq!(
+            upgrade_prompt_reason(&ThreadError::PaymentRequired),
+            Some("no_credits")
+        );
+        assert_eq!(
+            upgrade_prompt_reason(&ThreadError::NoCredentials {
+                provider: "Fanta".into()
+            }),
+            Some("signed_out")
+        );
+        assert_eq!(upgrade_prompt_reason(&ThreadError::Refusal), None);
+        assert_eq!(upgrade_prompt_reason(&ThreadError::PromptTooLarge), None);
+    }
 
     fn native_command(name: &str) -> acp::AvailableCommand {
         acp::AvailableCommand::new(name, "").meta(acp_thread::meta_with_command_category(

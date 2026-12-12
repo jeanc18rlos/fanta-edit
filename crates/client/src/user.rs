@@ -713,6 +713,9 @@ impl UserStore {
         let Some(client) = self.client.upgrade() else {
             return Task::ready(Ok(()));
         };
+        client
+            .telemetry()
+            .set_organization_id(Some(organization_id.0.clone()));
         let Some(system_id) = client.telemetry().system_id().map(|id| id.to_string()) else {
             // Without a system ID we have no addressable target row on the
             // server, so the selection stays purely session-local.
@@ -898,6 +901,14 @@ impl UserStore {
             amount: response.plan.usage.edit_predictions.used as i32,
         }));
         self.plan_info = Some(response.plan);
+        if let Some(client) = self.client.upgrade() {
+            client.telemetry.set_plan(self.plan().map(telemetry_plan));
+            client.telemetry.set_organization_id(
+                self.current_organization
+                    .as_ref()
+                    .map(|organization| organization.id.0.clone()),
+            );
+        }
         cx.emit(Event::PrivateUserInfoUpdated);
     }
 
@@ -1084,6 +1095,18 @@ impl EditPredictionUsage {
     }
 }
 
+/// The plan as analytics names it: a fixed identifier, never an account or organization id.
+fn telemetry_plan(plan: Plan) -> &'static str {
+    match plan {
+        Plan::FantaFree => "free",
+        Plan::FantaPro => "pro",
+        Plan::FantaProTrial => "pro_trial",
+        Plan::FantaBusiness => "business",
+        Plan::FantaVip => "vip",
+        Plan::FantaStudent => "student",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,6 +1115,16 @@ mod tests {
     use gpui::TestAppContext;
     use http_client::FakeHttpClient;
     use settings::SettingsStore;
+
+    #[test]
+    fn telemetry_plan_names_every_plan_with_a_short_identifier() {
+        assert_eq!(telemetry_plan(Plan::FantaFree), "free");
+        assert_eq!(telemetry_plan(Plan::FantaPro), "pro");
+        assert_eq!(telemetry_plan(Plan::FantaProTrial), "pro_trial");
+        assert_eq!(telemetry_plan(Plan::FantaBusiness), "business");
+        assert_eq!(telemetry_plan(Plan::FantaVip), "vip");
+        assert_eq!(telemetry_plan(Plan::FantaStudent), "student");
+    }
 
     #[gpui::test]
     async fn test_failed_account_load_after_sign_in_signs_out_and_tells_the_user(

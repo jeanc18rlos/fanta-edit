@@ -2232,6 +2232,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-socks",
  "url",
+ "uuid",
  "windows 0.61.3",
  "worktree",
 ]
@@ -5630,6 +5631,7 @@ dependencies = [
  "schemars 1.0.4",
  "serde_json",
  "settings",
+ "telemetry",
 ]
 
 [[package]]
@@ -5706,6 +5708,7 @@ dependencies = [
  "skia-bindings",
  "skia-safe",
  "smallvec",
+ "telemetry",
  "tempfile",
  "theme_settings",
  "url",

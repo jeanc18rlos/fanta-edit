@@ -118,6 +118,18 @@ impl EditorSession {
             return;
         }
         self.mode = mode;
+        telemetry::event!(
+            "Fanta Action Invoked",
+            action = match mode {
+                EditorMode::Design => "editor.mode.Design",
+                EditorMode::Prototype => "editor.mode.Prototype",
+                EditorMode::Motion => "editor.mode.Motion",
+                EditorMode::Draw => "editor.mode.Draw",
+                EditorMode::Dev => "editor.mode.Dev",
+                EditorMode::Code => "editor.mode.Code",
+                EditorMode::Comments => "editor.mode.Comments",
+            }
+        );
         cx.emit(EditorSessionEvent::ModeChanged(mode));
         cx.notify();
     }
@@ -127,6 +139,14 @@ impl EditorSession {
             return;
         }
         self.workspace = workspace;
+        telemetry::event!(
+            "Fanta Action Invoked",
+            action = match workspace {
+                EditorWorkspace::Canvas => "editor.workspace.Canvas",
+                EditorWorkspace::Variables => "editor.workspace.Variables",
+                EditorWorkspace::Code => "editor.workspace.Code",
+            }
+        );
         cx.emit(EditorSessionEvent::WorkspaceChanged(workspace));
         cx.notify();
     }

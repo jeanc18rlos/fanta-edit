@@ -15,6 +15,7 @@ use smol::stream::StreamExt;
 use std::{
     ffi::OsStr,
     fs,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -41,13 +42,20 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
     })
     .detach();
 
-    if client.telemetry().diagnostics_enabled() {
+    cx.background_spawn({
         let client = client.clone();
-        cx.background_spawn(async move {
-            upload_previous_minidumps(client).await.warn_on_err();
-        })
-        .detach()
-    }
+        let diagnostics_enabled = client.telemetry().diagnostics_enabled();
+        async move {
+            // First, because a successful upload deletes the records this reads.
+            report_previous_panics(&client, paths::logs_dir())
+                .await
+                .warn_on_err();
+            if diagnostics_enabled {
+                upload_previous_minidumps(client).await.warn_on_err();
+            }
+        }
+    })
+    .detach();
 
     cx.observe_new(move |project: &mut Project, _, cx| {
         let client = client.clone();
@@ -144,6 +152,65 @@ fn start_memory_usage_logging(cx: &App) {
     .detach();
 }
 
+/// Sends each saved panic to PostHog error tracking once, as its message and source location.
+/// It follows the usage metrics switch, not crash diagnostics, which also uploads minidumps.
+async fn report_previous_panics(client: &Arc<Client>, logs_dir: &Path) -> Result<()> {
+    let metrics_enabled = client.telemetry().metrics_enabled();
+    let mut children = smol::fs::read_dir(logs_dir).await?;
+    while let Some(child) = children.next().await {
+        let record_path = child?.path();
+        if record_path.extension() != Some(OsStr::new("json")) {
+            continue;
+        }
+        let reported_path = record_path.with_extension("reported");
+        if smol::fs::metadata(&reported_path).await.is_ok() {
+            continue;
+        }
+        let Ok(crash) = smol::fs::read(&record_path)
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|data| Ok(serde_json::from_slice::<crashes::CrashInfo>(&data)?))
+        else {
+            continue;
+        };
+        let Some(panic) = &crash.panic else {
+            continue;
+        };
+        // Marked even when metrics are off, so a panic from an opted-out launch is never sent later.
+        smol::fs::write(&reported_path, b"").await?;
+        if metrics_enabled {
+            ::telemetry::send_event(panic_event(panic, &crash.init.fanta_version));
+        }
+    }
+    Ok(())
+}
+
+fn panic_event(panic: &crashes::CrashPanic, crashed_version: &str) -> ::telemetry::Event {
+    let (file, line) = match panic.span.rsplit_once(':') {
+        Some((file, line)) => (file, line.parse::<u64>().ok()),
+        None => (panic.span.as_str(), None),
+    };
+    // Frames read `function (file.rs:line)`, innermost first.
+    let function = panic
+        .backtrace
+        .first()
+        .and_then(|frame| frame.rsplit_once(" ("))
+        .map_or("", |(function, _)| function);
+    let mut properties = std::collections::HashMap::from([
+        ("exception_message".to_string(), panic.message.as_str().into()),
+        ("exception_file".to_string(), file.into()),
+        ("exception_function".to_string(), function.into()),
+        ("crashed_version".to_string(), crashed_version.into()),
+    ]);
+    if let Some(line) = line {
+        properties.insert("exception_line".to_string(), line.into());
+    }
+    ::telemetry::Event {
+        event_type: "$exception".into(),
+        event_properties: properties,
+    }
+}
+
 pub async fn upload_previous_minidumps(client: Arc<Client>) -> anyhow::Result<()> {
     let Some(minidump_endpoint) = MINIDUMP_ENDPOINT.as_ref() else {
         log::warn!("Minidump endpoint not set");
@@ -178,6 +245,7 @@ pub async fn upload_previous_minidumps(client: Arc<Client>) -> anyhow::Result<()
         .log_err()
         .is_some()
         {
+            fs::remove_file(json_path.with_extension("reported")).ok();
             fs::remove_file(child_path).ok();
             fs::remove_file(json_path).ok();
         }
@@ -424,5 +492,57 @@ impl FormExt for Form {
             Some(value) => self.text(label.into(), value.into()),
             None => self,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panic_event_carries_the_message_location_and_crashed_version_only() {
+        let event = panic_event(
+            &crashes::CrashPanic {
+                message: "index out of bounds".into(),
+                span: "crates/fig_viewer/src/view.rs:5870".into(),
+                backtrace: vec![
+                    "fig_viewer::view::FigView::start_prototype (view.rs:5870)".into(),
+                    "gpui::app::App::update (app.rs:12)".into(),
+                ],
+            },
+            "2.0.0",
+        );
+        assert_eq!(event.event_type, "$exception");
+        assert_eq!(
+            event.event_properties,
+            std::collections::HashMap::from([
+                ("exception_message".to_string(), "index out of bounds".into()),
+                (
+                    "exception_file".to_string(),
+                    "crates/fig_viewer/src/view.rs".into()
+                ),
+                ("exception_line".to_string(), 5870.into()),
+                (
+                    "exception_function".to_string(),
+                    "fig_viewer::view::FigView::start_prototype".into()
+                ),
+                ("crashed_version".to_string(), "2.0.0".into()),
+            ])
+        );
+
+        let without_location = panic_event(
+            &crashes::CrashPanic {
+                message: "Box<Any>".into(),
+                span: String::new(),
+                backtrace: Vec::new(),
+            },
+            "2.0.0",
+        );
+        assert_eq!(without_location.event_properties["exception_file"], "");
+        assert!(
+            !without_location
+                .event_properties
+                .contains_key("exception_line")
+        );
     }
 }

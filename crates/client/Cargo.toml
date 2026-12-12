@@ -61,6 +61,7 @@ tokio-socks.workspace = true
 tokio.workspace = true
 url.workspace = true
 util.workspace = true
+uuid.workspace = true
 worktree.workspace = true
 fanta_credentials_provider.workspace = true
 

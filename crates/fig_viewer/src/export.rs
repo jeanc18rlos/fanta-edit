@@ -367,6 +367,30 @@ impl ExportOutcome {
 }
 
 pub(crate) fn run_export_jobs(batch: ExportBatch) -> Result<ExportOutcome> {
+    let formats = batch
+        .requests
+        .iter()
+        .map(|request| request.format)
+        .collect::<HashSet<_>>();
+    let format = match formats.iter().next() {
+        Some(format) if formats.len() == 1 => format.extension(),
+        Some(_) => "mixed",
+        None => "none",
+    };
+    let workflow = crate::ProductWorkflow::start("export", "canvas")
+        .format(format)
+        .count("selection_count", batch.targets.len())
+        .count("request_count", batch.requests.len())
+        .count("format_count", formats.len());
+    let result = export_batch(batch);
+    let workflow = match &result {
+        Ok(outcome) => workflow.count("file_count", outcome.paths.len()),
+        Err(_) => workflow,
+    };
+    workflow.finish(result)
+}
+
+fn export_batch(batch: ExportBatch) -> Result<ExportOutcome> {
     if batch.targets.is_empty() || batch.requests.is_empty() {
         bail!("there is nothing to export");
     }
