@@ -218,7 +218,8 @@ Findings:
 
 ### Open licensing questions
 
-For the founder. No licence was changed for either.
+For the founder. A was decided on 2026-12-12; B is still open, and no
+licence was changed for it.
 
 **A. `fanta-format` embeds a file outside the relicensed crates.**
 `crates/fanta-format/src/project/web.rs` (line 69) compiles
@@ -234,6 +235,9 @@ default, GPL-3.0-or-later. The other three embedded web files (`index.html`,
 - add `web/fanta-canvas-web` to the Apache-2.0 scope in `NOTICE.md`; or
 - hold `fanta-format` back as `fanta-fig-interop` is, until the file is
   settled.
+
+Decided 2026-12-12: the founder chose the first option. `NOTICE.md` now names
+`web/fanta-canvas-web` in the Apache-2.0 scope.
 
 **B. Spectrum-derived material outside the four golden files.** A
 case-insensitive search for "Spectrum" in the 17 relicensed crates finds 15

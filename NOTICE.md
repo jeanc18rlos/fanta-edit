@@ -17,6 +17,8 @@ affiliated with or endorsed by Zed Industries, Inc.
   `fanta-runtime`, `fanta-site` and `fanta-wasm-engine`. Their `LICENSE-APACHE`
   links point at the licence text only: the Zed Industries copyright line at
   the top of that file covers the code inherited from Zed, not the engine.
+  `web/fanta-canvas-web`, the canvas script that `fanta-format` embeds and
+  writes into every saved project, is (c) Fanta and Apache-2.0 with them.
   `fanta-fig-interop` belongs to the same group and stays GPL-3.0 until the
   origin of its `tests/golden` fixtures is settled (spec 0002, T2). See
   `crates/VENDORED.md` for the engine's upstream provenance. The reusable UI

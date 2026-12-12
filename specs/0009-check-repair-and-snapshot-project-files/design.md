@@ -264,9 +264,8 @@ impl History {
   will index git objects. T4 greps for walkers and adds a test per one.
 - **Licence.** `fanta-format` and `fanta-doc` are Apache-2.0 since #231
   (spec 0002 T2, ADR 0026). `fanta-format` embeds
-  `web/fanta-canvas-web/src/fanta-canvas.js`, which is outside the relicensed
-  crates; T8 waits for the founder's decision on that file, recorded as an
-  open item in spec 0002's `design.md`.
+  `web/fanta-canvas-web/src/fanta-canvas.js`, which the founder added to the
+  Apache-2.0 scope in `NOTICE.md` on 2026-12-12 (spec 0002's `design.md`).
 
 ## Verification
 
