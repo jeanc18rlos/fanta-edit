@@ -8,6 +8,8 @@
 //! through the `fanta-compile` CLI.
 
 #![forbid(unsafe_code)]
+// Parsers of untrusted files must not panic on them; tests may unwrap.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::let_underscore_must_use))]
 
 use fanta_doc::motion::CompiledMotionLibrary;
 use fanta_doc::{AssetId, Doc, NodeId};
@@ -314,7 +316,7 @@ impl RuntimeProgram {
         }
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index)?;
-            let path = entry.name().to_owned();
+            let path = entry.name()?.into_owned();
             validate_path(&path)?;
             if entry.is_dir()
                 || entry
@@ -845,6 +847,36 @@ mod tests {
     }
 
     #[test]
+    fn deleting_the_flow_start_frame_without_clearing_it_is_rejected() {
+        let mut document = Doc::new();
+        let page = document
+            .scene
+            .insert(CanvasNode::new(NodeData::Group(GroupNode::default())))
+            .expect("insert page");
+        document.add_page(page);
+        let mut frame = CanvasNode::new(NodeData::Group(GroupNode {
+            clip_size: Some([100.0, 100.0]),
+            ..GroupNode::default()
+        }));
+        frame.parent = Some(page);
+        let frame = document.scene.insert(frame).expect("insert frame");
+        document.flow_start = Some(frame);
+        let snapshot = vec![document.scene.get(frame).expect("frame").clone()];
+        document
+            .apply(fanta_doc::Operation::DeleteSubtree { snapshot })
+            .expect("delete frame");
+
+        let error =
+            RuntimeProgram::from_document(document, BTreeMap::new(), Vec::new(), BTreeMap::new())
+                .err()
+                .expect("a dangling flow start is rejected");
+        assert!(
+            error.to_string().contains("missing starting frame"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn bundles_are_deterministic_and_reload_without_a_parser() {
         let program = program();
         let bundle = program.to_bundle().expect("bundle");
@@ -865,12 +897,11 @@ mod tests {
             let mut entry = archive.by_index(index).expect("entry");
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes).expect("read entry");
-            if entry.name() == "doc.json" {
+            let name = entry.name().expect("entry name").into_owned();
+            if name == "doc.json" {
                 bytes.extend_from_slice(b" ");
             }
-            tampered
-                .start_file(entry.name().to_owned(), options)
-                .expect("start entry");
+            tampered.start_file(name, options).expect("start entry");
             tampered.write_all(&bytes).expect("write entry");
         }
         tampered
