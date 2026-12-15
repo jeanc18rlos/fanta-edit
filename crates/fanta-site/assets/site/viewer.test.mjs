@@ -22,7 +22,10 @@ const diagnostic = {
 async function mount(view) {
   const elements = new Map();
   const select = selector => {
-    if (!elements.has(selector)) elements.set(selector, {hidden: false, textContent: "", addEventListener() {}});
+    if (!elements.has(selector)) {
+      const handlers = {};
+      elements.set(selector, {hidden: false, textContent: "", handlers, addEventListener: (name, handler) => { handlers[name] = handler; }});
+    }
     return elements.get(selector);
   };
   const listeners = new Map();
@@ -39,7 +42,7 @@ async function mount(view) {
   globalThis.fetch = async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(0)});
   globalThis.fakeRuntime = {loadBundle: async () => ({flows: [], clips: []}), createPlayer: async () => player};
   await view({page: "1:2"});
-  return {player, status: select("[data-fanta-status]")};
+  return {player, status: select("[data-fanta-status]"), pages: select("[data-fanta-pages]")};
 }
 
 test("the play view keeps runtime diagnostics out of its status line", async context => {
@@ -67,4 +70,18 @@ test("a page view shows failures but not runtime diagnostics", async context => 
   player.emit("error", new Error("Rendering failed"));
   assert.equal(status.hidden, false);
   assert.equal(status.textContent, "This page could not be displayed. Rendering failed");
+});
+
+test("the page menu only changes the path", async () => {
+  const {pages} = await mount(mountPage);
+  const choose = value => {
+    globalThis.location = {href: "https://site.example/shared/web/", pathname: "/shared/web/"};
+    pages.value = value;
+    pages.handlers.change();
+    return globalThis.location;
+  };
+  assert.equal(choose("../movil/").pathname, "/shared/movil/");
+  for (const value of ["javascript:alert(1)", "https://elsewhere.example/"]) {
+    assert.equal(choose(value).href, "https://site.example/shared/web/");
+  }
 });
