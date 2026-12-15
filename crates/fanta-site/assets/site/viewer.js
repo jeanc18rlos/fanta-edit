@@ -39,7 +39,8 @@ export async function mountPage({page}) {
   const status = document.querySelector("[data-fanta-status]");
   const level = document.querySelector("[data-fanta-zoom-level]");
   const pages = document.querySelector("[data-fanta-pages]");
-  pages?.addEventListener("change", () => { location.href = pages.value; });
+  // Only the path: an assigned href could leave the site or run a javascript: URL.
+  pages?.addEventListener("change", () => { location.pathname = new URL(pages.value, location.href).pathname; });
 
   let player;
   try {
