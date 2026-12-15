@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Proves spec 0016's password-protected share on docs/samples/design-system
+# Proves spec 0018's password-protected share on docs/samples/design-system
 # and docs/samples/auth-wizard: exports each with `fanta-site --basic-auth`,
 # serves it with the exported serve.mjs and a generated passphrase on a free
 # loopback port, and checks that index.html, play/ and the runtime's

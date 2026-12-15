@@ -1,6 +1,6 @@
 # Design system
 
-The sample that spec 0017's code generation is proven on: a Theme collection
+The sample that spec 0019's code generation is proven on: a Theme collection
 with Light and Dark modes (seven colours, two corner radii, a spacing step and
 three text styles), atoms (a Button set of Variant by State, an Input set and
 a Badge), a molecule (FormField), an organism (LoginCard), and two screens,

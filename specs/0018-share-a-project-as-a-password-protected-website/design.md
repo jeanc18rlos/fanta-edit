@@ -96,7 +96,7 @@ variable.
 ## Verification
 
 - A1, A2, A7: `cargo test -p fanta-site`, plus a Playwright check of the
-  play page in the sample flow (spec 0017's harness runs it).
+  play page in the sample flow (spec 0019's harness runs it).
 - A3: a `fanta-site` test exporting with a sentinel `FANTA_SITE_PASSWORD`
   and grepping every written file.
 - A4, A5: `node --test crates/fanta-site/assets/hosting/*.test.mjs`, added to

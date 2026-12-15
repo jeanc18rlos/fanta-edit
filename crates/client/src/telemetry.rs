@@ -1,4 +1,5 @@
 mod event_coalescer;
+mod posthog;
 
 use crate::TelemetrySettings;
 use anyhow::{Context as _, Result};
@@ -6,14 +7,14 @@ use clock::SystemClock;
 use fs::Fs;
 use futures::channel::mpsc;
 use futures::{Future, StreamExt};
-use gpui::{App, AppContext as _, BackgroundExecutor, Task};
-use http_client::{self, AsyncBody, HttpClient, HttpClientWithUrl, Method, Request};
+use gpui::{App, AppContext as _, BackgroundExecutor, BorrowAppContext as _, Task};
+use http_client::HttpClientWithUrl;
 use parking_lot::Mutex;
 use regex::Regex;
 use release_channel::ReleaseChannel;
 use settings::{Settings, SettingsStore};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::sync::LazyLock;
@@ -35,12 +36,15 @@ use util::ResultExt as _;
 use worktree::{UpdatedEntriesSet, WorktreeId};
 
 use self::event_coalescer::EventCoalescer;
+use self::posthog::PostHog;
 
 pub struct Telemetry {
     clock: Arc<dyn SystemClock>,
     http_client: Arc<HttpClientWithUrl>,
     executor: BackgroundExecutor,
     state: Arc<Mutex<TelemetryState>>,
+    posthog: Option<PostHog>,
+    posthog_flags_task: Mutex<Option<Task<()>>>,
 }
 
 struct TelemetryState {
@@ -49,6 +53,8 @@ struct TelemetryState {
     installation_id: Option<Arc<str>>, // Per app installation (different for dev, nightly, preview, and stable)
     session_id: Option<String>,        // Per app launch
     metrics_id: Option<Arc<str>>,      // Per logged-in user
+    plan: Option<&'static str>,
+    organization_id: Option<Arc<str>>,
     release_channel: Option<ReleaseChannel>,
     architecture: &'static str,
     events_queue: Vec<EventWrapper>,
@@ -57,6 +63,11 @@ struct TelemetryState {
     log_file: Option<File>,
     is_staff: Option<bool>,
     first_event_date_time: Option<Instant>,
+    first_event_timestamp: Option<chrono::DateTime<chrono::Utc>>,
+    posthog_session: Option<PostHogSession>,
+    posthog_flags: HashMap<String, serde_json::Value>,
+    current_screen: &'static str,
+    underlying_screen: &'static str,
     event_coalescer: EventCoalescer,
     max_queue_size: usize,
     worktrees_with_project_type_events_sent: HashSet<WorktreeId>,
@@ -66,6 +77,12 @@ struct TelemetryState {
     os_version: Option<String>,
 
     subscribers: Vec<mpsc::UnboundedSender<EventWrapper>>,
+}
+
+struct PostHogSession {
+    id: String,
+    started_at: Instant,
+    last_event_at: Instant,
 }
 
 #[cfg(debug_assertions)]
@@ -79,6 +96,11 @@ const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
 #[cfg(not(debug_assertions))]
 const FLUSH_INTERVAL: Duration = Duration::from_secs(60 * 5);
+const POSTHOG_FLUSH_INTERVAL: Duration = Duration::from_secs(30);
+const POSTHOG_FLAGS_INTERVAL: Duration = Duration::from_secs(60);
+const POSTHOG_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const POSTHOG_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const POSTHOG_SESSION_MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
 static FANTA_CLIENT_CHECKSUM_SEED: LazyLock<Option<Vec<u8>>> = LazyLock::new(|| {
     option_env!("FANTA_CLIENT_CHECKSUM_SEED")
         .map(|s| s.as_bytes().into())
@@ -181,6 +203,22 @@ impl Telemetry {
         client: Arc<HttpClientWithUrl>,
         cx: &mut App,
     ) -> Arc<Self> {
+        let posthog = match PostHog::from_env() {
+            Ok(posthog) => posthog,
+            Err(error) => {
+                log::error!("PostHog configuration is invalid: {error:#}");
+                None
+            }
+        };
+        Self::new_with_posthog(clock, client, posthog, cx)
+    }
+
+    fn new_with_posthog(
+        clock: Arc<dyn SystemClock>,
+        client: Arc<HttpClientWithUrl>,
+        posthog: Option<PostHog>,
+        cx: &mut App,
+    ) -> Arc<Self> {
         let state = Arc::new(Mutex::new(TelemetryState {
             settings: *TelemetrySettings::get_global(cx),
             architecture: env::consts::ARCH,
@@ -189,11 +227,18 @@ impl Telemetry {
             installation_id: None,
             session_id: None,
             metrics_id: None,
+            plan: None,
+            organization_id: None,
             events_queue: Vec::new(),
             flush_events_task: None,
             log_file: None,
             is_staff: None,
             first_event_date_time: None,
+            first_event_timestamp: None,
+            posthog_session: None,
+            posthog_flags: HashMap::new(),
+            current_screen: "launch",
+            underlying_screen: "workspace.canvas",
             event_coalescer: EventCoalescer::new(clock.clone()),
             max_queue_size: MAX_QUEUE_LEN,
             worktrees_with_project_type_events_sent: HashSet::new(),
@@ -222,6 +267,16 @@ impl Telemetry {
             move |cx| {
                 let mut state = state.lock();
                 state.settings = *TelemetrySettings::get_global(cx);
+                if !state.settings.metrics {
+                    state.events_queue.clear();
+                    state.first_event_date_time = None;
+                    state.first_event_timestamp = None;
+                    state.posthog_session = None;
+                    state.posthog_flags.clear();
+                    state.current_screen = "launch";
+                    state.underlying_screen = "workspace.canvas";
+                    state.flush_events_task.take();
+                }
             }
         })
         .detach();
@@ -231,10 +286,14 @@ impl Telemetry {
             http_client: client,
             executor: cx.background_executor().clone(),
             state,
+            posthog,
+            posthog_flags_task: Mutex::new(None),
         });
 
         let (tx, mut rx) = mpsc::unbounded();
-        ::telemetry::init(tx);
+        if !cfg!(any(test, feature = "test-support")) {
+            ::telemetry::init(tx);
+        }
 
         cx.background_spawn({
             let this = Arc::downgrade(&this);
@@ -269,9 +328,11 @@ impl Telemetry {
     // TestAppContext ends up calling this function on shutdown and it panics when trying to find the TelemetrySettings
     #[cfg(not(any(test, feature = "test-support")))]
     fn shutdown_telemetry(self: &Arc<Self>) -> impl Future<Output = ()> + use<> {
-        telemetry::event!("App Closed");
-        // TODO: close final edit period and make sure it's sent
-        Task::ready(())
+        self.report_event(Event::Flexible(telemetry::Event {
+            event_type: "App Closed".into(),
+            event_properties: Default::default(),
+        }));
+        self.flush_events()
     }
 
     pub fn log_file_path() -> PathBuf {
@@ -361,6 +422,95 @@ impl Telemetry {
         state.os_name = os_name();
     }
 
+    pub fn start_posthog(self: &Arc<Self>, cx: &mut App) {
+        if self.posthog.is_none() {
+            return;
+        }
+
+        self.refresh_posthog_flags(cx);
+        cx.observe_global::<SettingsStore>({
+            let this = self.clone();
+            let mut metrics_enabled = TelemetrySettings::get_global(cx).metrics;
+            move |cx| {
+                let next_metrics_enabled = TelemetrySettings::get_global(cx).metrics;
+                if metrics_enabled != next_metrics_enabled {
+                    metrics_enabled = next_metrics_enabled;
+                    this.refresh_posthog_flags(cx);
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_posthog_flags(self: &Arc<Self>, cx: &mut App) {
+        self.posthog_flags_task.lock().take();
+        self.state.lock().posthog_flags.clear();
+        cx.update_default_global::<feature_flags::FeatureFlagStore, _>(|store, _| {
+            store.clear_remote_flags();
+        });
+
+        if !TelemetrySettings::get_global(cx).metrics {
+            return;
+        }
+        let Some(posthog) = self.posthog.clone() else {
+            return;
+        };
+        let (Some(distinct_id), person_properties) = ({
+            let state = self.state.lock();
+            (
+                state.installation_id.clone(),
+                serde_json::json!({
+                    "app_version": state.app_version,
+                    "os": state.os_name,
+                    "architecture": state.architecture,
+                    "release_channel": state.release_channel.map(|channel| channel.display_name()),
+                }),
+            )
+        }) else {
+            return;
+        };
+
+        let http_client = self.http_client.clone();
+        let executor = self.executor.clone();
+        let state = self.state.clone();
+        *self.posthog_flags_task.lock() = Some(cx.spawn(async move |cx| {
+            loop {
+                let result = executor
+                    .spawn({
+                        let posthog = posthog.clone();
+                        let http_client = http_client.clone();
+                        let distinct_id = distinct_id.clone();
+                        let person_properties = person_properties.clone();
+                        let executor = executor.clone();
+                        async move {
+                            with_posthog_timeout(
+                                &executor,
+                                posthog.fetch_flags(
+                                    http_client.as_ref(),
+                                    &distinct_id,
+                                    person_properties,
+                                ),
+                            )
+                            .await
+                        }
+                    })
+                    .await;
+                match result {
+                    Ok(flags) => cx.update(|cx| {
+                        if TelemetrySettings::get_global(cx).metrics {
+                            state.lock().posthog_flags = flags.clone();
+                            cx.update_default_global::<feature_flags::FeatureFlagStore, _>(
+                                |store, _| store.update_remote_flags(flags),
+                            );
+                        }
+                    }),
+                    Err(error) => log::warn!("Failed to refresh PostHog feature flags: {error:#}"),
+                }
+                executor.timer(POSTHOG_FLAGS_INTERVAL).await;
+            }
+        }));
+    }
+
     pub fn metrics_enabled(self: &Arc<Self>) -> bool {
         self.state.lock().settings.metrics
     }
@@ -381,12 +531,69 @@ impl Telemetry {
         }
 
         let metrics_id: Option<Arc<str>> = metrics_id.map(|id| id.into());
+        let signed_in_as_another_user = metrics_id.is_some() && state.metrics_id != metrics_id;
         state.metrics_id.clone_from(&metrics_id);
         state.is_staff = Some(is_staff);
+        if metrics_id.is_none() {
+            state.plan = None;
+            state.organization_id = None;
+        }
         drop(state);
+        if signed_in_as_another_user {
+            // Links this installation's earlier events to the account in PostHog.
+            self.report_event(Event::Flexible(telemetry::Event {
+                event_type: "$identify".into(),
+                event_properties: Default::default(),
+            }));
+        }
+    }
+
+    /// The signed-in account's plan, as one of a fixed set of identifiers.
+    pub fn set_plan(self: &Arc<Self>, plan: Option<&'static str>) {
+        self.state.lock().plan = plan;
+    }
+
+    /// The signed-in account's active organization, which groups its events.
+    pub fn set_organization_id(self: &Arc<Self>, organization_id: Option<Arc<str>>) {
+        self.state.lock().organization_id = organization_id;
     }
 
     pub fn report_assistant_event(self: &Arc<Self>, event: AssistantEventData) {
+        if event.phase == AssistantPhase::Response {
+            let span_id = uuid::Uuid::now_v7().to_string();
+            let mut properties = HashMap::from([
+                (
+                    "$ai_trace_id".into(),
+                    event
+                        .conversation_id
+                        .clone()
+                        .unwrap_or_else(|| span_id.clone())
+                        .into(),
+                ),
+                ("$ai_span_id".into(), span_id.into()),
+                ("$ai_span_name".into(), "inline_assistant".into()),
+                ("$ai_model".into(), event.model.clone().into()),
+                ("$ai_provider".into(), event.model_provider.clone().into()),
+                ("$ai_is_error".into(), event.error_message.is_some().into()),
+                (
+                    "status".into(),
+                    if event.error_message.is_some() {
+                        "failed"
+                    } else {
+                        "succeeded"
+                    }
+                    .into(),
+                ),
+                ("source".into(), "inline_assistant".into()),
+            ]);
+            if let Some(latency) = event.response_latency {
+                properties.insert("$ai_latency".into(), latency.as_secs_f64().into());
+            }
+            self.report_event(Event::Flexible(telemetry::Event {
+                event_type: "$ai_generation".into(),
+                event_properties: properties,
+            }));
+        }
         let event_type = match event.phase {
             AssistantPhase::Response => "Assistant Responded",
             AssistantPhase::Invoked => "Assistant Invoked",
@@ -565,21 +772,106 @@ impl Telemetry {
             return;
         }
 
-        match &mut event {
-            Event::Flexible(event) => event
+        let date_time = self.clock.utc_now();
+        let session_expired = state.posthog_session.as_ref().is_none_or(|session| {
+            date_time.saturating_duration_since(session.last_event_at)
+                >= POSTHOG_SESSION_IDLE_TIMEOUT
+                || date_time.saturating_duration_since(session.started_at)
+                    >= POSTHOG_SESSION_MAX_DURATION
+        });
+        if session_expired {
+            state.posthog_session = Some(PostHogSession {
+                id: uuid::Uuid::now_v7().to_string(),
+                started_at: date_time,
+                last_event_at: date_time,
+            });
+        }
+        if let Some(session) = state.posthog_session.as_mut() {
+            session.last_event_at = date_time;
+            let Event::Flexible(event) = &mut event;
+            event
                 .event_properties
-                .insert("event_source".into(), "fanta".into()),
+                .insert("$session_id".into(), session.id.clone().into());
+        }
+        let Event::Flexible(event_data) = &mut event;
+        event_data
+            .event_properties
+            .insert("event_source".into(), "fanta".into());
+        let valid_deduplication_id = matches!(
+            event_data.event_type.as_str(),
+            "$ai_generation" | "$ai_span"
+        ) && event_data
+            .event_properties
+            .get("$insert_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| uuid::Uuid::parse_str(value).is_ok());
+        if !valid_deduplication_id {
+            event_data
+                .event_properties
+                .insert("$insert_id".into(), uuid::Uuid::now_v7().to_string().into());
+        }
+        event_data.event_properties.remove("fanta_screen_changed");
+        let screen = if event_data.event_type == "Fanta Settings Closed" {
+            Some(state.underlying_screen)
+        } else {
+            posthog::screen_name(event_data)
         };
+        if let Some(screen) = screen {
+            if !screen.starts_with("settings.") && screen != "launch" {
+                state.underlying_screen = screen;
+            }
+            if state.current_screen != screen || session_expired {
+                state.current_screen = screen;
+                event_data
+                    .event_properties
+                    .insert("fanta_screen_changed".into(), true.into());
+            }
+        }
+        event_data
+            .event_properties
+            .insert("$screen_name".into(), state.current_screen.into());
+        for account_property in ["plan", posthog::USER_ID, posthog::ORGANIZATION_ID] {
+            event_data.event_properties.remove(account_property);
+        }
+        if let Some(plan) = state.plan {
+            event_data
+                .event_properties
+                .insert("plan".into(), plan.into());
+        }
+        if let Some(user_id) = &state.metrics_id {
+            event_data
+                .event_properties
+                .insert(posthog::USER_ID.into(), user_id.as_ref().into());
+            if let Some(organization_id) = &state.organization_id {
+                event_data.event_properties.insert(
+                    posthog::ORGANIZATION_ID.into(),
+                    organization_id.as_ref().into(),
+                );
+            }
+        }
+        event_data
+            .event_properties
+            .retain(|key, _| !key.starts_with("$feature/"));
+        for (key, value) in &state.posthog_flags {
+            if value.is_boolean() || value.is_string() {
+                event_data
+                    .event_properties
+                    .insert(format!("$feature/{key}"), value.clone());
+            }
+        }
 
         if state.flush_events_task.is_none() {
             let this = self.clone();
             state.flush_events_task = Some(self.executor.spawn(async move {
-                this.executor.timer(FLUSH_INTERVAL).await;
+                let interval = if this.posthog.is_some() {
+                    POSTHOG_FLUSH_INTERVAL.min(FLUSH_INTERVAL)
+                } else {
+                    FLUSH_INTERVAL
+                };
+                this.executor.timer(interval).await;
                 this.flush_events().detach();
             }));
         }
-
-        let date_time = self.clock.utc_now();
 
         let milliseconds_since_first_event = match state.first_event_date_time {
             Some(first_event_date_time) => date_time
@@ -588,6 +880,7 @@ impl Telemetry {
                 .as_millis() as i64,
             None => {
                 state.first_event_date_time = Some(date_time);
+                state.first_event_timestamp = Some(chrono::Utc::now());
                 0
             }
         };
@@ -627,36 +920,17 @@ impl Telemetry {
         self.state.lock().is_staff
     }
 
-    fn build_request(
-        self: &Arc<Self>,
-        // We take in the JSON bytes buffer so we can reuse the existing allocation.
-        mut json_bytes: Vec<u8>,
-        event_request: &EventRequestBody,
-    ) -> Result<Request<AsyncBody>> {
-        json_bytes.clear();
-        serde_json::to_writer(&mut json_bytes, event_request)?;
-
-        let checksum = calculate_json_checksum(&json_bytes).unwrap_or_default();
-
-        Ok(Request::builder()
-            .method(Method::POST)
-            .uri(
-                self.http_client
-                    .build_zed_api_url("/telemetry/events", &[])?
-                    .as_ref(),
-            )
-            .header("Content-Type", "application/json")
-            .header("x-fanta-checksum", checksum)
-            .body(json_bytes.into())?)
-    }
-
     pub async fn flush_events_inner(self: &Arc<Self>) -> Result<()> {
-        let (json_bytes, request_body) = {
+        let (request_body, first_event_timestamp) = {
             let mut state = self.state.lock();
             state.first_event_date_time = None;
+            let first_event_timestamp = state
+                .first_event_timestamp
+                .take()
+                .unwrap_or_else(chrono::Utc::now);
             let events = mem::take(&mut state.events_queue);
             state.flush_events_task.take();
-            if events.is_empty() {
+            if !state.settings.metrics || events.is_empty() {
                 return Ok(());
             }
 
@@ -672,7 +946,6 @@ impl Telemetry {
             }
 
             (
-                json_bytes,
                 EventRequestBody {
                     system_id: state.system_id.as_deref().map(Into::into),
                     installation_id: state.installation_id.as_deref().map(Into::into),
@@ -689,13 +962,35 @@ impl Telemetry {
                         .map(|channel| channel.display_name().to_owned()),
                     events,
                 },
+                first_event_timestamp,
             )
         };
 
-        let request = self.build_request(json_bytes, &request_body)?;
-        let response = self.http_client.send(request).await?;
-        if response.status() != 200 {
-            log::error!("Failed to send events: HTTP {:?}", response.status());
+        if let Some(posthog) = &self.posthog {
+            return with_posthog_timeout(&self.executor, async {
+                for attempt in 0..3 {
+                    if !self.metrics_enabled() {
+                        return Ok(());
+                    }
+                    match posthog
+                        .capture(
+                            self.http_client.as_ref(),
+                            &request_body,
+                            first_event_timestamp,
+                        )
+                        .await
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(error) if attempt < 2 => {
+                            log::warn!("PostHog delivery failed; retrying: {error:#}");
+                            self.executor.timer(Duration::from_secs(attempt + 1)).await;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(())
+            })
+            .await;
         }
 
         anyhow::Ok(())
@@ -706,6 +1001,18 @@ impl Telemetry {
         self.executor.spawn(async move {
             this.flush_events_inner().await.log_err();
         })
+    }
+}
+
+async fn with_posthog_timeout<T>(
+    executor: &BackgroundExecutor,
+    request: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let timeout = executor.timer(POSTHOG_REQUEST_TIMEOUT);
+    futures::pin_mut!(request);
+    match futures::future::select(request, timeout).await {
+        futures::future::Either::Left((result, _)) => result,
+        futures::future::Either::Right(_) => anyhow::bail!("PostHog request timed out"),
     }
 }
 
@@ -736,6 +1043,408 @@ mod tests {
     use telemetry_events::FlexibleEvent;
     use util::rel_path::RelPath;
     use worktree::{PathChange, ProjectEntryId, WorktreeId};
+
+    #[gpui::test]
+    fn test_account_state_snapshots_at_capture_and_clears_on_sign_out(cx: &mut TestAppContext) {
+        init_test(cx);
+        let telemetry = cx.update(|cx| {
+            let telemetry = Telemetry::new_with_posthog(
+                Arc::new(FakeSystemClock::new()),
+                FakeHttpClient::with_200_response(),
+                None,
+                cx,
+            );
+            telemetry.state.lock().max_queue_size = 100;
+            telemetry
+        });
+        let report = || {
+            telemetry.report_event(Event::Flexible(FlexibleEvent {
+                event_type: "Fanta Upgrade Prompt".into(),
+                event_properties: HashMap::from([
+                    ("reason".into(), "no_credits".into()),
+                    ("plan".into(), "private plan text".into()),
+                    (posthog::USER_ID.into(), "forged-user-id".into()),
+                ]),
+            }))
+        };
+        report();
+        telemetry.set_authenticated_user_info(Some("user-id".into()), false);
+        telemetry.set_plan(Some("pro"));
+        telemetry.set_organization_id(Some("organization-id".into()));
+        // Account refreshes repeat the same user and must not identify again.
+        telemetry.set_authenticated_user_info(Some("user-id".into()), false);
+        report();
+        telemetry.set_authenticated_user_info(None, false);
+        report();
+
+        let state = telemetry.state.lock();
+        let account_state = state
+            .events_queue
+            .iter()
+            .map(|wrapper| {
+                let Event::Flexible(event) = &wrapper.event;
+                let property = |key: &str| {
+                    event
+                        .event_properties
+                        .get(key)
+                        .and_then(|value| value.as_str())
+                };
+                (
+                    event.event_type.as_str(),
+                    wrapper.signed_in,
+                    property("plan"),
+                    property(posthog::USER_ID),
+                    property(posthog::ORGANIZATION_ID),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            account_state,
+            [
+                ("Fanta Upgrade Prompt", false, None, None, None),
+                ("$identify", true, None, Some("user-id"), None),
+                (
+                    "Fanta Upgrade Prompt",
+                    true,
+                    Some("pro"),
+                    Some("user-id"),
+                    Some("organization-id")
+                ),
+                ("Fanta Upgrade Prompt", false, None, None, None),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn test_posthog_sessions_rotate_and_flags_snapshot_at_capture(cx: &mut TestAppContext) {
+        init_test(cx);
+        let clock = Arc::new(FakeSystemClock::new());
+        let telemetry = cx.update(|cx| {
+            let telemetry = Telemetry::new_with_posthog(
+                clock.clone(),
+                FakeHttpClient::with_200_response(),
+                None,
+                cx,
+            );
+            telemetry.state.lock().max_queue_size = 100;
+            telemetry
+        });
+        let report = || {
+            telemetry.report_event(Event::Flexible(FlexibleEvent {
+                event_type: "Fanta Action Invoked".into(),
+                event_properties: HashMap::from([(
+                    "action".into(),
+                    "toolbar.tool.Rectangle".into(),
+                )]),
+            }))
+        };
+        telemetry
+            .state
+            .lock()
+            .posthog_flags
+            .insert("experiment".into(), "control".into());
+        report();
+        let first_session = telemetry
+            .state
+            .lock()
+            .posthog_session
+            .as_ref()
+            .map(|session| session.id.clone());
+        assert!(
+            first_session.as_ref().is_some_and(
+                |id| uuid::Uuid::parse_str(id).is_ok_and(|id| id.get_version_num() == 7)
+            )
+        );
+        clock.advance(Duration::from_secs(29 * 60));
+        telemetry
+            .state
+            .lock()
+            .posthog_flags
+            .insert("experiment".into(), "treatment".into());
+        report();
+        assert_eq!(
+            telemetry
+                .state
+                .lock()
+                .posthog_session
+                .as_ref()
+                .map(|session| session.id.clone()),
+            first_session
+        );
+        let events = telemetry.queued_events();
+        assert_eq!(
+            events
+                .first()
+                .and_then(|event| event.event_properties.get("$feature/experiment")),
+            Some(&serde_json::json!("control"))
+        );
+        assert_eq!(
+            events
+                .get(1)
+                .and_then(|event| event.event_properties.get("$feature/experiment")),
+            Some(&serde_json::json!("treatment"))
+        );
+        clock.advance(POSTHOG_SESSION_IDLE_TIMEOUT);
+        report();
+        let second_session = telemetry
+            .state
+            .lock()
+            .posthog_session
+            .as_ref()
+            .map(|session| session.id.clone());
+        assert_ne!(first_session, second_session);
+        if let Some(session) = telemetry.state.lock().posthog_session.as_mut() {
+            session.started_at = clock.utc_now() - POSTHOG_SESSION_MAX_DURATION;
+        }
+        report();
+        assert_ne!(
+            telemetry
+                .state
+                .lock()
+                .posthog_session
+                .as_ref()
+                .map(|session| session.id.clone()),
+            second_session
+        );
+    }
+
+    #[gpui::test]
+    fn test_posthog_settings_close_restores_native_screen(cx: &mut TestAppContext) {
+        init_test(cx);
+        let telemetry = cx.update(|cx| {
+            Telemetry::new_with_posthog(
+                Arc::new(FakeSystemClock::new()),
+                FakeHttpClient::with_200_response(),
+                None,
+                cx,
+            )
+        });
+        for (event_type, properties, expected) in [
+            (
+                "Fanta Action Invoked",
+                HashMap::from([("action".into(), "editor.mode.Motion".into())]),
+                "editor.motion",
+            ),
+            (
+                "Fanta Settings Viewed",
+                HashMap::from([("page".into(), "billing".into())]),
+                "settings.billing",
+            ),
+            ("Fanta Settings Closed", HashMap::new(), "editor.motion"),
+        ] {
+            telemetry.report_event(Event::Flexible(FlexibleEvent {
+                event_type: event_type.into(),
+                event_properties: properties,
+            }));
+            assert_eq!(telemetry.state.lock().current_screen, expected);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_posthog_retries_preserve_event_identity(
+        executor: BackgroundExecutor,
+        cx: &mut TestAppContext,
+    ) {
+        use futures::AsyncReadExt as _;
+        init_test(cx);
+        let bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let http = FakeHttpClient::create({
+            let bodies = bodies.clone();
+            move |mut request| {
+                let bodies = bodies.clone();
+                async move {
+                    let mut body = Vec::new();
+                    request.body_mut().read_to_end(&mut body).await?;
+                    let body = serde_json::from_slice(&body)?;
+                    let mut bodies = bodies.lock();
+                    bodies.push(body);
+                    Ok(http_client::Response::builder()
+                        .status(if bodies.len() < 3 { 503 } else { 200 })
+                        .body("{}".into())?)
+                }
+            }
+        });
+        let telemetry = cx.update(|cx| {
+            let posthog = PostHog::for_test("phc_test", "https://analytics.example.com").log_err();
+            assert!(posthog.is_some());
+            let telemetry =
+                Telemetry::new_with_posthog(Arc::new(FakeSystemClock::new()), http, posthog, cx);
+            telemetry.start(
+                None,
+                Some("installation".into()),
+                "legacy-session".into(),
+                cx,
+            );
+            telemetry.report_event(Event::Flexible(FlexibleEvent {
+                event_type: "App Opened".into(),
+                event_properties: HashMap::new(),
+            }));
+            telemetry
+        });
+        let task = telemetry.flush_events();
+        cx.run_until_parked();
+        assert_eq!(bodies.lock().len(), 1);
+        executor.advance_clock(Duration::from_secs(1));
+        assert_eq!(bodies.lock().len(), 2);
+        executor.advance_clock(Duration::from_secs(2));
+        task.await;
+        let bodies = bodies.lock();
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies.first(), bodies.get(1));
+        assert_eq!(bodies.first(), bodies.get(2));
+    }
+
+    #[gpui::test]
+    async fn test_posthog_respects_consent_and_routes_requests(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        init_test(cx);
+        let requests = Arc::new(AtomicUsize::new(0));
+        let http = FakeHttpClient::create({
+            let requests = requests.clone();
+            move |request| {
+                requests.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert_eq!(request.uri().host(), Some("analytics.example.com"));
+                    let body = match request.uri().path() {
+                        "/flags" => r#"{"flags":{},"errorsWhileComputingFlags":false}"#,
+                        "/batch/" => "{}",
+                        path => anyhow::bail!("Unexpected analytics endpoint: {path}"),
+                    };
+                    Ok(http_client::Response::builder()
+                        .status(200)
+                        .body(body.into())?)
+                }
+            }
+        });
+        let telemetry = cx.update(|cx| {
+            set_metrics(cx, false);
+            let posthog = PostHog::for_test("phc_test", "https://analytics.example.com").log_err();
+            assert!(posthog.is_some());
+            let telemetry =
+                Telemetry::new_with_posthog(Arc::new(FakeSystemClock::new()), http, posthog, cx);
+            telemetry.start(None, Some("installation".into()), "session".into(), cx);
+            telemetry.start_posthog(cx);
+            telemetry.report_event(Event::Flexible(FlexibleEvent {
+                event_type: "App Opened".into(),
+                event_properties: Default::default(),
+            }));
+            telemetry
+        });
+        assert!(telemetry.flush_events_inner().await.is_ok());
+        cx.run_until_parked();
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+        cx.update(|cx| set_metrics(cx, true));
+        cx.run_until_parked();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        telemetry.report_event(Event::Flexible(FlexibleEvent {
+            event_type: "App Opened".into(),
+            event_properties: Default::default(),
+        }));
+        assert!(telemetry.flush_events_inner().await.is_ok());
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        cx.update(|cx| set_metrics(cx, false));
+        cx.run_until_parked();
+        assert!(telemetry.posthog_flags_task.lock().is_none());
+    }
+
+    #[gpui::test]
+    async fn test_posthog_opt_out_clears_pending_events_and_flags(cx: &mut TestAppContext) {
+        use feature_flags::{FeatureFlag, FeatureFlagAppExt as _, PresenceFlag};
+
+        struct TestFlag;
+        impl FeatureFlag for TestFlag {
+            const NAME: &'static str = "posthog-consent-test";
+            type Value = PresenceFlag;
+            fn enabled_for_staff() -> bool {
+                false
+            }
+        }
+
+        init_test(cx);
+        let telemetry = cx.update(|cx| {
+            set_metrics(cx, true);
+            let http = FakeHttpClient::create(|_| async {
+                Ok(http_client::Response::builder().status(200).body(
+                    r#"{"flags":{"posthog-consent-test":{"enabled":true}},"errorsWhileComputingFlags":false}"#.into(),
+                )?)
+            });
+            let posthog = PostHog::for_test("phc_test", "https://analytics.example.com").log_err();
+            assert!(posthog.is_some());
+            let telemetry = Telemetry::new_with_posthog(
+                Arc::new(FakeSystemClock::new()), http, posthog, cx,
+            );
+            telemetry.start(None, Some("installation".into()), "session".into(), cx);
+            telemetry.start_posthog(cx);
+            telemetry
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert!(cx.has_flag::<TestFlag>()));
+        telemetry.report_event(Event::Flexible(FlexibleEvent {
+            event_type: "App Opened".into(),
+            event_properties: Default::default(),
+        }));
+        assert!(!telemetry.state.lock().events_queue.is_empty());
+        cx.update(|cx| set_metrics(cx, false));
+        cx.run_until_parked();
+        assert!(is_empty_state(&telemetry));
+        assert!(telemetry.state.lock().first_event_timestamp.is_none());
+        assert!(telemetry.posthog_flags_task.lock().is_none());
+        cx.update(|cx| assert!(!cx.has_flag::<TestFlag>()));
+        assert!(telemetry.flush_events_inner().await.is_ok());
+    }
+
+    #[gpui::test]
+    async fn test_posthog_request_timeout(executor: BackgroundExecutor, cx: &mut TestAppContext) {
+        let request = executor.spawn({
+            let executor = executor.clone();
+            async move {
+                with_posthog_timeout(&executor, futures::future::pending::<Result<()>>()).await
+            }
+        });
+        cx.run_until_parked();
+        executor.advance_clock(POSTHOG_REQUEST_TIMEOUT);
+        assert!(request.await.is_err());
+    }
+
+    #[gpui::test]
+    async fn test_posthog_without_configuration_never_uses_legacy_endpoint(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let http = FakeHttpClient::create(|request| async move {
+            anyhow::bail!(
+                "Unexpected network request without PostHog: {}",
+                request.uri()
+            )
+        });
+        let telemetry = cx.update(|cx| {
+            let telemetry =
+                Telemetry::new_with_posthog(Arc::new(FakeSystemClock::new()), http, None, cx);
+            telemetry.start(None, Some("installation".into()), "session".into(), cx);
+            telemetry.report_event(Event::Flexible(FlexibleEvent {
+                event_type: "App Opened".into(),
+                event_properties: Default::default(),
+            }));
+            telemetry
+        });
+        let result = telemetry.flush_events_inner().await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    fn set_metrics(cx: &mut App, enabled: bool) {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            let result = store
+                .set_user_settings(
+                    &serde_json::json!({"telemetry": {"metrics": enabled}}).to_string(),
+                    cx,
+                )
+                .result();
+            assert!(result.is_ok(), "{result:?}");
+        });
+        assert_eq!(TelemetrySettings::get_global(cx).metrics, enabled);
+    }
 
     #[gpui::test]
     async fn test_telemetry_flush_on_max_queue_size(
@@ -1054,12 +1763,9 @@ mod tests {
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut settings_store = SettingsStore::test(cx);
-            // Fanta ships with usage telemetry off; these tests cover the opted-in path.
-            settings_store.update_user_settings(cx, |content| {
-                content.telemetry.get_or_insert_default().metrics = Some(true);
-            });
+            let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
+            set_metrics(cx, true);
         });
     }
 

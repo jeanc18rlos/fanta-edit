@@ -1052,7 +1052,7 @@ mod tests {
                 let mut entry = archive.by_index(index).expect("entry");
                 let mut bytes = Vec::new();
                 entry.read_to_end(&mut bytes).expect("entry bytes");
-                files.insert(entry.name().to_owned(), bytes);
+                files.insert(entry.name().expect("entry name").into_owned(), bytes);
             }
             let mut manifest: Value =
                 serde_json::from_slice(files.get("manifest.json").expect("manifest"))
@@ -1241,11 +1241,12 @@ import "../../styles/other.fss";
             let mut entry = archive.by_index(index).expect("entry");
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes).expect("entry bytes");
-            if entry.name() == "doc.json" {
+            let name = entry.name().expect("entry name").into_owned();
+            if name == "doc.json" {
                 bytes.push(b' ');
             }
             tampered
-                .start_file(entry.name(), SimpleFileOptions::default())
+                .start_file(name, SimpleFileOptions::default())
                 .expect("start file");
             tampered.write_all(&bytes).expect("write");
         }

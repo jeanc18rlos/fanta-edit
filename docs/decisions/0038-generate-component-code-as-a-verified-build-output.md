@@ -104,19 +104,19 @@ with the evidence that it matches the design.
 
 ## Confirmation
 
-[Spec 0017](../../specs/0017-generate-verified-react-and-react-native-components/spec.md)'s
-acceptance tests in the `web` CI job (ADR 0036): generating twice gives the
+[Spec 0019](../../specs/0019-generate-verified-react-and-react-native-components/spec.md)'s
+acceptance tests in the `web` CI job (ADR 0040): generating twice gives the
 same bytes; the sample design system's packages build their Storybooks and
 pass their golden, accessibility and flow tests; a one-class change in code
 fails the golden test and names the story.
 
 ## References
 
-- [Spec 0017](../../specs/0017-generate-verified-react-and-react-native-components/spec.md),
+- [Spec 0019](../../specs/0019-generate-verified-react-and-react-native-components/spec.md),
   [spec 0010](../../specs/0010-measure-generated-code-against-designs/spec.md)
 - [ADR 0020](0020-share-one-headless-engine-between-the-editor-and-the-cloud.md),
   [ADR 0032](0032-return-to-fnx-source-and-export-plain-web.md),
-  [ADR 0036](0036-keep-the-javascript-fanta-writes-beside-the-rust.md)
+  [ADR 0040](0040-keep-the-javascript-fanta-writes-beside-the-rust.md)
 - [Storybook for React Native Web](https://storybook.js.org/docs/get-started/frameworks/react-native-web-vite),
   [Chromatic](https://www.chromatic.com/docs/),
   [NativeWind](https://www.nativewind.dev/),

@@ -2079,8 +2079,86 @@ struct RunningTurn {
     send_task: Task<()>,
 }
 
+struct ExternalAiRequestTelemetry {
+    started_at: Instant,
+    properties: Option<HashMap<String, serde_json::Value>>,
+}
+
+impl ExternalAiRequestTelemetry {
+    fn new(session_id: Uuid) -> Self {
+        let properties = HashMap::from([
+            ("$ai_trace_id".into(), Uuid::new_v4().to_string().into()),
+            ("$ai_session_id".into(), session_id.to_string().into()),
+            ("$ai_span_id".into(), Uuid::new_v4().to_string().into()),
+            ("$ai_span_name".into(), "external_agent_request".into()),
+            ("source".into(), "external_agent".into()),
+        ]);
+        telemetry::send_event(telemetry::Event {
+            event_type: "Fanta External AI Request Started".into(),
+            event_properties: properties.clone(),
+        });
+        Self {
+            started_at: Instant::now(),
+            properties: Some(properties),
+        }
+    }
+
+    fn take_event(
+        &mut self,
+        status: &'static str,
+        response: Option<&acp::PromptResponse>,
+    ) -> Option<telemetry::Event> {
+        let mut properties = self.properties.take()?;
+        properties.extend([
+            (
+                "$ai_latency".into(),
+                self.started_at.elapsed().as_secs_f64().into(),
+            ),
+            (
+                "$ai_is_error".into(),
+                matches!(status, "failed" | "refused" | "output_limit").into(),
+            ),
+            ("status".into(), status.into()),
+        ]);
+        if let Some(usage) = response.and_then(|response| response.usage.as_ref()) {
+            properties.extend([
+                ("$ai_input_tokens".into(), usage.input_tokens.into()),
+                ("$ai_output_tokens".into(), usage.output_tokens.into()),
+            ]);
+        }
+        Some(telemetry::Event {
+            event_type: "$ai_span".into(),
+            event_properties: properties,
+        })
+    }
+
+    fn finish(&mut self, response: &Result<acp::PromptResponse>) {
+        let status = match response {
+            Ok(response) => match &response.stop_reason {
+                acp::StopReason::Cancelled => "canceled",
+                acp::StopReason::Refusal => "refused",
+                acp::StopReason::MaxTokens => "output_limit",
+                _ => "succeeded",
+            },
+            Err(_) => "failed",
+        };
+        if let Some(event) = self.take_event(status, response.as_ref().ok()) {
+            telemetry::send_event(event);
+        }
+    }
+}
+
+impl Drop for ExternalAiRequestTelemetry {
+    fn drop(&mut self) {
+        if let Some(event) = self.take_event("interrupted", None) {
+            telemetry::send_event(event);
+        }
+    }
+}
+
 pub struct AcpThread {
     session_id: acp::SessionId,
+    telemetry_session_id: Uuid,
     work_dirs: Option<PathList>,
     parent_session_id: Option<acp::SessionId>,
     title: Option<SharedString>,
@@ -2309,6 +2387,7 @@ impl AcpThread {
             turn_id: 0,
             connection,
             session_id,
+            telemetry_session_id: Uuid::new_v4(),
             token_usage: None,
             cost: None,
             prompt_capabilities,
@@ -3763,11 +3842,19 @@ impl AcpThread {
 
         self.turn_id += 1;
         let turn_id = self.turn_id;
+        let external_agent = self.connection.telemetry_id().as_ref() != "zed";
+        let telemetry_session_id = self.telemetry_session_id;
         self.running_turn = Some(RunningTurn {
             id: turn_id,
             send_task: cx.spawn(async move |this, cx| {
                 cancel_task.await;
-                tx.send(f(this, cx).await).ok();
+                let mut request_telemetry =
+                    external_agent.then(|| ExternalAiRequestTelemetry::new(telemetry_session_id));
+                let response = f(this, cx).await;
+                if let Some(telemetry) = request_telemetry.as_mut() {
+                    telemetry.finish(&response);
+                }
+                tx.send(response).ok();
             }),
         });
         cx.emit(AcpThreadEvent::StatusChanged);
@@ -4835,6 +4922,27 @@ mod tests {
         time::Duration,
     };
     use util::{path, path_list::PathList};
+
+    #[test]
+    fn external_ai_request_telemetry_does_not_invent_provider_usage() {
+        let mut telemetry = ExternalAiRequestTelemetry::new(Uuid::new_v4());
+        let event = telemetry
+            .take_event("canceled", None)
+            .expect("external request event");
+        assert_eq!(event.event_type, "$ai_span");
+        assert_eq!(
+            event.event_properties["$ai_span_name"],
+            "external_agent_request"
+        );
+        assert_eq!(event.event_properties["source"], "external_agent");
+        assert_eq!(event.event_properties["status"], "canceled");
+        assert_eq!(event.event_properties["$ai_is_error"], false);
+        assert!(!event.event_properties.contains_key("$ai_model"));
+        assert!(!event.event_properties.contains_key("$ai_provider"));
+        assert!(!event.event_properties.contains_key("$ai_input_tokens"));
+        assert!(!event.event_properties.contains_key("$ai_output_tokens"));
+        assert!(telemetry.take_event("interrupted", None).is_none());
+    }
 
     #[test]
     fn command_category_meta_round_trips() {

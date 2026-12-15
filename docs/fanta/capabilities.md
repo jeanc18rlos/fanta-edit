@@ -683,7 +683,7 @@ open on the canvas, unsaved edits included, into the project's git-ignored
 `exports/`. Export Website writes a [website](website-export.md) that shows
 every page, plays the prototype and its motion, and asks visitors for a
 password on Vercel, Cloudflare Pages, Netlify (adapters not yet deployed) or
-a local preview; until spec 0016 Q1 is decided it needs a `fanta-runtime`
+a local preview; until spec 0018 Q1 is decided it needs a `fanta-runtime`
 build named by `FANTA_RUNTIME_DIR`. Export Code writes a React package for
 the web and a React Native package with Expo: a Tailwind theme from the
 design's variables and modes, components by atomic level, screens, Storybook

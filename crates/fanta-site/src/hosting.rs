@@ -1,4 +1,4 @@
-//! A password-protected site (`fanta-site --basic-auth`, ADR 0035): the site
+//! A password-protected site (`fanta-site --basic-auth`, ADR 0039): the site
 //! goes into `public/`, and beside it the files that make each host ask for
 //! the password before serving it. The password is the host's
 //! `FANTA_SITE_PASSWORD` secret and is never part of the export.

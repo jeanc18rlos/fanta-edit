@@ -90,6 +90,73 @@ pub use view::{
     SubmitComment, ToggleInspectorSidebar, ToggleLayersSidebar, ZoomIn, ZoomOut, ZoomToSelection,
 };
 
+pub(crate) struct ProductWorkflow {
+    workflow: &'static str,
+    source: &'static str,
+    started: std::time::Instant,
+    properties: std::collections::HashMap<String, serde_json::Value>,
+    finished: bool,
+}
+
+impl ProductWorkflow {
+    pub(crate) fn start(workflow: &'static str, source: &'static str) -> Self {
+        let workflow = Self {
+            workflow,
+            source,
+            started: std::time::Instant::now(),
+            properties: std::collections::HashMap::new(),
+            finished: false,
+        };
+        workflow.record("started");
+        workflow
+    }
+
+    pub(crate) fn count(mut self, property: &'static str, count: usize) -> Self {
+        self.properties.insert(property.to_owned(), count.into());
+        self
+    }
+
+    pub(crate) fn format(mut self, format: &'static str) -> Self {
+        self.properties.insert("format".into(), format.into());
+        self
+    }
+
+    pub(crate) fn finish<T>(mut self, result: anyhow::Result<T>) -> anyhow::Result<T> {
+        self.finished = true;
+        self.record(if result.is_ok() {
+            "completed"
+        } else {
+            "failed"
+        });
+        result
+    }
+
+    fn record(&self, phase: &'static str) {
+        let mut properties = self.properties.clone();
+        properties.insert("workflow".into(), self.workflow.into());
+        properties.insert("source".into(), self.source.into());
+        properties.insert("phase".into(), phase.into());
+        if phase != "started" {
+            properties.insert(
+                "duration_ms".into(),
+                (self.started.elapsed().as_millis().min(u64::MAX as u128) as u64).into(),
+            );
+        }
+        telemetry::send_event(telemetry::Event {
+            event_type: "Fanta Workflow".into(),
+            event_properties: properties,
+        });
+    }
+}
+
+impl Drop for ProductWorkflow {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.record("canceled");
+        }
+    }
+}
+
 pub fn init(cx: &mut App) {
     #[cfg(feature = "fanta-gpui-ui")]
     {

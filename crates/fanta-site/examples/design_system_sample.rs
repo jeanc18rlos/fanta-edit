@@ -1,4 +1,4 @@
-//! Writes `docs/samples/design-system`, the FNX project spec 0017's
+//! Writes `docs/samples/design-system`, the FNX project spec 0019's
 //! `script/prove-design-flow` generates code from: light and dark tokens,
 //! typography, atoms, a molecule, an organism, and two screens that navigate
 //! to each other. Run from the repository root to regenerate it:

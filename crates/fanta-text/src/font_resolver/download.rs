@@ -284,7 +284,7 @@ fn read_first_zip_entry_matching(
     let mut names = Vec::new();
     for i in 0..archive.len() {
         let file = archive.by_index(i).ok()?;
-        let name = file.name().to_owned();
+        let name = file.name().ok()?.into_owned();
         if predicate(&name) {
             names.push(name);
         }

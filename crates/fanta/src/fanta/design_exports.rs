@@ -1,4 +1,4 @@
-//! Design › Export Website and Export Code (specs 0016 and 0017): the design
+//! Design › Export Website and Export Code (specs 0018 and 0019): the design
 //! on the active canvas, unsaved edits included, written into the project's
 //! git-ignored `exports/`. They live in the app crate because the editor
 //! layer may not depend on the exporters in the hosts layer.
@@ -15,7 +15,7 @@ use fig_viewer::FigView;
 use gpui::{App, AppContext as _, Context, TaskExt as _};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
-/// Until spec 0016 Q1 decides how the app ships the runtime, Export Website
+/// Until spec 0018 Q1 decides how the app ships the runtime, Export Website
 /// reads a built fanta-runtime package from this folder.
 const RUNTIME_DIRECTORY_VARIABLE: &str = "FANTA_RUNTIME_DIR";
 const EXPORTS_DIRECTORY: &str = "exports";

@@ -84,7 +84,7 @@ with the password held only by whoever serves it.
 
 ## Confirmation
 
-[Spec 0016](../../specs/0016-share-a-project-as-a-password-protected-website/spec.md)'s
+[Spec 0018](../../specs/0018-share-a-project-as-a-password-protected-website/spec.md)'s
 tests: no exported file contains the test password; the shared check gives
 `503` without a secret and `401`, `401` and `200` for no credentials, a wrong
 password and the right one; the local server applies it to the index, a
@@ -92,7 +92,7 @@ page and the runtime's files and refuses paths outside `public/`.
 
 ## References
 
-- [Spec 0016](../../specs/0016-share-a-project-as-a-password-protected-website/spec.md)
+- [Spec 0018](../../specs/0018-share-a-project-as-a-password-protected-website/spec.md)
 - [ADR 0018](0018-build-the-portable-runtime-here-and-package-it-in-fanta-js.md),
   [ADR 0032](0032-return-to-fnx-source-and-export-plain-web.md)
 - [RFC 7617, The 'Basic' HTTP Authentication Scheme](https://www.rfc-editor.org/rfc/rfc7617)

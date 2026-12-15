@@ -70,7 +70,9 @@ these rules or when the index below is stale.
 | [0031](0031-split-the-desktop-layer-into-three-editor-layers.md) | Split the desktop layer into three editor layers | proposed | 2026-11-12 |
 | [0032](0032-return-to-fnx-source-and-export-plain-web.md) | Return to FNX source and export plain web files | proposed | 2026-11-24 |
 | [0033](0033-link-images-and-fonts-by-project-path.md) | Link images and fonts by project path | proposed | 2026-11-24 |
-| [0034](0034-generate-component-code-as-a-verified-build-output.md) | Generate component code as a verified build output | proposed | 2026-11-27 |
-| [0035](0035-protect-shared-sites-with-http-basic-auth-at.md) | Protect shared sites with HTTP basic auth at the host | proposed | 2026-11-27 |
-| [0036](0036-keep-the-javascript-fanta-writes-beside-the-rust.md) | Keep the JavaScript Fanta writes beside the Rust that writes it | proposed | 2026-11-27 |
+| [0034](0034-send-editor-product-metrics-straight-to-posthog-on.md) | Send editor product metrics straight to PostHog, on by default | proposed | 2026-12-02 |
+| [0035](0035-report-editor-panics-to-posthog-alongside-sentry.md) | Report editor panics to PostHog alongside Sentry | proposed | 2026-12-02 |
+| [0038](0038-generate-component-code-as-a-verified-build-output.md) | Generate component code as a verified build output | proposed | 2026-11-27 |
+| [0039](0039-protect-shared-sites-with-http-basic-auth-at.md) | Protect shared sites with HTTP basic auth at the host | proposed | 2026-11-27 |
+| [0040](0040-keep-the-javascript-fanta-writes-beside-the-rust.md) | Keep the JavaScript Fanta writes beside the Rust that writes it | proposed | 2026-11-27 |
 <!-- decisions:end -->

@@ -1,4 +1,4 @@
-//! The React Native target (spec 0017 T4): the components and screens that
+//! The React Native target (spec 0019 T4): the components and screens that
 //! [`react::emit_package`] writes for both targets, here as React Native
 //! elements that NativeWind styles, plus an Expo Router route per screen and
 //! the theme's variables as NativeWind's `global.css`.

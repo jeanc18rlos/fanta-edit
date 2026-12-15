@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license = "Apache-2.0"
-description = "Generates React components, screens, Storybook stories and a Tailwind theme from a Fanta document (spec 0017)."
+description = "Generates React components, screens, Storybook stories and a Tailwind theme from a Fanta document (spec 0019)."
 
 [lib]
 path = "src/fanta_codegen.rs"

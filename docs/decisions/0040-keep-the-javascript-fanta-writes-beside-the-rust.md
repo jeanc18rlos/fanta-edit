@@ -17,10 +17,10 @@ direction emit JavaScript that is not package API:
 - the shared website's viewer, whose HTML `fanta-site` writes and whose
   script lives in Fanta-JS today, so one feature changes two repositories and
   an older `--runtime` folder silently mismatches the page
-  ([spec 0016](../../specs/0016-share-a-project-as-a-password-protected-website/spec.md));
+  ([spec 0018](../../specs/0018-share-a-project-as-a-password-protected-website/spec.md));
 - the generated component packages (React, React Native, Storybook,
   Playwright, Chromatic and Expo configuration) that
-  [spec 0017](../../specs/0017-generate-verified-react-and-react-native-components/spec.md)
+  [spec 0019](../../specs/0019-generate-verified-react-and-react-native-components/spec.md)
   writes from Rust.
 
 `fanta-format` already ships JavaScript this way: `assets/web/viewer.js` is
@@ -73,8 +73,8 @@ that a new emitted script lands beside its writer.
 ## References
 
 - [ADR 0018](0018-build-the-portable-runtime-here-and-package-it-in-fanta-js.md),
-  [ADR 0034](0034-generate-component-code-as-a-verified-build-output.md),
-  [ADR 0035](0035-protect-shared-sites-with-http-basic-auth-at.md)
-- [Spec 0016](../../specs/0016-share-a-project-as-a-password-protected-website/spec.md),
-  [spec 0017](../../specs/0017-generate-verified-react-and-react-native-components/spec.md)
+  [ADR 0038](0038-generate-component-code-as-a-verified-build-output.md),
+  [ADR 0039](0039-protect-shared-sites-with-http-basic-auth-at.md)
+- [Spec 0018](../../specs/0018-share-a-project-as-a-password-protected-website/spec.md),
+  [spec 0019](../../specs/0019-generate-verified-react-and-react-native-components/spec.md)
 - Founder direction in session, 2026-11-27

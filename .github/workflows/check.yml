@@ -166,8 +166,8 @@ jobs:
           retention-days: 14
 
   # Generates the sample design system's React code and goldens, then runs the
-  # generated package's build, golden, accessibility and flow tests (spec 0017,
-  # ADR 0036).
+  # generated package's build, golden, accessibility and flow tests (spec 0019,
+  # ADR 0040).
   web:
     needs: changes
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) && (needs.changes.outputs.web == 'true' || needs.changes.outputs.workflows == 'true') }}
@@ -406,7 +406,7 @@ jobs:
       - name: Test the agent panel toggle
         run: cargo test --locked -p agent_ui --lib test_toggle_closes_visible_agent_panel_when_center_pane_has_focus
 
-      # Specs 0016 and 0017: the terminal panel, Export Website and Export Code.
+      # Specs 0018 and 0019: the terminal panel, Export Website and Export Code.
       - name: Test the terminal panel and the design exports
         run: cargo test --locked -p fanta --bin fanta -- terminal_panel_ design_exports
 

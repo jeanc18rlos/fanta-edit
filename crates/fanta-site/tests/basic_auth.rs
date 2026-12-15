@@ -1,5 +1,5 @@
 //! `fanta-site --basic-auth` run the way a person runs it, with the host's
-//! password set in its environment (spec 0016 A3).
+//! password set in its environment (spec 0018 A3).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;

@@ -1,5 +1,5 @@
 //! `fanta-codegen`: write the workspace `fanta_codegen` generates from a
-//! project, with the engine's golden render of every story (spec 0017 T2).
+//! project, with the engine's golden render of every story (spec 0019 T2).
 //! A rerun keeps the files the team edited since the last generation and
 //! lists them; goldens and stories always follow the design.
 

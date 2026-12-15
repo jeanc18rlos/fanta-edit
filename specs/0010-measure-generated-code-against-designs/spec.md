@@ -163,5 +163,5 @@ hypothesis needs (render code, compare with the design) is that check.
   "Fanta project files" condition now means FNX source and JSON (with the
   MCP tools), not the web files this spec assumed from ADR 0027. A1's
   reference page is the web export Fanta generates from the design
-  (`fanta-site --plain`), which stays the one SVG and CSS emitter. Spec 0017
+  (`fanta-site --plain`), which stays the one SVG and CSS emitter. Spec 0019
   should build on this spec's compare rather than add a second scorer.

@@ -8,8 +8,8 @@ source. The website and the code are exports, written into the project's
 git-ignored `exports/` or a folder outside the project, and nothing reads
 them back
 ([ADR 0032](../decisions/0032-return-to-fnx-source-and-export-plain-web.md),
-[0034](../decisions/0034-generate-component-code-as-a-verified-build-output.md),
-[0035](../decisions/0035-protect-shared-sites-with-http-basic-auth-at.md)).
+[0038](../decisions/0038-generate-component-code-as-a-verified-build-output.md),
+[0039](../decisions/0039-protect-shared-sites-with-http-basic-auth-at.md)).
 
 These steps describe the current source, not the 1.0.0 Public Alpha build.
 Mounted app tests cover the two menu actions and the terminal; no installed
@@ -43,7 +43,7 @@ edits included, into `<project>/exports/website/`: the site in `public/`
 (an index of the pages, a view per page and `play/`, which plays the
 prototype and its motion) and, beside it, the files that make the host ask
 for a password. Until
-[spec 0016](../../specs/0016-share-a-project-as-a-password-protected-website/spec.md)
+[spec 0018](../../specs/0018-share-a-project-as-a-password-protected-website/spec.md)
 Q1 decides how the app ships the web runtime, set `FANTA_RUNTIME_DIR` to a
 built `fanta-runtime` package ([which one](website-export.md#export)) in the
 terminal Fanta starts from or in your login shell's profile. Without it, the
@@ -180,4 +180,4 @@ The Mac App Store build has no terminal.
   exports the design as the editor loaded it.
 - A `.fig` import yields fewer props: the importer bakes component
   properties into instance overrides and keeps no spacing or font-size
-  bindings (ADR 0034).
+  bindings (ADR 0038).

@@ -11,7 +11,7 @@ Three pieces, each in the layer it belongs to:
 | App: Export Code, terminal | `crates/fanta` (composition root) | app |
 
 The JavaScript and configuration templates are assets of `fanta-codegen`
-(`include_str!`), per ADR 0036.
+(`include_str!`), per ADR 0040.
 
 ### Generator
 
@@ -161,7 +161,7 @@ variable changes by mode.
   the root takes.
 
 The tests and Storybook are fixed templates (`crates/fanta-codegen/assets/`,
-ADR 0036). Playwright serves the built Storybook and the built screens with
+ADR 0040). Playwright serves the built Storybook and the built screens with
 `vite preview`, one project each.
 
 The native package runs `golden.spec.ts` and `a11y.spec.ts` against its own
@@ -302,7 +302,7 @@ then:
 
 ### App
 
-`ExportCode` and `ExportWebsite` (spec 0016) live in `fanta_actions::fanta`
+`ExportCode` and `ExportWebsite` (spec 0018) live in `fanta_actions::fanta`
 and the Design menu, handled in the `fanta` crate because `fig_viewer` may
 not depend on hosts. Export Code clones the open document and assets,
 generates both targets in the background into `<project>/exports/code/`,
@@ -372,7 +372,7 @@ generated workspace's CI and its team install the same packages with
   updated by Dependabot in generated repositories.
 - **Large designs**: many variants times modes make many goldens; generation
   time grows linearly and is reported.
-- **Imported `.fig` files** yield fewer props (ADR 0034 consequences).
+- **Imported `.fig` files** yield fewer props (ADR 0038 consequences).
 
 ## Verification
 

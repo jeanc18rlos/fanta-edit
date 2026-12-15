@@ -3060,6 +3060,19 @@ impl Thread {
                 model_provider = model.provider_id().to_string(),
                 attempt
             );
+            let mut completion_telemetry = this.update(cx, |thread, _| {
+                let telemetry = AiOperationTelemetry::generation(
+                    thread.prompt_id.to_string(),
+                    thread.id.to_string(),
+                    model.as_ref(),
+                    intent,
+                    attempt,
+                );
+                if let Some(turn) = thread.running_turn.as_mut() {
+                    turn.completion_span_id = Some(telemetry.span_id);
+                }
+                telemetry
+            })?;
 
             log::debug!("Calling model.stream_completion, attempt {}", attempt);
 
@@ -3071,6 +3084,7 @@ impl Thread {
                 FuturesUnordered::new();
             let mut early_tool_results: Vec<LanguageModelToolResult> = Vec::new();
             let mut cancelled = false;
+            let mut stream_interrupted = false;
             let mut had_refusal = false;
             let mut reached_output_limit = false;
             loop {
@@ -3096,6 +3110,7 @@ impl Thread {
                         // are parallel tool calls) we want to continue
                         // processing those tool inputs.
                         if is_error && is_still_streaming {
+                            stream_interrupted = true;
                             break;
                         }
                         continue;
@@ -3127,6 +3142,7 @@ impl Thread {
                         log::trace!("Received completion event: {:?}", event);
                         match event {
                             Ok(event) => {
+                                completion_telemetry.observe_completion_event(&event);
                                 match this.handle_completion_event(
                                     event,
                                     event_stream,
@@ -3180,6 +3196,20 @@ impl Thread {
             // tool execution, which could cause deadlocks when tools spawn subagents
             // that need their own permits.
             drop(events);
+            cancelled |= *cancellation_rx.borrow();
+            completion_telemetry.finish(if cancelled {
+                "canceled"
+            } else if stream_interrupted {
+                "interrupted"
+            } else if had_refusal {
+                "refused"
+            } else if reached_output_limit {
+                "output_limit"
+            } else if error.is_some() {
+                "failed"
+            } else {
+                "succeeded"
+            });
 
             // Drop streaming tool input senders that never received their final input.
             // This prevents deadlock when the LLM stream ends (e.g. because of an error)
@@ -3703,102 +3733,125 @@ impl Thread {
         cx: &mut AsyncApp,
     ) -> Result<ControlFlow<()>> {
         log::debug!("Running compaction");
-        let compaction_id = acp_thread::ContextCompactionId(Uuid::new_v4().to_string().into());
-        event_stream.send_context_compaction(
-            compaction_id.clone(),
-            acp_thread::ContextCompactionStatus::InProgress,
-        );
-        let stream = futures::select! {
-            result = model.stream_completion(request, cx).fuse() => result,
-            _ = cancellation_rx.changed().fuse() => {
-                if *cancellation_rx.borrow() {
-                    log::debug!("Compaction cancelled before request started");
-                    return Ok(ControlFlow::Break(()));
-                }
-                return Ok(ControlFlow::Continue(()));
-            }
-        };
-        let mut stream = stream?;
-
-        let mut summary = String::new();
-        loop {
-            let event = futures::select! {
-                event = stream.next().fuse() => event,
+        let mut completion_telemetry = this.read_with(cx, |thread, _| {
+            AiOperationTelemetry::generation(
+                thread.prompt_id.to_string(),
+                thread.id.to_string(),
+                model.as_ref(),
+                request
+                    .intent
+                    .unwrap_or(CompletionIntent::ThreadContextSummarization),
+                0,
+            )
+        })?;
+        let result = async {
+            let compaction_id = acp_thread::ContextCompactionId(Uuid::new_v4().to_string().into());
+            event_stream.send_context_compaction(
+                compaction_id.clone(),
+                acp_thread::ContextCompactionStatus::InProgress,
+            );
+            let stream = futures::select! {
+                result = model.stream_completion(request, cx).fuse() => result,
                 _ = cancellation_rx.changed().fuse() => {
                     if *cancellation_rx.borrow() {
-                        log::debug!("Compaction cancelled while summarizing");
+                        log::debug!("Compaction cancelled before request started");
                         return Ok(ControlFlow::Break(()));
                     }
-                    continue;
+                    return Ok(ControlFlow::Continue(()));
                 }
             };
+            let mut stream = stream?;
 
-            let Some(event) = event else {
-                break;
-            };
+            let mut summary = String::new();
+            loop {
+                let event = futures::select! {
+                    event = stream.next().fuse() => event,
+                    _ = cancellation_rx.changed().fuse() => {
+                        if *cancellation_rx.borrow() {
+                            log::debug!("Compaction cancelled while summarizing");
+                            return Ok(ControlFlow::Break(()));
+                        }
+                        continue;
+                    }
+                };
 
-            match event? {
-                LanguageModelCompletionEvent::Text(text) => {
-                    summary.push_str(&text);
-                    event_stream.send_context_compaction_update(compaction_id.clone(), &text);
+                let Some(event) = event else {
+                    break;
+                };
+
+                let event = event?;
+                completion_telemetry.observe_completion_event(&event);
+                match event {
+                    LanguageModelCompletionEvent::Text(text) => {
+                        summary.push_str(&text);
+                        event_stream.send_context_compaction_update(compaction_id.clone(), &text);
+                    }
+                    LanguageModelCompletionEvent::UsageUpdate(usage) => {
+                        this.update(cx, |this, _cx| {
+                            this.accumulate_token_usage(usage);
+                        })?;
+                    }
+                    LanguageModelCompletionEvent::Stop(_)
+                    | LanguageModelCompletionEvent::Started
+                    | LanguageModelCompletionEvent::Queued { .. }
+                    | LanguageModelCompletionEvent::Thinking { .. }
+                    | LanguageModelCompletionEvent::RedactedThinking { .. }
+                    | LanguageModelCompletionEvent::ReasoningDetails(_)
+                    | LanguageModelCompletionEvent::ToolUse(_)
+                    | LanguageModelCompletionEvent::ToolUseJsonParseError { .. }
+                    | LanguageModelCompletionEvent::StartMessage { .. }
+                    | LanguageModelCompletionEvent::Compaction(_) => {}
                 }
-                LanguageModelCompletionEvent::UsageUpdate(usage) => {
-                    this.update(cx, |this, _cx| {
-                        this.accumulate_token_usage(usage);
-                    })?;
-                }
-                LanguageModelCompletionEvent::Stop(_)
-                | LanguageModelCompletionEvent::Started
-                | LanguageModelCompletionEvent::Queued { .. }
-                | LanguageModelCompletionEvent::Thinking { .. }
-                | LanguageModelCompletionEvent::RedactedThinking { .. }
-                | LanguageModelCompletionEvent::ReasoningDetails(_)
-                | LanguageModelCompletionEvent::ToolUse(_)
-                | LanguageModelCompletionEvent::ToolUseJsonParseError { .. }
-                | LanguageModelCompletionEvent::StartMessage { .. }
-                | LanguageModelCompletionEvent::Compaction(_) => {}
             }
-        }
 
-        if *cancellation_rx.borrow() {
-            log::debug!("Compaction cancelled after summarizing");
-            return Ok(ControlFlow::Break(()));
-        }
+            if *cancellation_rx.borrow() {
+                log::debug!("Compaction cancelled after summarizing");
+                return Ok(ControlFlow::Break(()));
+            }
 
-        let summary = summary.trim().to_string();
-        if summary.is_empty() {
-            log::warn!("Compaction produced an empty summary");
-            return Err(anyhow::anyhow!("Compaction produced an empty summary"));
-        }
+            let summary = summary.trim().to_string();
+            if summary.is_empty() {
+                log::warn!("Compaction produced an empty summary");
+                return Err(anyhow::anyhow!("Compaction produced an empty summary"));
+            }
 
-        log::debug!("Compaction succeeded:\n{summary}");
-        event_stream.update_context_compaction_status(
-            compaction_id,
-            acp_thread::ContextCompactionStatus::Completed,
-        );
+            log::debug!("Compaction succeeded:\n{summary}");
+            event_stream.update_context_compaction_status(
+                compaction_id,
+                acp_thread::ContextCompactionStatus::Completed,
+            );
 
-        this.update(cx, |this, cx| {
-            let compaction = Arc::new(Message::Compaction(CompactionInfo::Summary(summary.into())));
-            match insertion {
-                CompactionInsertion::Auto { insertion_ix } => {
-                    if insertion_ix <= this.messages.len() {
-                        this.messages.insert(insertion_ix, compaction);
-                    } else {
+            this.update(cx, |this, cx| {
+                let compaction =
+                    Arc::new(Message::Compaction(CompactionInfo::Summary(summary.into())));
+                match insertion {
+                    CompactionInsertion::Auto { insertion_ix } => {
+                        if insertion_ix <= this.messages.len() {
+                            this.messages.insert(insertion_ix, compaction);
+                        } else {
+                            this.messages.push(compaction);
+                        }
+                    }
+                    CompactionInsertion::Manual { marker_id } => {
+                        this.messages.push(Arc::new(Message::User(UserMessage {
+                            id: marker_id,
+                            content: Arc::from([]),
+                        })));
                         this.messages.push(compaction);
                     }
                 }
-                CompactionInsertion::Manual { marker_id } => {
-                    this.messages.push(Arc::new(Message::User(UserMessage {
-                        id: marker_id,
-                        content: Arc::from([]),
-                    })));
-                    this.messages.push(compaction);
-                }
-            }
-            cx.notify();
-        })?;
+                cx.notify();
+            })?;
 
-        Ok(ControlFlow::Continue(()))
+            anyhow::Ok(ControlFlow::Continue(()))
+        }
+        .await;
+        completion_telemetry.finish(match &result {
+            Ok(ControlFlow::Continue(())) => "succeeded",
+            Ok(ControlFlow::Break(())) => "canceled",
+            Err(_) => "failed",
+        });
+        result
     }
 
     fn process_tool_result(
@@ -4026,6 +4079,15 @@ impl Thread {
         self.send_or_update_tool_use(&tool_use, title, kind, event_stream);
 
         let Some(tool) = tool else {
+            let mut tool_telemetry = AiOperationTelemetry::tool(
+                self.prompt_id.to_string(),
+                self.id.to_string(),
+                self.running_turn
+                    .as_ref()
+                    .and_then(|turn| turn.completion_span_id),
+                &tool_use.name,
+            );
+            tool_telemetry.finish("failed");
             let content = format!("No tool named {} exists", tool_use.name);
             return Some(Task::ready(LanguageModelToolResult {
                 content: vec![LanguageModelToolResultContent::Text(Arc::from(content))],
@@ -4099,7 +4161,16 @@ impl Thread {
         cancellation_rx: watch::Receiver<bool>,
         cx: &mut Context<Self>,
     ) -> Task<LanguageModelToolResult> {
+        let mut tool_telemetry = AiOperationTelemetry::tool(
+            self.prompt_id.to_string(),
+            self.id.to_string(),
+            self.running_turn
+                .as_ref()
+                .and_then(|turn| turn.completion_span_id),
+            &tool_name,
+        );
         if !crate::tools::tool_allowed_in_profile(tool.name().as_ref(), self.profile_id.as_str()) {
+            tool_telemetry.finish("failed");
             return Task::ready(LanguageModelToolResult {
                 tool_use_id,
                 tool_name,
@@ -4117,6 +4188,7 @@ impl Thread {
                 cx,
             )
         {
+            tool_telemetry.finish("failed");
             return Task::ready(LanguageModelToolResult {
                 tool_use_id,
                 tool_name,
@@ -4128,6 +4200,7 @@ impl Thread {
             });
         }
 
+        let mut cancellation = cancellation_rx.clone();
         let fs = self.project.read(cx).fs().clone();
         let tool_event_stream = ToolCallEventStream::new(
             tool_use_id.clone(),
@@ -4187,6 +4260,13 @@ impl Thread {
                 }
                 Err(output) => (true, output),
             };
+            tool_telemetry.finish(if *cancellation.borrow() {
+                "canceled"
+            } else if is_error {
+                "failed"
+            } else {
+                "succeeded"
+            });
 
             LanguageModelToolResult {
                 tool_use_id,
@@ -4226,6 +4306,15 @@ impl Thread {
         let tool = self.tool(tool_use.name.as_ref());
 
         let Some(tool) = tool else {
+            let mut tool_telemetry = AiOperationTelemetry::tool(
+                self.prompt_id.to_string(),
+                self.id.to_string(),
+                self.running_turn
+                    .as_ref()
+                    .and_then(|turn| turn.completion_span_id),
+                &tool_use.name,
+            );
+            tool_telemetry.finish("failed");
             let content = format!("No tool named {} exists", tool_use.name);
             return Some(Task::ready(LanguageModelToolResult {
                 content: vec![LanguageModelToolResultContent::Text(Arc::from(content))],
@@ -4353,12 +4442,34 @@ impl Thread {
             reasoning_details: None,
         });
 
+        let mut completion_telemetry = AiOperationTelemetry::generation(
+            self.prompt_id.to_string(),
+            self.id.to_string(),
+            model.as_ref(),
+            CompletionIntent::ThreadContextSummarization,
+            0,
+        );
         let task = cx
             .spawn(async move |this, cx| {
                 let mut summary = String::new();
-                let mut messages = model.stream_completion(request, cx).await.log_err()?;
+                let mut messages = match model.stream_completion(request, cx).await {
+                    Ok(messages) => messages,
+                    Err(error) => {
+                        completion_telemetry.finish("failed");
+                        log::error!("Summary generation failed: {error:#}");
+                        return None;
+                    }
+                };
                 while let Some(event) = messages.next().await {
-                    let event = event.log_err()?;
+                    let event = match event {
+                        Ok(event) => event,
+                        Err(error) => {
+                            completion_telemetry.finish("failed");
+                            log::error!("Summary generation failed: {error:#}");
+                            return None;
+                        }
+                    };
+                    completion_telemetry.observe_completion_event(&event);
                     let text = match event {
                         LanguageModelCompletionEvent::Text(text) => text,
                         _ => continue,
@@ -4367,6 +4478,7 @@ impl Thread {
                     let mut lines = text.lines();
                     summary.extend(lines.next());
                 }
+                completion_telemetry.finish("succeeded");
 
                 log::debug!("Setting summary: {}", summary);
                 let summary = SharedString::from(summary);
@@ -4427,7 +4539,9 @@ impl Thread {
         log::debug!("Generating title with model: {:?}", model.name());
 
         let temperature = AgentSettings::temperature_for_model(&model, cx);
-        let request = build_thread_title_request(&self.messages, temperature);
+        let mut request = build_thread_title_request(&self.messages, temperature);
+        request.thread_id = Some(self.id.to_string());
+        request.prompt_id = Some(self.prompt_id.to_string());
 
         let title_generation = cx.spawn(async move |_this, cx| {
             stream_thread_title(model, request, cx)
@@ -5249,6 +5363,209 @@ fn total_input_tokens(usage: language_model::TokenUsage) -> u64 {
         .saturating_add(usage.cache_read_input_tokens)
 }
 
+struct AiOperationTelemetry {
+    event_type: &'static str,
+    span_id: Uuid,
+    started_at: Instant,
+    properties: Option<std::collections::HashMap<String, serde_json::Value>>,
+    first_token_received: bool,
+    tool_calls: HashSet<LanguageModelToolUseId>,
+}
+
+impl AiOperationTelemetry {
+    fn new(
+        event_type: &'static str,
+        span_name: &'static str,
+        trace_id: String,
+        session_id: String,
+    ) -> Self {
+        let span_id = Uuid::new_v4();
+        Self {
+            event_type,
+            span_id,
+            started_at: Instant::now(),
+            properties: Some(std::collections::HashMap::from([
+                ("$ai_trace_id".into(), trace_id.into()),
+                ("$ai_session_id".into(), session_id.into()),
+                ("$ai_span_id".into(), span_id.to_string().into()),
+                ("$ai_span_name".into(), span_name.into()),
+                ("source".into(), "agent".into()),
+            ])),
+            first_token_received: false,
+            tool_calls: HashSet::default(),
+        }
+    }
+
+    fn generation(
+        trace_id: String,
+        session_id: String,
+        model: &dyn LanguageModel,
+        intent: CompletionIntent,
+        attempt: u8,
+    ) -> Self {
+        let span_name = match intent {
+            CompletionIntent::ThreadSummarization => "thread_title",
+            CompletionIntent::ThreadContextSummarization => "thread_summary",
+            _ => "agent_completion",
+        };
+        let mut telemetry = Self::new("$ai_generation", span_name, trace_id, session_id);
+        if let Some(properties) = telemetry.properties.as_mut() {
+            properties.extend([
+                ("$ai_model".into(), model.id().0.to_string().into()),
+                (
+                    "$ai_provider".into(),
+                    model.provider_id().to_string().into(),
+                ),
+                ("$ai_stream".into(), true.into()),
+                ("$ai_cache_reporting_exclusive".into(), true.into()),
+                ("generation_kind".into(), "text".into()),
+                ("completion_intent".into(), serde_json::json!(intent)),
+                ("attempt".into(), attempt.into()),
+                ("tool_call_count".into(), 0.into()),
+            ]);
+            telemetry::send_event(telemetry::Event {
+                event_type: "Fanta AI Generation Started".into(),
+                event_properties: properties.clone(),
+            });
+        }
+        telemetry
+    }
+
+    fn tool(
+        trace_id: String,
+        session_id: String,
+        parent_id: Option<Uuid>,
+        tool_name: &str,
+    ) -> Self {
+        let mut telemetry = Self::new("$ai_span", "tool_call", trace_id, session_id);
+        if let Some(properties) = telemetry.properties.as_mut() {
+            properties.insert("tool_name".into(), analytics_tool_name(tool_name).into());
+            if let Some(parent_id) = parent_id {
+                properties.insert("$ai_parent_id".into(), parent_id.to_string().into());
+            }
+        }
+        telemetry
+    }
+
+    fn observe_completion_event(&mut self, event: &LanguageModelCompletionEvent) {
+        let Some(properties) = self.properties.as_mut() else {
+            return;
+        };
+        let has_token = match event {
+            LanguageModelCompletionEvent::Text(text)
+            | LanguageModelCompletionEvent::Thinking { text, .. } => !text.is_empty(),
+            LanguageModelCompletionEvent::ToolUse(_)
+            | LanguageModelCompletionEvent::ToolUseJsonParseError { .. }
+            | LanguageModelCompletionEvent::RedactedThinking { .. } => true,
+            _ => false,
+        };
+        if has_token && !self.first_token_received {
+            self.first_token_received = true;
+            properties.insert(
+                "$ai_time_to_first_token".into(),
+                self.started_at.elapsed().as_secs_f64().into(),
+            );
+        }
+        if let LanguageModelCompletionEvent::UsageUpdate(usage) = event {
+            for (name, count) in [
+                ("$ai_input_tokens", usage.input_tokens),
+                ("$ai_output_tokens", usage.output_tokens),
+                (
+                    "$ai_cache_creation_input_tokens",
+                    usage.cache_creation_input_tokens,
+                ),
+                ("$ai_cache_read_input_tokens", usage.cache_read_input_tokens),
+            ] {
+                let previous = properties
+                    .get(name)
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                properties.insert(name.into(), previous.max(count).into());
+            }
+        }
+        let tool_id = match event {
+            LanguageModelCompletionEvent::ToolUse(tool_use) => Some(&tool_use.id),
+            LanguageModelCompletionEvent::ToolUseJsonParseError { id, .. } => Some(id),
+            _ => None,
+        };
+        if let Some(tool_id) = tool_id {
+            self.tool_calls.insert(tool_id.clone());
+            properties.insert("tool_call_count".into(), self.tool_calls.len().into());
+        }
+    }
+
+    fn take_event(&mut self, status: &'static str) -> Option<telemetry::Event> {
+        let mut properties = self.properties.take()?;
+        properties.extend([
+            (
+                "$ai_latency".into(),
+                self.started_at.elapsed().as_secs_f64().into(),
+            ),
+            (
+                "$ai_is_error".into(),
+                matches!(status, "failed" | "refused" | "output_limit").into(),
+            ),
+            ("status".into(), status.into()),
+        ]);
+        Some(telemetry::Event {
+            event_type: self.event_type.into(),
+            event_properties: properties,
+        })
+    }
+
+    fn finish(&mut self, status: &'static str) {
+        if let Some(event) = self.take_event(status) {
+            telemetry::send_event(event);
+        }
+    }
+}
+
+impl Drop for AiOperationTelemetry {
+    fn drop(&mut self) {
+        self.finish("interrupted");
+    }
+}
+
+fn analytics_tool_name(tool_name: &str) -> &str {
+    match tool_name {
+        "apply_code_action"
+        | "copy_path"
+        | "create_directory"
+        | "create_thread"
+        | "delete_path"
+        | "design_comments"
+        | "design_edit"
+        | "design_screenshot"
+        | "design_state"
+        | "design_system"
+        | "diagnostics"
+        | "edit_file"
+        | "evaluate_with_jev"
+        | "fetch"
+        | "find_path"
+        | "find_references"
+        | "get_code_actions"
+        | "go_to_definition"
+        | "grep"
+        | "import_project_image"
+        | "list_agents_and_models"
+        | "list_directory"
+        | "move_path"
+        | "place_generation"
+        | "prepare_design_asset"
+        | "read_file"
+        | "rename_symbol"
+        | "report_agent_activity"
+        | "sandboxed_terminal"
+        | "search_web"
+        | "skill"
+        | "spawn_agent"
+        | "terminal"
+        | "write_file" => tool_name,
+        _ => "external_tool",
+    }
+}
+
 fn auto_compact_threshold_token_count(
     threshold: AutoCompactThreshold,
     max_token_count: u64,
@@ -5416,6 +5733,7 @@ struct RunningTurn {
     /// Senders for tools that support input streaming and have already been
     /// started but are still receiving input from the LLM.
     streaming_tool_inputs: HashMap<LanguageModelToolUseId, ToolInputSender>,
+    completion_span_id: Option<Uuid>,
 }
 
 impl RunningTurn {
@@ -5431,6 +5749,7 @@ impl RunningTurn {
             tools,
             cancellation_tx,
             streaming_tool_inputs: HashMap::default(),
+            completion_span_id: None,
         }
     }
 
@@ -5674,19 +5993,47 @@ pub async fn stream_thread_title(
     request: LanguageModelRequest,
     cx: &AsyncApp,
 ) -> Result<String> {
-    let mut title = String::new();
-    let mut events = model.stream_completion(request, cx).await?;
-    while let Some(event) = events.next().await {
-        let LanguageModelCompletionEvent::Text(text) = event? else {
-            continue;
-        };
-        if let Some(newline_ix) = text.find(|ch| ch == '\n' || ch == '\r') {
-            title.push_str(&text[..newline_ix]);
-            break;
+    let trace_id = request
+        .prompt_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let session_id = request
+        .thread_id
+        .clone()
+        .unwrap_or_else(|| trace_id.clone());
+    let mut completion_telemetry = AiOperationTelemetry::generation(
+        trace_id,
+        session_id,
+        model.as_ref(),
+        request
+            .intent
+            .unwrap_or(CompletionIntent::ThreadSummarization),
+        0,
+    );
+    let result = async {
+        let mut title = String::new();
+        let mut events = model.stream_completion(request, cx).await?;
+        while let Some(event) = events.next().await {
+            let event = event?;
+            completion_telemetry.observe_completion_event(&event);
+            let LanguageModelCompletionEvent::Text(text) = event else {
+                continue;
+            };
+            if let Some(newline_ix) = text.find(|ch| ch == '\n' || ch == '\r') {
+                title.push_str(&text[..newline_ix]);
+                break;
+            }
+            title.push_str(&text);
         }
-        title.push_str(&text);
+        anyhow::Ok(title)
     }
-    Ok(title)
+    .await;
+    completion_telemetry.finish(if result.is_ok() {
+        "succeeded"
+    } else {
+        "failed"
+    });
+    result
 }
 
 pub struct TokenUsageUpdated(pub Option<acp_thread::TokenUsage>);
@@ -7587,6 +7934,90 @@ mod tests {
     use language_model::fake_provider::FakeLanguageModel;
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn ai_generation_telemetry_preserves_usage_without_content() {
+        let mut telemetry = AiOperationTelemetry::new(
+            "$ai_generation",
+            "agent_completion",
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
+        );
+        telemetry.observe_completion_event(&LanguageModelCompletionEvent::UsageUpdate(
+            TokenUsage {
+                input_tokens: 120,
+                output_tokens: 10,
+                cache_creation_input_tokens: 20,
+                cache_read_input_tokens: 30,
+            },
+        ));
+        telemetry.observe_completion_event(&LanguageModelCompletionEvent::UsageUpdate(
+            TokenUsage {
+                input_tokens: 0,
+                output_tokens: 25,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 0,
+            },
+        ));
+        telemetry.observe_completion_event(&LanguageModelCompletionEvent::Text(
+            "private generated content".into(),
+        ));
+        let event = telemetry.take_event("succeeded").expect("completion event");
+        assert_eq!(event.event_properties["$ai_input_tokens"], 120);
+        assert_eq!(event.event_properties["$ai_output_tokens"], 25);
+        assert_eq!(
+            event.event_properties["$ai_cache_creation_input_tokens"],
+            20
+        );
+        assert_eq!(event.event_properties["$ai_cache_read_input_tokens"], 30);
+        assert_eq!(event.event_properties["$ai_is_error"], false);
+        assert!(event.event_properties["$ai_time_to_first_token"].is_number());
+        assert!(!format!("{:?}", event.event_properties).contains("private generated content"));
+        assert!(telemetry.take_event("interrupted").is_none());
+    }
+
+    #[test]
+    fn ai_generation_telemetry_counts_streaming_tools_once() {
+        let mut telemetry = AiOperationTelemetry::new(
+            "$ai_generation",
+            "agent_completion",
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
+        );
+        let event = LanguageModelCompletionEvent::ToolUseJsonParseError {
+            id: "tool-id".into(),
+            tool_name: "read_file".into(),
+            raw_input: "private tool arguments".into(),
+            json_parse_error: "private parse error".into(),
+        };
+        telemetry.observe_completion_event(&event);
+        telemetry.observe_completion_event(&event);
+        let event = telemetry.take_event("canceled").expect("completion event");
+        assert_eq!(event.event_properties["tool_call_count"], 1);
+        assert_eq!(event.event_properties["status"], "canceled");
+        assert_eq!(event.event_properties["$ai_is_error"], false);
+        assert!(!format!("{:?}", event.event_properties).contains("private"));
+    }
+
+    #[test]
+    fn ai_tool_telemetry_links_spans_and_masks_external_names() {
+        let parent_id = Uuid::new_v4();
+        let mut telemetry = AiOperationTelemetry::tool(
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
+            Some(parent_id),
+            "customer_private_server_name",
+        );
+        let event = telemetry.take_event("failed").expect("tool event");
+        assert_eq!(event.event_type, "$ai_span");
+        assert_eq!(event.event_properties["tool_name"], "external_tool");
+        assert_eq!(
+            event.event_properties["$ai_parent_id"],
+            parent_id.to_string()
+        );
+        assert_eq!(event.event_properties["$ai_is_error"], true);
+        assert_eq!(analytics_tool_name("design_edit"), "design_edit");
+    }
 
     async fn setup_thread_for_test(cx: &mut TestAppContext) -> (Entity<Thread>, ThreadEventStream) {
         cx.update(|cx| {

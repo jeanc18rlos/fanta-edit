@@ -1,4 +1,4 @@
-//! Spec 0017 T1: expected-output tests on a design system built in code.
+//! Spec 0019 T1: expected-output tests on a design system built in code.
 //! The expected files under `tests/expected/` change only when
 //! `FANTA_CODEGEN_BLESS=1` is set; check the diff before committing it.
 
@@ -1591,7 +1591,7 @@ fn supplied_fonts_are_copied_and_declared() {
     );
 }
 
-/// ADR 0036: the workspace installs with `npm ci`, which refuses a lockfile
+/// ADR 0040: the workspace installs with `npm ci`, which refuses a lockfile
 /// out of step with the manifests, so the lockfile names the generated
 /// packages and locks every version they pin.
 #[test]
@@ -1770,7 +1770,7 @@ fn native_code_uses_react_native_elements() {
     }
 }
 
-/// The React Native fallbacks (spec 0017 design and R7): what React Native
+/// The React Native fallbacks (spec 0019 design and R7): what React Native
 /// cannot composite, here a blend mode, is the engine's image there, with a
 /// finding, while the web keeps its classes; a gradient is React Native's own
 /// `backgroundImage`. A clickable image stays a named pressable that

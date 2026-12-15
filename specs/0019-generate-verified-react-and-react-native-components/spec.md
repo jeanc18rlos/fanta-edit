@@ -2,7 +2,7 @@
 status: draft
 date: 2026-11-27
 owner: Jean Rojas
-decisions: [0032, 0034, 0036]
+decisions: [0032, 0038, 0040]
 ---
 
 # Generate verified React and React Native components
@@ -12,7 +12,7 @@ decisions: [0032, 0034, 0036]
 A team that designs in Fanta rebuilds every component and screen by hand in
 code, and nothing tells it when the code drifts from the design. On
 2026-11-24 and 2026-11-27 the founder set the direction
-([ADR 0034](../../docs/decisions/0034-generate-component-code-as-a-verified-build-output.md)):
+([ADR 0038](../../docs/decisions/0038-generate-component-code-as-a-verified-build-output.md)):
 export real UI as React and React Native, organised by atomic design and
 styled with Tailwind, with a theme generated from the design; connect
 designs and components through Storybook and Chromatic; test accessibility
@@ -23,7 +23,7 @@ was unmounted on 2026-09-08 (9f00d165c8).
 
 Nothing in the repository emits React, React Native, Tailwind or Storybook
 code (read 2026-11-27). [Spec 0010](../0010-measure-generated-code-against-designs/spec.md)
-plans only the measurement; ADR 0034 reverses its "no code generator"
+plans only the measurement; ADR 0038 reverses its "no code generator"
 non-goal, and this spec's golden check is per story, beside 0010's scorer.
 
 ## Goals
@@ -46,7 +46,7 @@ non-goal, and this spec's golden check is per story, beside 0010's scorer.
 - Native screenshots on simulators or devices; React Native is tested
   through react-native-web and labelled so.
 - Publishing to npm or a registry, and versions per component derived from
-  the design diff (ADR 0034 follow-up).
+  the design diff (ADR 0038 follow-up).
 - New variable bindings in the model (spacing, gap, font size), and `.fig`
   importer changes that keep component property bindings.
 - Shaders, CMS and no-code editors (2026-11-24 roadmap: later, if pulled by
@@ -154,7 +154,7 @@ In the app and the repository:
   one in the export.
 - **R20.** One script runs the whole flow on the sample design system
   (generate, install, build both Storybooks, run R14 on both, export the
-  Expo web build), and the `web` CI job of ADR 0036 runs it.
+  Expo web build), and the `web` CI job of ADR 0040 runs it.
 
 ## Acceptance criteria
 

@@ -33,7 +33,7 @@
 /inno/
 node_modules/
 /plugins/bin
-# Storybook and Playwright output of npm workspaces (spec 0017).
+# Storybook and Playwright output of npm workspaces (spec 0019).
 storybook-static/
 test-results/
 playwright-report/

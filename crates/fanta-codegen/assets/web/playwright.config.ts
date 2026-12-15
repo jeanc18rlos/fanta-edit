@@ -12,7 +12,7 @@ export default defineConfig({
   fullyParallel: true,
   reporter: [["list"], ["html", { open: "never" }]],
   expect: {
-    // Calibrated on spec 0017's sample design system (macOS, Chromium 159):
+    // Calibrated on spec 0019's sample design system (macOS, Chromium 159):
     // the engine and the browser rasterize text differently. The worst small
     // story (white text on a 51 by 25 px badge) differs in 22 pixels, 1.73%,
     // at every per-pixel threshold from 0.02 to 0.25, and the worst screen in

@@ -11,7 +11,7 @@ export default defineConfig({
   fullyParallel: true,
   reporter: [["list"], ["html", { open: "never" }]],
   expect: {
-    // Calibrated apart from the web package's, on spec 0017's sample design
+    // Calibrated apart from the web package's, on spec 0019's sample design
     // system (macOS, Chromium 159): react-native-web draws the web's classes
     // but strokes as borders, and the stories differ from the engine's
     // goldens as the web's do. The badge differs in 22 pixels (1.73%) at

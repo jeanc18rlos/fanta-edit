@@ -196,7 +196,7 @@ The worker is stateless and never writes to GitHub. The contract is frozen in
 
 `fanta-site` exports a static website from a project that shows its pages and
 plays its prototype; with `--basic-auth`, the host asks visitors for a
-password ([0035](../decisions/0035-protect-shared-sites-with-http-basic-auth-at.md)). The
+password ([0039](../decisions/0039-protect-shared-sites-with-http-basic-auth-at.md)). The
 `fanta-runtime-wasm` binary, built by Fanta-JS, plays designs in browsers and
 Node with the same engine; a parity fixture keeps native and WebAssembly
 results identical.
@@ -233,9 +233,10 @@ fix cites [ADR 0023](../decisions/0023-enforce-layered-crate-boundaries.md).
   `component_actions`, `prototype_player` and `draw_wand`.
 - `fanta-present` depends on `fanta-render`, which ties playback to one
   renderer, and `fanta-text` mixes the rich-text model with Skia layout.
-- Engine licence fields disagree: most crates inherit the workspace's
-  `GPL-3.0`, while `fanta-design-ops`, `fanta-headless` and `fanta-api` say
-  `GPL-3.0-or-later` ([0026](../decisions/0026-choose-the-engine-and-sdk-licence.md)).
+- `fanta-fig-interop` is still GPL (it inherits the workspace's `GPL-3.0`)
+  while the rest of the engine group is `Apache-2.0`
+  ([0026](../decisions/0026-choose-the-engine-and-sdk-licence.md)): the
+  founder's decision on its golden fixtures is pending (spec 0002, T2).
 - The engine can only be reached through this repository
   ([0024](../decisions/0024-move-the-engine-into-its-own-repository.md)).
 

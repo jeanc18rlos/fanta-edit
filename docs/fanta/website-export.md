@@ -84,7 +84,7 @@ not exported; the runtime uses their authored posters.
 `--basic-auth` writes the site into `public/` and, beside it, the files that
 make the host ask for a password before it serves any file from `public/`,
 the runtime's WebAssembly included. This is HTTP basic auth at the host
-([ADR 0035](../decisions/0035-protect-shared-sites-with-http-basic-auth-at.md)):
+([ADR 0039](../decisions/0039-protect-shared-sites-with-http-basic-auth-at.md)):
 
 | File | Role |
 | --- | --- |
@@ -176,7 +176,7 @@ fails closed.
 **Design › Export Website…** exports the design open on the canvas, unsaved
 edits included, as `--basic-auth` does, into the project's git-ignored
 `exports/website/`. The design must be saved as a Fanta project first. Until
-[spec 0016](../../specs/0016-share-a-project-as-a-password-protected-website/spec.md)
+[spec 0018](../../specs/0018-share-a-project-as-a-password-protected-website/spec.md)
 Q1 decides how the app ships the runtime, the app reads it from the folder
 that `FANTA_RUNTIME_DIR` names, a built `packages/runtime` as for
 `--runtime`. Fanta takes the variable from the terminal it starts in or,

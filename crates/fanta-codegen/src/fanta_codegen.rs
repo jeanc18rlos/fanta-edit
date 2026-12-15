@@ -1,5 +1,5 @@
 //! Generates React and React Native design-system packages from a settled
-//! Fanta document (spec 0017, ADR 0034): a Tailwind theme from the variables,
+//! Fanta document (spec 0019, ADR 0038): a Tailwind theme from the variables,
 //! one component per component set or master grouped by atomic level, one
 //! screen per top-level frame of a page, a Storybook story per variant and
 //! screen, and a manifest with a hash per file.
@@ -33,7 +33,7 @@ pub const NATIVE_STORIES_FILE: &str = "native/tests/stories.json";
 /// Where the caller writes each golden, as `<story id>.png`.
 pub const GOLDENS_DIR: &str = "goldens";
 
-/// The npm workspace around the generated packages (ADR 0036): its scripts
+/// The npm workspace around the generated packages (ADR 0040): its scripts
 /// and the lockfile of both packages, which `npm ci` also installs one of,
 /// and the CI workflow with its Chromatic job.
 const HARNESS: [(&str, &str); 5] = [
@@ -195,7 +195,7 @@ pub const TARGET_SIZE: &str = "a11y.target_size";
 pub enum Target {
     /// React, Tailwind and Storybook for the web.
     Web,
-    /// React Native with Expo and NativeWind (spec 0017 T4).
+    /// React Native with Expo and NativeWind (spec 0019 T4).
     Native,
 }
 

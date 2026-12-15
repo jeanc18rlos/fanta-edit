@@ -189,7 +189,10 @@ fn extract_zip_entries(bytes: &[u8]) -> FigResult<(Vec<u8>, ImageMap)> {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| FigError::BadHeader(format!("reading .fig zip entry {i}: {e}")))?;
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(|e| FigError::BadHeader(format!("reading .fig zip entry {i} name: {e}")))?
+            .into_owned();
         if name == ZIP_CANVAS_ENTRY {
             let out = read_at_most(&mut entry, budget)
                 .map_err(|e| FigError::Inflate(format!("reading {ZIP_CANVAS_ENTRY}: {e}")))?

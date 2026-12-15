@@ -5855,6 +5855,7 @@ impl FigView {
             .map(bounds_size)
             .map(|(width, height)| DVec2::new(width, height))
             .unwrap_or_else(|| DVec2::new(960.0, 640.0));
+        let workflow = crate::ProductWorkflow::start("prototype", "canvas");
         let player = self
             .item
             .read(cx)
@@ -5867,7 +5868,7 @@ impl FigView {
                     screen_size,
                 )
             });
-        let player = match player {
+        let player = match workflow.finish(player) {
             Ok(player) => player,
             Err(error) => {
                 let detail = format!("{error:#}");
@@ -5914,6 +5915,7 @@ impl FigView {
             return;
         };
         drop(player);
+        telemetry::event!("Fanta Prototype Interaction", action = "exit");
         self.prototype_tick_task = None;
         self.prototype_last_tick = None;
         self.prototype_pointer_down = None;
@@ -5935,6 +5937,7 @@ impl FigView {
             return;
         };
         if player.restart() {
+            telemetry::event!("Fanta Prototype Interaction", action = "restart");
             self.prototype_last_tick = Some(std::time::Instant::now());
             self.invalidate_canvas_cache();
             cx.notify();
@@ -5964,6 +5967,7 @@ impl FigView {
             return;
         };
         if player.show_previous_frame() {
+            telemetry::event!("Fanta Prototype Interaction", action = "previous");
             self.prototype_last_tick = Some(std::time::Instant::now());
             self.invalidate_canvas_cache();
             cx.notify();
@@ -5975,6 +5979,7 @@ impl FigView {
             return;
         };
         if player.show_next_frame() {
+            telemetry::event!("Fanta Prototype Interaction", action = "next");
             self.prototype_last_tick = Some(std::time::Instant::now());
             self.invalidate_canvas_cache();
             cx.notify();
@@ -10875,6 +10880,9 @@ impl FigView {
                 return;
             }
         }
+        if let Some(action) = toolbar_telemetry_action(action) {
+            telemetry::event!("Fanta Action Invoked", action);
+        }
         match action {
             // Resources is host chrome, not a canvas tool: Figma's ⇧I panel
             // corresponds to the left pages/layers sidebar here.
@@ -11791,6 +11799,152 @@ pub(crate) const CANVAS_NOTICE_ID: &str = "fanta-canvas-notice";
 const AGENT_PROMPT_CONTEXT_LAYERS: usize = 8;
 const AGENT_ATTACHMENT_CONTEXT_LAYERS: usize = 64;
 const AGENT_ATTACHMENT_MAX_BYTES: usize = 128 * 1024;
+
+#[cfg(feature = "fanta-gpui-ui")]
+fn toolbar_telemetry_action(action: &fanta_gpui::toolbar::ToolbarAction) -> Option<&'static str> {
+    use fanta_gpui::toolbar::{
+        DrawToolbarAction, ToolbarAction, ToolbarCommand, ToolbarSecondaryControl, ToolbarTool,
+    };
+
+    macro_rules! action_name {
+        ($value:expr, $kind:ident, $prefix:literal, [$($variant:ident),+ $(,)?]) => {
+            match $value {
+                $($kind::$variant => Some(concat!($prefix, stringify!($variant))),)+
+                _ => None,
+            }
+        };
+    }
+
+    match action {
+        ToolbarAction::ToolChangeRequested { tool, .. } => action_name!(
+            *tool,
+            ToolbarTool,
+            "toolbar.tool.",
+            [
+                Move,
+                Hand,
+                PathSelect,
+                NodeEdit,
+                Frame,
+                Section,
+                Slice,
+                Rectangle,
+                Line,
+                Arrow,
+                Ellipse,
+                Polygon,
+                Star,
+                Pen,
+                Brush,
+                Pencil,
+                Eraser,
+                RectangleSelect,
+                EllipseSelect,
+                Lasso,
+                PolygonalLasso,
+                MagicWand,
+                Crop,
+                Text,
+                ImageVideo,
+                TextPath,
+                Measure,
+                Annotation,
+                Comment,
+                Actions,
+                ColorPicker,
+                Code,
+                Variables,
+                Inspect,
+                MotionSelect,
+                AddKeyframe,
+                PlayPreview,
+                Resources,
+            ]
+        ),
+        ToolbarAction::CommandInvoked { command } => action_name!(
+            *command,
+            ToolbarCommand,
+            "toolbar.command.",
+            [
+                Undo,
+                Redo,
+                Cut,
+                Copy,
+                Paste,
+                Duplicate,
+                Delete,
+                SelectAll,
+                DeselectAll,
+                ZoomToFit,
+                ZoomToSelection,
+                Export,
+                PlaceImageVideo,
+                Present,
+                OpenVariables,
+                OpenDesignMode,
+                OpenMotionMode,
+                OpenDrawMode,
+                OpenDevMode,
+                Group,
+                Ungroup,
+                FrameSelection,
+                AddAutoLayout,
+                CreateComponent,
+                DetachInstance,
+                MakePrototype,
+                GenerateImage,
+                GenerateVideo,
+                GenerateAudio,
+                GenerateVector,
+                ReplaceContent,
+                RewriteText,
+                TranslateText,
+                RenameLayers,
+            ]
+        ),
+        ToolbarAction::SecondaryControlInvoked { control, .. } => action_name!(
+            *control,
+            ToolbarSecondaryControl,
+            "toolbar.control.",
+            [
+                MotionPlayPause,
+                MotionLoop,
+                MotionAddKeyframe,
+                MotionAnimationStyle,
+                MotionAutoKeyframe,
+                MotionTimeComment,
+                DevInspect,
+                DevMeasure,
+                DevAnnotate,
+            ]
+        ),
+        ToolbarAction::DrawActionInvoked { action } => action_name!(
+            *action,
+            DrawToolbarAction,
+            "toolbar.draw.",
+            [SelectAll, Deselect, InvertSelection, ApplyCrop, CancelCrop]
+        ),
+        ToolbarAction::ChromeControlInvoked { id } => {
+            use crate::gpui_adapters::toolbar::{
+                CHROME_ADD_CANVAS_CONTEXT, CHROME_FIT_TO_VIEW, CHROME_TOGGLE_INSPECTOR_SIDEBAR,
+                CHROME_TOGGLE_LAYERS_SIDEBAR,
+            };
+            match id.as_ref() {
+                CHROME_ADD_CANVAS_CONTEXT => Some("toolbar.chrome.AddCanvasContext"),
+                CHROME_FIT_TO_VIEW => Some("toolbar.chrome.FitToView"),
+                CHROME_TOGGLE_INSPECTOR_SIDEBAR => Some("toolbar.chrome.ToggleInspectorSidebar"),
+                CHROME_TOGGLE_LAYERS_SIDEBAR => Some("toolbar.chrome.ToggleLayersSidebar"),
+                _ => None,
+            }
+        }
+        ToolbarAction::ZoomChangeRequested { .. } => Some("toolbar.ZoomChanged"),
+        // Mode changes are measured after they succeed; text and control payloads stay local.
+        ToolbarAction::ModeChangeRequested { .. }
+        | ToolbarAction::CommandQueryChanged { .. }
+        | ToolbarAction::ControlChangeRequested { .. }
+        | ToolbarAction::DrawOptionsChangeRequested { .. } => None,
+    }
+}
 
 /// The selection the Agent Panel's draft mentions: its label, the layers a
 /// click on the mention reveals, and the snapshot the agent reads.

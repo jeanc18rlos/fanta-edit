@@ -636,7 +636,7 @@ fn auth_wizard_sample_loads_in_the_editor_and_compiles_for_the_runtime() {
     assert_eq!(loaded.to_bundle().expect("rebundle"), bytes);
 }
 
-/// The design system sample spec 0017's flow script generates code from
+/// The design system sample spec 0019's flow script generates code from
 /// (written by `crates/fanta-site/examples/design_system_sample.rs`) opens in
 /// the editor and compiles for the runtime from the same files.
 #[test]

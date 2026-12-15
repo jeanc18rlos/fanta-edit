@@ -2,7 +2,7 @@
 status: draft
 date: 2026-11-27
 owner: Jean Rojas
-decisions: [0032, 0035]
+decisions: [0032, 0039]
 ---
 
 # Share a project as a password-protected website
@@ -40,7 +40,7 @@ What exists falls short in four ways (read on 2026-11-27):
 ## Non-goals
 
 - Fanta-hosted share links, accounts, per-person access or comments
-  (ADR 0035 option 4).
+  (ADR 0039 option 4).
 - Editing in the shared site; the browser canvas of spec 0008 is separate.
 - Deploying for the user: the export prints each host's commands, and the
   host credentials stay the user's.

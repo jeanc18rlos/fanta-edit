@@ -4133,7 +4133,7 @@ fn extension(bytes: &[u8]) -> &'static str {
 
 /// What React Native cannot composite over `node`'s subtree (a blend mode,
 /// a layer blur or filter), which the engine draws into one image there
-/// (spec 0017 R7 and design, React Native). The node's own paint (fills,
+/// (spec 0019 R7 and design, React Native). The node's own paint (fills,
 /// strokes and shadows) has React Native forms and keeps its children live.
 fn native_raster(node: &CanvasNode, code: &CodeNode) -> Option<&'static str> {
     if node.blend_mode != BlendMode::Normal {

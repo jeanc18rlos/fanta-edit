@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 
-# Proves spec 0017's flow on docs/samples/design-system: generates its React
+# Proves spec 0019's flow on docs/samples/design-system: generates its React
 # and React Native code and engine goldens with fanta-codegen, installs the
 # generated npm workspace, then per package builds the screens (the Expo app's
 # web export for React Native) and the Storybook and runs the golden,
-# accessibility and (web) flow tests. Check's `web` job runs it (ADR 0036).
+# accessibility and (web) flow tests. Check's `web` job runs it (ADR 0040).
 #
 # Usage: script/prove-design-flow [--out DIR]
 #   --out DIR  generate into DIR, which must be empty or a previous generation
