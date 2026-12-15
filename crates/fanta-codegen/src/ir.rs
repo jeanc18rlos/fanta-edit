@@ -628,6 +628,18 @@ struct Entry {
     interactive: bool,
 }
 
+impl Entry {
+    /// The axis values that pick `member`, leaving out the defaults.
+    fn variant_props(&self, member: usize) -> Vec<(String, PropValue)> {
+        self.axes
+            .iter()
+            .zip(&self.member_values[member])
+            .filter(|(axis, value)| **value != axis.default)
+            .map(|(axis, value)| (axis.prop.clone(), PropValue::Variant(value.clone())))
+            .collect()
+    }
+}
+
 struct ScreenFrame {
     frame: NodeId,
     name: String,
@@ -2600,6 +2612,15 @@ impl Builder<'_> {
             );
         }
         match text.align {
+            // Browsers center the text of a `<button>`. It shows only where
+            // the box can be wider than its text.
+            TextAlign::Left
+                if self.target == Target::Web
+                    && (context.inside_button || code.button)
+                    && text.auto_resize != TextAutoResize::WidthAndHeight =>
+            {
+                code.literal(Property::TextAlign, "left");
+            }
             TextAlign::Left => {}
             TextAlign::Center => code.literal(Property::TextAlign, "center"),
             TextAlign::Right => code.literal(Property::TextAlign, "right"),
@@ -2747,12 +2768,7 @@ impl Builder<'_> {
                     .position(|member| *member == resolved.resolved_component)
             })
             .unwrap_or(entry.default_member);
-        let mut props: Vec<(String, PropValue)> = Vec::new();
-        for (axis, value) in entry.axes.iter().zip(&entry.member_values[member]) {
-            if *value != axis.default {
-                props.push((axis.prop.clone(), PropValue::Variant(value.clone())));
-            }
-        }
+        let mut props = entry.variant_props(member);
         let mut swaps: Vec<(String, ComponentId)> = Vec::new();
         for (prop_id, value) in &instance.prop_values {
             let Some(PropRef::Prop(prop)) = entry.prop_ids.get(prop_id) else {
@@ -2843,14 +2859,19 @@ impl Builder<'_> {
         }
         for (prop, component) in swaps {
             match self.by_component.get(&component) {
-                Some(other) => set_prop(
-                    &mut props,
-                    &prop,
-                    PropValue::Slot(Box::new(InstanceUse {
+                Some(other) => {
+                    let entry = &self.entries[*other];
+                    let member = entry
+                        .members
+                        .iter()
+                        .position(|member| *member == component)
+                        .unwrap_or(entry.default_member);
+                    let slot = InstanceUse {
                         component: *other,
-                        props: Vec::new(),
-                    })),
-                ),
+                        props: entry.variant_props(member),
+                    };
+                    set_prop(&mut props, &prop, PropValue::Slot(Box::new(slot)));
+                }
                 None => self.approximate(
                     node.id,
                     "an instance swap to a component the project does not define is left out",

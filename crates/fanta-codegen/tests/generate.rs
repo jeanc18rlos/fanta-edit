@@ -3030,6 +3030,85 @@ fn variants_align_by_structure() {
     }
 }
 
+/// A swap to one member of a component set passes that member's axis values,
+/// and text in a box wider than it keeps its left alignment in a `<button>`,
+/// which browsers center.
+#[test]
+fn a_swapped_variant_keeps_its_axes_and_button_text_its_alignment() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    let glyphs = design.variant_set(
+        components,
+        1100,
+        "Glyph",
+        set_frame(),
+        &["Size"],
+        &[&["Small"], &["Large"]],
+        |design, set, name, _, index| member_root(design, set, name, index, Color::WHITE),
+    );
+    let mut nested = Vec::new();
+    let rows = design.variant_set(
+        components,
+        1200,
+        "Row",
+        set_frame(),
+        &["State"],
+        &[&["Default"], &["Hover"]],
+        |design, set, name, _, index| {
+            let root = member_root(design, set, name, index, Color::WHITE);
+            nested.push(design.instance(root, "Glyph", glyphs[0], [80.0, 40.0], |_, _| {}));
+            for (name, resize) in [
+                ("Wide", TextAutoResize::Height),
+                ("Hug", TextAutoResize::WidthAndHeight),
+            ] {
+                design.text(
+                    root,
+                    name,
+                    text(name, [200.0, 24.0], style(16.0, 400, hex("#111827")), resize),
+                    |_| {},
+                );
+            }
+            root
+        },
+    );
+    for row in &rows {
+        let mut def = design.doc.components.def(*row).expect("the row").clone();
+        def.props.push(ComponentPropDef {
+            id: ComponentPropId::from_u128(6100),
+            name: "Glyph".into(),
+            kind: ComponentPropKind::InstanceSwap,
+            formatter: ComponentPropFormatter::Auto,
+            default: VarValue::String {
+                value: glyphs[0].to_string(),
+            },
+            bindings: Vec::new(),
+        });
+        design.define(def);
+    }
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    design.instance(home, "Row", rows[0], [80.0, 40.0], |_, instance| {
+        instance.overrides.push(Override {
+            target_path: std::iter::once(nested[0]).collect(),
+            target_prop: BoundProp::Visible,
+            value: OverrideValue::SwapInstance {
+                component: glyphs[1],
+            },
+        });
+    });
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    let screen = file(&generation, "web/src/screens/Home/Home.tsx");
+    assert!(
+        screen.contains("glyph={<Glyph size=\"Large\" />}"),
+        "{screen}"
+    );
+    let row = file(&generation, "web/src/components/molecules/Row/Row.tsx");
+    assert_eq!(row.matches("text-left").count(), 1, "{row}");
+    let native = file(&generation, "native/src/components/molecules/Row/Row.tsx");
+    assert!(!native.contains("text-left"), "{native}");
+}
+
 /// R13 checks text against the solid paint behind it: not on a gradient,
 /// and a translucent fill over what lies under it.
 #[test]
