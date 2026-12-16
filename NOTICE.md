@@ -12,7 +12,7 @@ affiliated with or endorsed by Zed Industries, Inc.
   ([ADR 0026](docs/decisions/0026-choose-the-engine-and-sdk-licence.md)). It
   is the engine group of `docs/architecture/layers.toml`: `fanta-doc`,
   `fanta-design-ops`, `fanta-canvas`, `fanta-tools`, `fanta-fnx`,
-  `fanta-format`, `fanta-bundle`, `fanta-text`, `fanta-render`,
+  `fanta-format`, `fanta-bundle`, `fanta-codegen`, `fanta-text`, `fanta-render`,
   `fanta-present`, `fanta-headless`, `fanta-api`, `fanta-worker`, `fanta-mcp`,
   `fanta-runtime`, `fanta-site` and `fanta-wasm-engine`. Their `LICENSE-APACHE`
   links point at the licence text only: the Zed Industries copyright line at

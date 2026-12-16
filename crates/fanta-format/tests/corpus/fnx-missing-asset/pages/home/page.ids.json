@@ -1,0 +1,38 @@
+{
+  "ids": [
+    {
+      "id": "01M8ENVQA9HV8KK0K1MA07AP9D",
+      "index": 1.0,
+      "name": "Home",
+      "tag": "Frame"
+    },
+    {
+      "id": "01M8ENVQA948W17WQRFFKKZRDF",
+      "index": 1.0,
+      "name": "Card",
+      "parent_index": 0,
+      "tag": "Vector"
+    },
+    {
+      "id": "01M8ENVQA9CJGH7JSEJQ151V6Q",
+      "index": 1.0,
+      "name": "Label",
+      "parent_index": 0,
+      "tag": "Text"
+    },
+    {
+      "id": "01M8ENVQAA2K6ZEV58E79KQ8DQ",
+      "index": 1.0,
+      "name": "Chip instance",
+      "parent_index": 0,
+      "tag": "Instance"
+    },
+    {
+      "id": "01M8ENVQAAQ6DQBZZQ887H1YHA",
+      "index": 1.0,
+      "name": "Photo",
+      "parent_index": 0,
+      "tag": "Vector"
+    }
+  ]
+}

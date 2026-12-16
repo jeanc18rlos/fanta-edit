@@ -395,3 +395,94 @@ fn nested_h_of_v_grid_positions_leaves_at_grid_coordinates() {
     // packed run of three 50x30 cells with spacing 10 = 30*3 + 10*2 = 110.
     approx(placed_size(&t, first_col.unwrap()), [50.0, 110.0]);
 }
+
+#[test]
+fn a_component_keeps_the_size_its_parent_gives_its_instance() {
+    let hugging = AutoLayout {
+        mode: LayoutMode::Horizontal,
+        padding: [12.0, 16.0, 12.0, 16.0],
+        primary_sizing: AxisSizing::Hug,
+        counter_sizing: AxisSizing::Hug,
+        ..Default::default()
+    };
+    let root = frame(342.0, 10.0, hugging);
+    let mut label = CanvasNode::new(NodeData::Text(TextNode::new("Send", 0.0, 0.0)));
+    if let NodeData::Text(text) = &mut label.data {
+        text.auto_resize = TextAutoResize::WidthAndHeight;
+    }
+    label.parent = Some(root.id);
+    let label_path = [label.id].into_iter().collect();
+    let expansion = vec![
+        crate::ExpandedNode {
+            node: root,
+            def_path: Default::default(),
+        },
+        crate::ExpandedNode {
+            node: label,
+            def_path: label_path,
+        },
+    ];
+    let root_size = |filled| {
+        let mut nodes = expansion.clone();
+        solve_expanded(&mut nodes, filled, &mut |_| (40.0, 20.0));
+        nodes[0].node.data.as_group().unwrap().clip_size
+    };
+    assert_eq!(root_size([false, false]), Some([72.0, 44.0]));
+    assert_eq!(root_size([true, false]), Some([342.0, 44.0]));
+}
+
+#[test]
+fn filled_axes_follow_the_parent_layout() {
+    let axes = |mode, child: Option<LayoutChild>, counter_align| {
+        let mut scene = crate::Scene::new();
+        let parent = scene
+            .insert(frame(
+                100.0,
+                100.0,
+                AutoLayout {
+                    mode,
+                    child_layout: true,
+                    counter_align,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let mut node = CanvasNode::new(NodeData::Vector(VectorNode::rect_solid(
+            0.0,
+            0.0,
+            10.0,
+            10.0,
+            Color::BLACK,
+        )));
+        node.parent = Some(parent);
+        node.layout_child = child;
+        let node = scene.insert(node).unwrap();
+        filled_axes(&scene, node)
+    };
+    let child = |grow, absolute, align_self| {
+        Some(LayoutChild {
+            grid: None,
+            grow,
+            absolute,
+            align_self,
+        })
+    };
+    let (row, column, start) = (
+        LayoutMode::Horizontal,
+        LayoutMode::Vertical,
+        CounterAlign::Start,
+    );
+    let stretch = Some(CounterAlign::Stretch);
+    assert_eq!(axes(column, None, start), [false, false]);
+    assert_eq!(
+        axes(column, child(0.0, false, stretch), start),
+        [true, false]
+    );
+    assert_eq!(axes(row, child(0.0, false, stretch), start), [false, true]);
+    assert_eq!(axes(row, child(1.0, false, None), start), [true, false]);
+    assert_eq!(axes(column, None, CounterAlign::Stretch), [true, false]);
+    assert_eq!(
+        axes(column, child(1.0, true, stretch), start),
+        [false, false]
+    );
+}

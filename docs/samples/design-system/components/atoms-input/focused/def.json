@@ -1,0 +1,34 @@
+{
+  "id": "00000000000000000000000GQ2",
+  "name": "State=Focused",
+  "props": [
+    {
+      "bindings": [
+        {
+          "path": [
+            "00000000000000000000000HK7"
+          ],
+          "prop": {
+            "prop": "text_content"
+          }
+        }
+      ],
+      "default": {
+        "kind": "string",
+        "value": "you@example.com"
+      },
+      "id": "00000000000000000000000GST",
+      "kind": {
+        "kind": "text"
+      },
+      "name": "Placeholder"
+    }
+  ],
+  "root": "00000000000000000000000HK6",
+  "variant_of": {
+    "axis_values": {
+      "State": "Focused"
+    },
+    "set": "00000000000000000000000GQ0"
+  }
+}

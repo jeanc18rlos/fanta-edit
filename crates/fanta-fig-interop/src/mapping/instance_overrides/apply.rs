@@ -4,14 +4,13 @@
 use super::{
     BoundProp, ComponentId, ComponentMaps, Doc, HashMap, InstanceSwapRedirects, KiwiValue,
     MapReport, MasterPathCache, NodeData, NodeId, Override, OverridePath, OverrideValue,
-    PendingInstanceOverrides, PropRefKind, VarValue, apply_text_style_fields, blend_mode,
-    build_content_and_style_runs, build_stroke, build_swap_redirects, corner_radii,
-    corner_smoothing, guid_key, has_stroke_fields, insert_swap_redirect, master_root_for,
-    prop_assignment_text, read_blurs, read_derived_override, read_effects, read_fills, read_size,
+    PendingInstanceOverrides, PropRefKind, apply_text_style_fields, blend_mode,
+    build_content_and_style_runs, build_stroke, build_swap_redirects, component_prop_text,
+    corner_radii, corner_smoothing, guid_key, has_stroke_fields, insert_swap_redirect,
+    master_root_for, read_blurs, read_derived_override, read_effects, read_fills, read_size,
     read_transform, resolve_full_guid_path, resolve_override_target, text_case_of, text_override,
 };
-use fanta_doc::id::ComponentPropId;
-use fanta_doc::{Fill, Stroke};
+use fanta_doc::{ComponentDef, Fill, Stroke};
 use std::collections::HashSet;
 
 /// The master node's own fills and strokes at `node_id`, for detecting a
@@ -50,6 +49,10 @@ type MasterJsonCache = HashMap<NodeId, Option<serde_json::Value>>;
 ///    via its `componentPropRefs` (e.g. a TEXT node whose TEXT_DATA is driven by
 ///    prop-def `defID`); the assignment's value flows to every such descendant.
 ///    This is how the Spectrum "Action Bar" header sets its title/description.
+///    The component's own property carries a direct assignment
+///    ([`super::populate_instance_prop_values`]); only one it cannot express —
+///    on an instance nested in this one, or under a competing override — is
+///    written out here.
 /// 3. **`derivedSymbolData`** (field 125) — Figma's baked, fully-resolved
 ///    per-descendant render data: a `NodeChange[]` where each entry's `guidPath`
 ///    addresses one master descendant and carries the RESOLVED
@@ -110,23 +113,11 @@ pub(crate) fn apply_instance_overrides(
     blobs: &[Vec<u8>],
 ) {
     let symbol_guid_to_component = &maps.guid_to_component;
-    let prop_guid_to_id = &maps.prop_guid_to_id;
     // Per-master `guid → def-local-path` cache, keyed by master root NodeId, so
     // the cross-master path walk (and repeated instances of the same master)
     // don't rebuild the same small map. A component master is dozens of nodes.
     let mut path_cache = MasterPathCache::new(guid_to_node);
     let mut master_json_cache: MasterJsonCache = HashMap::new();
-    // Each component's exposed props (prop-def guid + prop id), so the defaults
-    // pass reads one component's props rather than every prop in the file for
-    // every instance.
-    let mut props_by_component: HashMap<ComponentId, Vec<(&str, ComponentPropId)>> = HashMap::new();
-    for (guid, (component, prop)) in prop_guid_to_id {
-        props_by_component
-            .entry(*component)
-            .or_default()
-            .push((guid.as_str(), *prop));
-    }
-
     // A parent's path can cross a nested instance that occurs later in the
     // source stream. Build every swap context before resolving content paths.
     let mut swap_redirects = InstanceSwapRedirects::new();
@@ -331,22 +322,12 @@ pub(crate) fn apply_instance_overrides(
         );
         apply_own_surface_fill(doc, po, master_root, &mut overrides);
         apply_own_surface_strokes(doc, po, master_root, &mut overrides);
-        if let Some(properties) = property_overrides.remove(&po.instance) {
+        if let Some(mut properties) = property_overrides.remove(&po.instance) {
+            if let Some(definition) = doc.components.def(component) {
+                properties.retain(|property| !set_by_prop(definition, property, &overrides));
+            }
             overrides.extend(properties);
         }
-        apply_prop_defaults(
-            doc,
-            report,
-            po,
-            component,
-            master_root,
-            node_prop_refs,
-            props_by_component
-                .get(&component)
-                .map_or(&[][..], Vec::as_slice),
-            &mut path_cache,
-            &mut overrides,
-        );
         let derived = apply_derived_overrides(
             doc,
             report,
@@ -935,7 +916,7 @@ fn apply_prop_assignments(
             continue;
         };
         let value = cpa.get("value");
-        let text = prop_assignment_text(cpa);
+        let text = component_prop_text(value, cpa.get("varValue"));
         let bool_val = value
             .and_then(|v| v.get("boolValue"))
             .and_then(|b| match b {
@@ -1009,90 +990,33 @@ fn push_assignment_override(
     }
 }
 
-/// Mechanism 2b — component-property DEFAULTS for props the instance left unset.
-/// When an instance leaves an exposed prop unset, Figma resolves the descendant
-/// binding to the prop default from `componentPropDefs`. `component_props` is
-/// this component's `(prop-def guid, prop id)` list.
-#[allow(clippy::too_many_arguments)]
-fn apply_prop_defaults(
-    doc: &Doc,
-    report: &mut MapReport,
-    po: &PendingInstanceOverrides<'_>,
-    component: ComponentId,
-    master_root: NodeId,
-    node_prop_refs: &HashMap<String, Vec<(String, PropRefKind)>>,
-    component_props: &[(&str, ComponentPropId)],
-    path_cache: &mut MasterPathCache<'_>,
-    overrides: &mut Vec<Override>,
-) {
-    if component_props.is_empty() {
-        return;
-    }
-    let assigned_prop_guids: HashSet<String> = po
-        .prop_assignments
+/// Whether `definition` already gives the layer what `assigned` would: one of
+/// its properties is bound there and no other override competes for the field.
+/// Writing the override too would hide every later change to the property.
+fn set_by_prop(definition: &ComponentDef, assigned: &Override, others: &[Override]) -> bool {
+    let Some(field) = written_field(assigned) else {
+        return false;
+    };
+    definition
+        .props
         .iter()
-        .filter_map(|cpa| cpa.get("defID").and_then(guid_key))
-        .collect();
-
-    let mut prop_def_defaults: HashMap<String, (fanta_doc::ComponentPropKind, VarValue)> =
-        HashMap::new();
-    if let Some(def) = doc.components.def(component) {
-        for (guid, pid) in component_props {
-            if assigned_prop_guids.contains(*guid) {
-                continue;
-            }
-            if let Some(p) = def.props.iter().find(|p| p.id == *pid) {
-                prop_def_defaults.insert((*guid).to_owned(), (p.kind.clone(), p.default.clone()));
-            }
-        }
-    }
-    if prop_def_defaults.is_empty() {
-        return;
-    }
-
-    let direct_paths = path_cache.master_guid_paths(doc, master_root);
-    for (target_guid, path) in direct_paths {
-        let Some(refs) = node_prop_refs.get(target_guid) else {
-            continue;
-        };
-        for (d, kind) in refs {
-            let Some((_prop_kind, default)) = prop_def_defaults.get(d) else {
-                continue;
-            };
-            push_default_override(report, overrides, kind, path, default);
-        }
-    }
+        .flat_map(|prop| &prop.bindings)
+        .any(|binding| binding.prop == field && binding.path == assigned.target_path)
+        && !others.iter().any(|other| {
+            other.target_path == assigned.target_path && written_field(other) == Some(field)
+        })
 }
 
-/// Emit the override for one matched component-property default (text /
-/// visibility), if the default carries a usable value.
-fn push_default_override(
-    report: &mut MapReport,
-    overrides: &mut Vec<Override>,
-    kind: &PropRefKind,
-    path: &OverridePath,
-    default: &VarValue,
-) {
-    match kind {
-        PropRefKind::Text => {
-            if let VarValue::String { value } = default
-                && !value.is_empty()
-            {
-                overrides.push(text_override(path.clone(), value));
-                report.prop_defaults_applied += 1;
-            }
+/// The field a component property can also write that an override writes.
+fn written_field(value: &Override) -> Option<BoundProp> {
+    match &value.value {
+        OverrideValue::Text { .. } => Some(BoundProp::TextContent),
+        OverrideValue::Field { value } if value.get("content").is_some() => {
+            Some(BoundProp::TextContent)
         }
-        PropRefKind::Visible => {
-            if let VarValue::Boolean { value } = default {
-                overrides.push(Override {
-                    target_path: path.clone(),
-                    target_prop: BoundProp::Visible,
-                    value: OverrideValue::Visible { value: *value },
-                });
-                report.prop_defaults_applied += 1;
-            }
-        }
-        PropRefKind::InstanceSwap => {}
+        OverrideValue::Visible { .. } => Some(BoundProp::Visible),
+        OverrideValue::SwapInstance { .. } => Some(BoundProp::Component),
+        _ => None,
     }
 }
 

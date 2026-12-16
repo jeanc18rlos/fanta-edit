@@ -412,7 +412,16 @@ fn insert_nodes(scene: &mut Scene, nodes: &[Value]) -> Result<(), SessionError> 
         // failing the artifact. The session path is the FLAGSHIP authoring path —
         // it cannot be stricter than batch load.
         let mut value = value.clone();
+        if crate::project::read::needs_full_reader(&mut value) {
+            let id = value.get("id").and_then(Value::as_str).unwrap_or_default();
+            return Err(SessionError::NeedsFullReader(format!("node {id}")));
+        }
         crate::project::read::backfill_required_geometry(&mut value);
+        if value.get("type").and_then(Value::as_str) == Some("instance")
+            && value.get("local_size").is_none_or(Value::is_null)
+        {
+            value["local_size"] = crate::project::read::unsized_instance(&value);
+        }
         let node: CanvasNode = serde_json::from_value(value)
             .map_err(|e| assemble(format!("node deserialize: {e}")))?;
         parsed.push(node);

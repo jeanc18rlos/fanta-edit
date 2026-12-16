@@ -10,6 +10,12 @@ request when it merges.
 - [ ] **T2.** The FNX and FSS notation in `fanta-fnx`: names, references,
   states, variants, tokens, the JSON form and the formatter (R3, R5 to R9).
   Verify: A2.
+  In the app today, ahead of the rest: layout and style as plain attributes
+  (`crates/fanta-fnx/src/plain.rs`) and a stylesheet beside each design, one
+  rule per layer name (`crates/fanta-fnx/src/fss.rs`). Not yet: states, prop
+  values in selectors, `shadow`, `columns`, `transition`, shared stylesheets
+  and the JSON form. Layer names are still the display names, matched in lower
+  case with dashes, and need not be unique.
 - [ ] **T3.** The checker: closed vocabulary, references, accessibility,
   positions and fixes, with corpus cases (R10 to R12). Verify: A4 and the
   first half of A9.

@@ -43,6 +43,14 @@ fn hex_to_color_json(hex: &str) -> Option<String> {
     Some(format!("{{\"r\":{r},\"g\":{g},\"b\":{b},\"a\":{a}}}"))
 }
 
+/// The Color object of a `#RRGGBB`/`#RRGGBBAA` literal.
+pub(crate) fn hex_to_color(hex: &str) -> Option<Value> {
+    if !hex.is_ascii() {
+        return None;
+    }
+    serde_json::from_str(&hex_to_color_json(hex)?).ok()
+}
+
 /// Replace `fnxColor("#RRGGBB[AA]")` calls and legacy bare color literals in an
 /// attribute-value expression with their JSON Color objects. Hex inside an
 /// unrelated quoted string is left untouched.

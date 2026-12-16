@@ -28,7 +28,7 @@ flowchart LR
     worker["Engine worker<br/>(Cloud Run)"]
   end
   models([Model providers])
-  sites([Websites and apps using @fanta/runtime])
+  sites([Websites and apps using fanta-runtime])
   web([fantaisa.net, docs, app.fantaisa.net])
 
   designer --> editor
@@ -194,7 +194,9 @@ The worker is stateless and never writes to GitHub. The contract is frozen in
 
 ### Designs outside the app
 
-`fanta-site` exports a static, read-only website from a project. The
+`fanta-site` exports a static website from a project that shows its pages and
+plays its prototype; with `--basic-auth`, the host asks visitors for a
+password ([0039](../decisions/0039-protect-shared-sites-with-http-basic-auth-at.md)). The
 `fanta-runtime-wasm` binary, built by Fanta-JS, plays designs in browsers and
 Node with the same engine; a parity fixture keeps native and WebAssembly
 results identical.

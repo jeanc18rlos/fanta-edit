@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "design-system-native",
+    "slug": "design-system-native",
+    "scheme": "design-system-native",
+    "userInterfaceStyle": "automatic",
+    "plugins": ["expo-router"],
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    }
+  }
+}

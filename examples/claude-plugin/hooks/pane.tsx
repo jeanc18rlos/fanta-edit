@@ -3,9 +3,11 @@
 // The frames come from `fanta-mcp --frames`, which watches the project and
 // keeps one PNG fresh in the project's git-ignored previews/ directory. A
 // terminal reads that file itself, so no pixels cross the plugin boundary;
-// the desktop app draws the page's own SVG with its stylesheets inlined
-// (this build's plugin surfaces host no web component, so edits go through
-// the chat tools and appear here live).
+// the desktop app draws the page's SVG with its stylesheets inlined, from
+// the web export `fanta-site --plain` writes into the git-ignored exports/
+// directory on every frame: the web files are an export, not the project's
+// source (spec 0015 R14). This build's plugin surfaces host no web
+// component, so edits go through the chat tools and appear here live.
 import { atom, read, update } from 'claude-code'
 import type { Hook, PluginOptions, Register } from 'claude-code'
 
@@ -22,16 +24,48 @@ const view = atom(
 /** The Svg element's source cap; larger pages fall back to a pointer. */
 const SVG_LIMIT = 131072
 
+/** A binary from the plugin setting, else the environment variable, else PATH. */
+async function binary($: Api, configured: unknown, variable: string, name: string) {
+  if (typeof configured === 'string' && configured) return configured
+  const env = await $.process.run(['printenv', variable]).catch(() => undefined)
+  return (env?.exitCode === 0 && env.stdout.trim()) || name
+}
+
+function message(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Export the project's web files into its git-ignored exports/ folder and
+ * return that folder. */
+async function exportWeb($: Api, site: string, project: string) {
+  const output = `${project}/exports/claude-pane`
+  let ran
+  try {
+    ran = await $.process.run([site, '--plain', project, output], { timeoutMs: 120_000 })
+  } catch (error) {
+    throw new Error(
+      `Could not run ${site}: ${message(error)} — build it with \`cargo build -p fanta-site\`, ` +
+        'then put it on PATH, export FANTA_SITE_BIN, or set the plugin’s siteBinary setting.',
+    )
+  }
+  if (ran.exitCode !== 0) {
+    throw new Error(
+      `Could not export the page with ${site}: ${ran.stderr.trim() || `exit code ${ran.exitCode}`}`,
+    )
+  }
+  return output
+}
+
 /** The current page's SVG with its `<?xml-stylesheet?>` sheets inlined as a
  * `<style>` element — a sandboxed vector frame resolves no relative hrefs. */
-async function inlineSvg($: Api, project: string, pageName: string) {
-  const manifest = await $.fs.read(`${project}/pages.js`, { as: 'text' })
+async function inlineSvg($: Api, exported: string, pageName: string) {
+  const manifest = await $.fs.read(`${exported}/pages.js`, { as: 'text' })
   const listed = manifest.slice(manifest.indexOf('['), manifest.lastIndexOf(']') + 1)
   const entries: { slug: string; name: string }[] = JSON.parse(listed)
   // pages.js lists visible pages only, so match by name, not index.
   const slug = entries.find(entry => entry.name === pageName)?.slug
   if (!slug) return undefined
-  const directory = `${project}/pages/${slug}`
+  const directory = `${exported}/pages/${slug}`
   let svg = await $.fs.read(`${directory}/page.svg`, { as: 'text' })
   let styles = ''
   for (const match of svg.matchAll(/<\?xml-stylesheet[^?]*href="([^"]+)"[^?]*\?>/g)) {
@@ -71,14 +105,10 @@ async function findProject($: Api, options: PluginOptions) {
 
 async function watch($: Api, options: PluginOptions, project: string, page: number | undefined) {
   const token = ++run
-  let binary = typeof options.mcpBinary === 'string' && options.mcpBinary ? options.mcpBinary : ''
-  if (!binary) {
-    const env = await $.process.run(['printenv', 'FANTA_MCP_BIN']).catch(() => undefined)
-    binary = env?.exitCode === 0 ? env.stdout.trim() : ''
-  }
-  if (!binary) binary = 'fanta-mcp'
+  const mcp = await binary($, options.mcpBinary, 'FANTA_MCP_BIN', 'fanta-mcp')
+  const site = await binary($, options.siteBinary, 'FANTA_SITE_BIN', 'fanta-site')
 
-  const argv = [binary, '--frames', project, '--out', `${project}/previews/claude-pane.png`]
+  const argv = [mcp, '--frames', project, '--out', `${project}/previews/claude-pane.png`]
   if (page !== undefined) argv.push('--page', String(page))
   await update($, view, current => ({ ...current, status: 'rendering…', project }))
   let rest = ''
@@ -110,12 +140,22 @@ async function watch($: Api, options: PluginOptions, project: string, page: numb
             },
             pages: event.pages ?? current.pages,
           }))
-          const svg = await inlineSvg($, project, event.page.name).catch(() => undefined)
+          let svg: string | undefined
+          let svgError: string | undefined
+          try {
+            svg = await inlineSvg($, await exportWeb($, site, project), event.page.name)
+          } catch (error) {
+            svgError = message(error)
+          }
+          // A page chosen while the export ran started a newer watch, which
+          // owns the view now.
+          if (token !== run) return
           const tooLarge = svg !== undefined && svg.length > SVG_LIMIT
           await update($, view, current => ({
             ...current,
             svg: tooLarge ? undefined : svg,
             svgTooLarge: tooLarge,
+            svgError,
           }))
         } else if (event.event === 'error') {
           await update($, view, current => ({ ...current, status: `error: ${event.message}` }))
@@ -130,7 +170,7 @@ async function watch($: Api, options: PluginOptions, project: string, page: numb
     await update($, view, current => ({
       ...current,
       status:
-        `could not run ${binary}: ${error instanceof Error ? error.message : String(error)} — ` +
+        `could not run ${mcp}: ${message(error)} — ` +
         'build it with `cargo build -p fanta-mcp`, then put it on PATH, export FANTA_MCP_BIN, ' +
         'or set the plugin’s mcpBinary setting.',
     }))
@@ -226,7 +266,11 @@ export const register: Register = (on, options) => {
         )}
         {frame ??
           (state.frame ? (
-            <Text dimColor>{'Preparing the vector view…'}</Text>
+            state.svgError ? (
+              <Text color="error">{state.svgError}</Text>
+            ) : (
+              <Text dimColor>{'Preparing the vector view…'}</Text>
+            )
           ) : (
             <Text dimColor>{'Waiting for the first frame…'}</Text>
           ))}

@@ -19,11 +19,12 @@ pub(crate) const RECORD_UNREADABLE: &str = "record.unreadable";
 /// Two variables that produce the same CSS token.
 pub(crate) const REF_AMBIGUOUS_TOKEN: &str = "ref.ambiguous_token";
 /// A page or component left out of the loaded document because one of its
-/// files does not parse. `file` is its directory, which a save leaves alone.
+/// files does not parse or its source does not decode. `file` is its
+/// directory, which a save leaves alone.
 pub const DESIGN_UNAVAILABLE: &str = "design.unavailable";
 /// A save went ahead without its snapshots, because git could not be run.
 pub const SNAPSHOT_UNAVAILABLE: &str = "snapshot.unavailable";
-/// The same `id` on two elements of one design SVG.
+/// The same `id` on two elements of one design SVG or FNX source.
 pub(crate) const ID_DUPLICATE: &str = "id.duplicate";
 /// The project does not load, for a reason no other finding explains.
 pub(crate) const LOAD_FAILED: &str = "load.failed";
@@ -33,6 +34,12 @@ pub(crate) const MANIFEST_FILE_MISSING: &str = "manifest.file_missing";
 pub(crate) const RECORD_NO_ELEMENT: &str = "record.no_element";
 /// A node paints an image asset the project does not hold.
 pub(crate) const REF_MISSING_ASSET: &str = "ref.missing_asset";
+/// An `asset` names a path that may not be read: outside the project, a URL.
+pub(crate) const REF_ASSET_OUTSIDE_PROJECT: &str = "ref.asset_outside_project";
+/// A file in the `assets/` store that its index does not list.
+pub(crate) const ASSET_UNINDEXED: &str = "asset.unindexed";
+/// A file in the `assets/` store whose bytes differ from its index record.
+pub const ASSET_DAMAGED: &str = "asset.damaged";
 /// An instance of a component the project does not define.
 pub(crate) const REF_MISSING_COMPONENT: &str = "ref.missing_component";
 /// A `var()` naming a token no variable produces.
@@ -43,15 +50,27 @@ pub(crate) const PARSE_CONFLICT_MARKER: &str = "parse.conflict_marker";
 pub(crate) const PARSE_CSS: &str = "parse.css";
 /// A project JSON file that is not valid JSON.
 pub(crate) const PARSE_JSON: &str = "parse.json";
+/// A design's FNX source that does not parse.
+pub(crate) const PARSE_FNX: &str = "parse.fnx";
+/// A design's stylesheet that does not parse.
+pub(crate) const PARSE_FSS: &str = "parse.fss";
+/// A rule, or a whole stylesheet, that no layer takes its styles from.
+pub(crate) const STYLES_UNUSED: &str = "styles.unused";
 /// Auto-layout geometry omitted from the source could not be solved on load.
 pub const LOAD_OMITTED_GEOMETRY: &str = "load.omitted_geometry";
+/// Text renders in another font than the family it names, or a file in the
+/// project's `fonts/` folder is not used (spec 0015 R8).
+pub const FONT_SUBSTITUTED: &str = "font.substituted";
 
 /// Every diagnostic code this crate and the engine hosts emit. Codes are
 /// permanent: add to this list, never repurpose an entry (spec 0009 R4).
 pub const DIAGNOSTIC_CODES: &[&str] = &[
+    ASSET_DAMAGED,
+    ASSET_UNINDEXED,
     DESIGN_UNAVAILABLE,
     EDIT_NOT_KEPT,
     EDIT_SELECTOR_OUTSIDE_DIALECT,
+    FONT_SUBSTITUTED,
     ID_DUPLICATE,
     ID_NOT_A_NODE,
     LOAD_FAILED,
@@ -59,16 +78,20 @@ pub const DIAGNOSTIC_CODES: &[&str] = &[
     MANIFEST_FILE_MISSING,
     PARSE_CONFLICT_MARKER,
     PARSE_CSS,
+    PARSE_FNX,
+    PARSE_FSS,
     PARSE_JSON,
     PARSE_SVG,
     RECORD_MISSING,
     RECORD_NO_ELEMENT,
     RECORD_UNREADABLE,
     REF_AMBIGUOUS_TOKEN,
+    REF_ASSET_OUTSIDE_PROJECT,
     REF_MISSING_ASSET,
     REF_MISSING_COMPONENT,
     REF_MISSING_TOKEN,
     SNAPSHOT_UNAVAILABLE,
+    STYLES_UNUSED,
     UNKNOWN_ATTRIBUTE,
 ];
 

@@ -379,7 +379,11 @@ impl<'inputs> SplitSpec<'inputs> {
                     source: Box::new(source),
                 })?;
         }
-        let expanded = Arc::new(super::instance::prepare_instance_nodes(instance, nodes));
+        let expanded = Arc::new(super::instance::prepare_instance_nodes(
+            instance,
+            fanta_doc::filled_axes(scene, instance_id),
+            nodes,
+        ));
         if expanded.nodes.is_empty() || expanded.root.is_none() {
             return Err(SplitError::MissingInstance {
                 instance: instance_id,

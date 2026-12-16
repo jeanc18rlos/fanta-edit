@@ -87,21 +87,31 @@ Mechanics that matter:
 
 ## When ops aren't enough: edit the FNX source
 
-Read `design_guidelines` for the full native operation schema, including
-auto layout, components, styling and variable bindings. Prefer native edits
-for visible progress. When an operation is unavailable, edit the project's
-`.fnx` or typed JSON sources with the normal `read_file`/`edit_file` tools.
-Save and show one complete component or section before moving to the next:
+The `design_edit` schema lists every native op, including auto layout,
+components, styling and variable bindings, and `design_system` reports the
+project's components, variables and modes. Prefer native edits for visible
+progress. When an operation is unavailable, edit the project's `.fnx` or
+typed JSON sources with the normal `read_file`/`edit_file` tools. Save and
+show one complete component or section before moving to the next:
 
-- Sources live in the project directory: `pages/<page-id>/page.fnx` and
-  `components/<cid>/master.fnx` (JSX-like: element = node, attributes = the
-  node's serde fields). `design_state` (no args) reports `project_root`.
+- Sources live in the project directory: `pages/<page-slug>/page.fnx` and
+  `components/<component-slug>/master.fnx` (a variant's is
+  `components/<set-slug>/<variant-slug>/master.fnx`); folders are slugs of the
+  design's name, and `design_state` reports each page's `source` path and the
+  `project_root`. FNX is JSX-like: element = node, attributes = the node's
+  serde fields. The web files (SVG, CSS, HTML) are an export written outside
+  the project, never source.
+- To add a node, write a new element without an `id` where it belongs; the
+  load gives it an id and the next save writes it. Keep every existing
+  element's `id`.
 - The canvas reloads from DISK, not from a dirty buffer: SAVE the FNX buffer
   (or write with `edit_file`, which saves) to trigger the reload (~300ms
   debounce); then `design_screenshot` to verify.
-- JSON files and identity sidecars are editable. Inspect their current schema,
-  preserve identities and validate the complete project before saving; JSON
-  syntax alone is insufficient. Invalid saves retain the last valid canvas.
+- JSON files are editable. Inspect their current schema, preserve
+  identities and validate the complete project before saving; JSON syntax
+  alone is insufficient. Invalid saves retain the last valid canvas. Never
+  edit the `.ids.json` id sidecars: the editor keeps them in sync, and a
+  missing or damaged one is rebuilt from the ids in the source.
 - Do NOT mix lanes mid-flight: while an FNX buffer has unsaved edits the
   canvas is locked (`design_edit` will refuse with `source_edit_locked`).
 - A freshly opened `.fig` has no source tree until the user saves it as a
@@ -109,10 +119,17 @@ Save and show one complete component or section before moving to the next:
 
 ### FNX pitfalls (each of these has burned an agent before)
 
-- **Colors are `fnxColor("#RRGGBB[AA]")` calls, never bare hex.** A bare
-  `"#FF0000"` attribute value fails to parse; always wrap:
-  `fill={fnxColor("#2563EB")}` style, and inside JSON payloads use the same
-  call syntax wherever the canonical source shows it.
+- **Layout and style are plain attributes, not JSON structs**:
+  `<Frame layout="column" gap={16} padding={24} background="$Theme/surface">`,
+  `<Text content="Team" font_size={24} font_weight={600} color="#111827" />`,
+  `fill="#2563EB"`, `border="1 $Theme/line"`, `width="fill"`. `AGENTS.md` in the
+  project lists them all.
+- **Shared styles go in `page.fss`** beside `page.fnx` (`master.fss` for a
+  component), imported with `import "./page.fss";`. A rule styles every layer
+  of its name: `.member-row { layout: row; gap: 12; }` is for layers named
+  "Member row". An attribute on a layer wins over its rule.
+- **Inside a JSON payload a color is a `fnxColor("#RRGGBB[AA]")` call**, never
+  bare hex.
 - **Gradient fills are NESTED.** A fill of kind `gradient` wraps a `gradient`
   object that has its own `kind`:
   `{"kind": "gradient", "gradient": {"kind": "linear", "start": [0,0],
@@ -122,15 +139,18 @@ Save and show one complete component or section before moving to the next:
 - **Shadow kinds are `drop` and `inner`** — NOT `drop_shadow` /
   `inner_shadow`. A shadow effect needs `color`, `blur`, `spread`,
   `offset: [dx, dy]`.
-- **`Image` nodes require `natural_size`** (`[width, height]` in pixels of
-  the source asset) alongside `asset` and `local_size`; omitting it fails
-  deserialization. There is no `fills` field on an image node — tinting is
-  the separate `tint` attribute.
-- **Asset id spelling is asymmetric.** In FNX/JSON attributes the `asset`
-  value is the BARE 26-char ULID (e.g. `01JC…`), but the file on disk and
+- **Link a file by its project path**:
+  `<Image asset="images/photo.png" x={0} y={0} width={64} height={48} />`.
+  `natural_size` is read from the file when you leave it out. The path must
+  stay inside the project (no absolute paths, `..` or URLs). There is no
+  `fills` field on an image node — tinting is the separate `tint` attribute.
+- **Asset id spelling is asymmetric.** An `asset` that names a stored asset
+  is the BARE 26-char ULID (e.g. `01JC…`), but the file on disk and
   human-facing names use the `a_<ULID>` display form
   (`assets/images/a_01JC….png`). Strip or add the `a_` prefix accordingly;
   never write `a_…` into an `asset` attribute.
+- **Fonts are files in `fonts/`.** Put a `.ttf`, `.otf`, `.ttc` or `.otc` file
+  there and name its family in a text style; it loads when the project opens.
 
 ## Depth & material — don't ship flat
 

@@ -4,6 +4,11 @@
 import http.client
 import importlib.machinery
 import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -16,6 +21,25 @@ serve_project = importlib.util.module_from_spec(spec)
 loader.exec_module(serve_project)
 
 JSON = {'Content-Type': 'application/json'}
+# Stands in for `fanta-site --plain <project> <output>`, so no Rust build is
+# needed: it exports the project's fanta.json and refuses one that says "fail".
+STUB_EXPORTER = [
+    sys.executable,
+    '-c',
+    '''
+import pathlib, sys
+flag, project, output = sys.argv[1:]
+assert flag == "--plain", sys.argv
+manifest = (pathlib.Path(project) / "fanta.json").read_text()
+if "fail" in manifest:
+    sys.exit("the project does not load")
+output = pathlib.Path(output)
+(output / "pages/home").mkdir(parents=True, exist_ok=True)
+(output / "index.html").write_text("<!doctype html>")
+(output / "pages/home/page.svg").write_text("<svg/>")
+(output / "fanta.json").write_text(manifest)
+''',
+]
 
 
 class ServeProjectTest(unittest.TestCase):
@@ -27,7 +51,8 @@ class ServeProjectTest(unittest.TestCase):
         # No app is running for these tests, whatever the machine has open.
         serve_project.live_socket_path = lambda: None
         serve_project.Handler.log_message = lambda *arguments: None
-        self.server = serve_project.make_server(self.project, 0, None)
+        self.server = serve_project.make_server(self.project, 0, STUB_EXPORTER)
+        self.served = self.server.export.directory
         self.port = self.server.server_address[1]
         # shutdown() waits one poll, so the default half second is most of a run.
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
@@ -51,22 +76,40 @@ class ServeProjectTest(unittest.TestCase):
         response.read()
         return response.status
 
+    def fetch(self, path):
+        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request('GET', path)
+        response = connection.getresponse()
+        return response.status, response.read()
+
+    def capabilities(self):
+        status, body = self.fetch('/__fanta/capabilities')
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def change_project(self, manifest):
+        """Rewrite fanta.json a second later than it was, so the change is
+        seen even where file times are coarse."""
+        path = self.project / 'fanta.json'
+        later = path.stat().st_mtime_ns + 1_000_000_000
+        path.write_text(manifest)
+        os.utime(path, ns=(later, later))
+
     def origin(self, name='127.0.0.1'):
         return {'Origin': f'http://{name}:{self.port}'}
 
-    def test_the_emitted_editor_still_reads_and_writes(self):
+    def test_the_export_is_served_and_the_project_is_not(self):
+        (self.project / 'notes.txt').write_text('project only')
         for host in (f'127.0.0.1:{self.port}', f'localhost:{self.port}', f'LOCALHOST:{self.port}'):
-            self.assertEqual(self.request('GET', '/fanta.json', host=host), 200, host)
-        self.assertEqual(self.request('GET', '/__fanta/capabilities'), 200)
-        self.assertEqual(self.request('GET', '/__fanta/files'), 200)
-        # What editor.js sends: a same-origin PUT of bytes, with and without Origin.
-        self.assertEqual(self.request('PUT', '/pages/home/page.svg', self.origin(), b'<svg/>'), 204)
-        self.assertEqual(self.request('PUT', '/pages/home/page.css', None, b''), 204)
-        self.assertEqual((self.project / 'pages/home/page.svg').read_bytes(), b'<svg/>')
-        self.assertEqual(
-            self.request('PUT', '/tokens.json', self.origin('localhost'), b'{}', f'localhost:{self.port}'),
-            204,
-        )
+            self.assertEqual(self.request('GET', '/index.html', host=host), 200, host)
+        self.assertEqual(self.fetch('/pages/home/page.svg'), (200, b'<svg/>'))
+        self.assertEqual(self.request('GET', '/notes.txt'), 404)
+        self.assertNotIn(self.project.resolve(), self.served.resolve().parents)
+        self.assertEqual(self.capabilities()['write'], False)
+        # The engine and its file listing went with browser-side saving.
+        self.assertEqual(self.request('GET', '/__fanta/files'), 404)
+        self.assertEqual(self.request('GET', '/__fanta/engine/fanta_wasm_engine.js'), 404)
         # No app is open, so a well-formed batch gets as far as "no live app".
         batch = b'{"ops": []}'
         self.assertEqual(self.request('POST', '/__fanta/ops', {**JSON, **self.origin()}, batch), 409)
@@ -75,12 +118,93 @@ class ServeProjectTest(unittest.TestCase):
             409,
         )
 
+    def test_saving_from_the_browser_is_off(self):
+        for path in ('/pages/home/page.svg', '/AGENTS.md', '/.git/config', '/.Fanta/x', '/new.txt'):
+            for headers in (None, self.origin(), {'Origin': 'https://attacker.example'}):
+                self.assertEqual(self.request('PUT', path, headers, b'planted'), 405, (path, headers))
+        self.assertEqual([entry.name for entry in self.project.iterdir()], ['fanta.json'])
+        self.assertEqual((self.served / 'pages/home/page.svg').read_text(), '<svg/>')
+        self.assertFalse((self.served / 'new.txt').exists())
+
+    def test_a_changed_project_is_exported_again_when_the_page_loads_or_polls(self):
+        stamp = self.capabilities()['stamp']
+        self.change_project('{"edited": 1}')
+        self.assertNotEqual(self.capabilities()['stamp'], stamp)
+        self.assertEqual(self.fetch('/fanta.json'), (200, b'{"edited": 1}'))
+        self.change_project('{"edited": 2}')
+        self.assertEqual(self.request('GET', '/'), 200)
+        self.assertEqual(self.fetch('/fanta.json'), (200, b'{"edited": 2}'))
+
+    def test_exports_previews_and_node_modules_are_skipped_at_the_project_root_only(self):
+        for folder in ('exports', 'previews', 'node_modules', 'pages/exports', 'components/previews'):
+            (self.project / folder).mkdir(parents=True)
+
+        def stamp_after_writing(relative):
+            """The stamp once `relative` holds a file newer than any other."""
+            before = serve_project.project_stamp(self.project)
+            path = self.project / relative
+            path.write_text('changed')
+            later = before + 10_000_000_000
+            os.utime(path, ns=(later, later))
+            return before, serve_project.project_stamp(self.project)
+
+        for relative in ('exports/index.html', 'previews/claude-pane.png', 'node_modules/package.json'):
+            before, after = stamp_after_writing(relative)
+            self.assertEqual(after, before, relative)
+        # A page slugged "exports" and a component named "previews" are sources.
+        for relative in ('pages/exports/page.fnx', 'components/previews/master.fnx'):
+            before, after = stamp_after_writing(relative)
+            self.assertGreater(after, before, relative)
+
+    def test_a_failed_export_leaves_the_previous_one_served(self):
+        self.change_project('{"fail": true}')
+        self.assertEqual(self.request('GET', '/'), 200)
+        self.assertEqual(self.fetch('/fanta.json'), (200, b'{}'))
+        self.change_project('{"fixed": true}')
+        self.capabilities()
+        self.assertEqual(self.fetch('/fanta.json'), (200, b'{"fixed": true}'))
+
+    def test_an_exporter_that_cannot_run_is_a_clear_error(self):
+        missing = str(self.project / 'missing-fanta-site')
+        with self.assertRaises(serve_project.ExportError) as caught:
+            serve_project.make_server(self.project, 0, [missing])
+        self.assertIn(missing, str(caught.exception))
+        self.assertIn('cargo build -p fanta-site', str(caught.exception))
+        self.assertIn('FANTA_SITE_BIN', str(caught.exception))
+        self.change_project('{"fail": true}')
+        with self.assertRaises(serve_project.ExportError) as caught:
+            serve_project.make_server(self.project, 0, STUB_EXPORTER)
+        self.assertIn('the project does not load', str(caught.exception))
+
+    @unittest.skipUnless(shutil.which('git'), 'git is not installed')
+    def test_serving_leaves_the_project_git_status_clean(self):
+        def git(*arguments):
+            return subprocess.run(
+                ['git', '-c', 'user.name=Fanta', '-c', 'user.email=fanta@example.invalid',
+                 '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *arguments],
+                cwd=self.project, check=True, capture_output=True, text=True,
+            ).stdout
+
+        git('init', '--quiet')
+        git('add', '--all')
+        git('commit', '--quiet', '--message', 'Project')
+        self.change_project('{"edited": true}')
+        git('commit', '--quiet', '--all', '--message', 'Edit')
+        for method, path, body in (
+            ('GET', '/', None),
+            ('GET', '/__fanta/capabilities', None),
+            ('PUT', '/pages/home/page.svg', b'<svg/>'),
+            ('PUT', '/fanta.json', b'{}'),
+        ):
+            self.request(method, path, None, body)
+        self.assertEqual(self.fetch('/fanta.json'), (200, b'{"edited": true}'))
+        self.assertEqual(git('status', '--porcelain'), '')
+
     def test_a_host_that_is_not_this_server_is_refused_on_every_method(self):
         for host in ('attacker.example', f'attacker.example:{self.port}', f'127.0.0.1:{self.port + 1}', '127.0.0.1', ''):
             for method, path, headers, body in (
-                ('GET', '/fanta.json', None, None),
-                ('HEAD', '/fanta.json', None, None),
-                ('GET', '/__fanta/files', None, None),
+                ('GET', '/index.html', None, None),
+                ('HEAD', '/index.html', None, None),
                 ('GET', '/__fanta/capabilities', None, None),
                 ('PUT', '/AGENTS.md', None, b'planted'),
                 ('POST', '/__fanta/ops', JSON, b'{"ops": []}'),
@@ -88,21 +212,25 @@ class ServeProjectTest(unittest.TestCase):
                 self.assertEqual(self.request(method, path, headers, body, host), 403, (host, method, path))
         self.assertFalse((self.project / 'AGENTS.md').exists())
 
-    def test_a_write_from_another_site_is_refused(self):
+    def test_an_edit_from_another_site_is_refused(self):
         for origin in ('https://attacker.example', f'http://attacker.example:{self.port}', 'null', f'https://127.0.0.1:{self.port}'):
-            cross = {'Origin': origin}
-            self.assertEqual(self.request('PUT', '/AGENTS.md', cross, b'planted'), 403, origin)
-            self.assertEqual(self.request('POST', '/__fanta/ops', {**JSON, **cross}, b'{"ops": []}'), 403, origin)
-        self.assertFalse((self.project / 'AGENTS.md').exists())
+            cross = {**JSON, 'Origin': origin}
+            self.assertEqual(self.request('POST', '/__fanta/ops', cross, b'{"ops": []}'), 403, origin)
 
     def test_git_and_the_snapshot_store_are_not_served(self):
-        for path in ('.git/config', '.fanta/history.git/config', 'pages/.git/HEAD', 'pages/home/page.svg'):
+        # Neither the project's copies, which the export never holds...
+        for path in ('.git/config', '.fanta/history.git/config'):
             file = self.project / path
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text('[core]')
-        (self.project / 'alias').symlink_to('.git')
+        # ...nor any that an exporter put in the served folder.
+        for path in ('.git/config', '.fanta/history.git/config', 'pages/.git/HEAD'):
+            file = self.served / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text('[core]')
+        (self.served / 'alias').symlink_to('.git')
         # Names that only resemble them are ordinary files.
-        (self.project / '.gitignore').write_text('previews/')
+        (self.served / '.gitignore').write_text('previews/')
         self.assertEqual(self.request('GET', '/pages/home/page.svg'), 200)
         self.assertEqual(self.request('GET', '/.gitignore'), 200)
         for path in (
@@ -120,19 +248,19 @@ class ServeProjectTest(unittest.TestCase):
         ):
             for method in ('GET', 'HEAD'):
                 self.assertEqual(self.request(method, path), 404, (method, path))
-        # A link that leaves the project is not followed, wherever it leads.
+        # A link that leaves the served folder is not followed, wherever it leads.
         outside = tempfile.TemporaryDirectory()
         self.addCleanup(outside.cleanup)
         (Path(outside.name) / '.git').mkdir()
         (Path(outside.name) / '.git/config').write_text('[core]')
         (Path(outside.name) / 'notes.txt').write_text('notes')
-        (self.project / 'elsewhere').symlink_to(Path(outside.name) / '.git')
-        (self.project / 'notes.txt').symlink_to(Path(outside.name) / 'notes.txt')
+        (self.served / 'elsewhere').symlink_to(Path(outside.name) / '.git')
+        (self.served / 'notes.txt').symlink_to(Path(outside.name) / 'notes.txt')
         # A folder address answers with its index file, which may be a link too.
-        (self.project / 'folder').mkdir()
-        (self.project / 'folder/index.html').symlink_to(Path(outside.name) / 'notes.txt')
-        (self.project / 'other').mkdir()
-        (self.project / 'other/index.htm').symlink_to(self.project / '.git/config')
+        (self.served / 'folder').mkdir()
+        (self.served / 'folder/index.html').symlink_to(Path(outside.name) / 'notes.txt')
+        (self.served / 'other').mkdir()
+        (self.served / 'other/index.htm').symlink_to(self.served / '.git/config')
         for path in ('/elsewhere/config', '/elsewhere/', '/notes.txt', '/folder/', '/other/'):
             for method in ('GET', 'HEAD'):
                 self.assertEqual(self.request(method, path), 404, (method, path))
@@ -141,19 +269,14 @@ class ServeProjectTest(unittest.TestCase):
         self.assertEqual(self.request('GET', '/missing'), 404)
 
     def test_folders_are_not_listed(self):
-        (self.project / '.git').mkdir()
-        (self.project / 'pages/home').mkdir(parents=True)
-        (self.project / 'pages/home/page.svg').write_text('<svg/>')
+        (self.served / '.git').mkdir()
         # Without an index.html a static server would list the folder, `.git` included.
-        for path in ('/', '/pages/', '/pages/home/'):
+        for path in ('/pages/', '/pages/home/'):
             self.assertEqual(self.request('GET', path), 404, path)
-        (self.project / 'index.html').write_text('<!doctype html>')
+        (self.served / 'index.html').unlink()
+        self.assertEqual(self.request('GET', '/'), 404)
+        (self.served / 'index.html').write_text('<!doctype html>')
         self.assertEqual(self.request('GET', '/'), 200)
-
-    def test_a_write_into_git_or_the_snapshot_store_is_refused_in_any_letter_case(self):
-        for path in ('/.git/config', '/.GIT/config', '/.Fanta/history.git/config', '/pages/.Git/hooks/x', '/.fanta/x'):
-            self.assertEqual(self.request('PUT', path, None, b'planted'), 403, path)
-        self.assertEqual([entry.name for entry in self.project.iterdir()], ['fanta.json'])
 
     def test_ops_must_be_sent_as_json(self):
         batch = b'{"ops": []}'

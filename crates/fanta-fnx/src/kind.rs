@@ -96,11 +96,12 @@ pub fn import_allowed(from: ArtifactKind, target: ImportTarget) -> bool {
 }
 
 /// Relative file names that form one artifact's hashed / written unit, in
-/// hash order (design N9 / ArtifactFileSet table).
+/// hash order (design N9 / ArtifactFileSet table). A design without shared
+/// styles has no `.fss`.
 pub fn artifact_file_names(kind: ArtifactKind) -> &'static [&'static str] {
     match kind {
-        ArtifactKind::Page => &["page.fnx", "page.ids.json", "page.json"],
-        ArtifactKind::Component => &["master.fnx", "master.ids.json", "def.json"],
+        ArtifactKind::Page => &["page.fnx", "page.fss", "page.ids.json", "page.json"],
+        ArtifactKind::Component => &["master.fnx", "master.fss", "master.ids.json", "def.json"],
         ArtifactKind::Graphics => &["graphics.fnx", "graphics.ids.json", "graphics.json"],
         ArtifactKind::Prototype => &["prototype.fnx", "prototype.ids.json", "prototype.json"],
         ArtifactKind::Motion => &["motion.fnx", "motion.ids.json", "motion.json"],

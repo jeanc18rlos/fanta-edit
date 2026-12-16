@@ -1,14 +1,16 @@
 //! The resolver itself: owns the asset provider, builds the ordered family
 //! list, exposes the metric-adjust ratio, and runs the best-effort download.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 
 use skia_safe::{
-    FontMgr, FontStyle,
+    FontMgr, FontStyle, Typeface,
     font_style::{Slant, Weight, Width},
     textlayout::TypefaceFontProvider,
 };
@@ -18,8 +20,9 @@ use super::bundled::INSTANCE_WEIGHTS;
 use super::bundled::{BUNDLED, instance_at_weight, register_bundled};
 #[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
 use super::download::{download_cache, fetch_google_font};
-#[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
-use super::external::register_external_font_dirs;
+use super::external::{
+    ProjectFonts, project_faces, project_font_generation, register_external_font_dirs,
+};
 use super::generic::GenericFamily;
 use super::substitute::{proprietary_substitute, substitute_metric_ratio};
 
@@ -27,13 +30,14 @@ use super::substitute::{proprietary_substitute, substitute_metric_ratio};
 #[derive(Clone, Debug)]
 pub struct FontGenerationObserver {
     generation: Arc<AtomicU64>,
+    /// Whether the provider takes in the faces projects register.
+    project_fonts: bool,
 }
 
 impl FontGenerationObserver {
     /// Saturation cannot certify unchanged font inputs.
     pub fn current(&self) -> Option<u64> {
-        let generation = self.generation.load(Ordering::Acquire);
-        (generation != u64::MAX).then_some(generation)
+        font_epoch(&self.generation, self.project_fonts)
     }
 
     /// Independent providers may have equal epochs but different registered faces.
@@ -105,6 +109,20 @@ pub struct FontResolver {
     /// Memoized [`is_installed_exact`](Self::is_installed_exact) probes.
     installed: Arc<Mutex<HashMap<String, bool>>>,
     supplied_families: Option<Arc<BTreeMap<String, String>>>,
+    project_fonts: Rc<RefCell<ProjectProvider>>,
+}
+
+/// A resolver's copy of the faces open projects registered. A Skia provider
+/// cannot drop a face, so it is a provider of its own, rebuilt when they
+/// change.
+#[derive(Default)]
+struct ProjectProvider {
+    /// The registry generation `provider` holds.
+    generation: u64,
+    provider: Option<TypefaceFontProvider>,
+    /// Whether `provider` holds one project's own faces instead, which the
+    /// resolver keeps whatever open projects register.
+    own: bool,
 }
 
 impl FontResolver {
@@ -115,7 +133,6 @@ impl FontResolver {
         for fam in BUNDLED {
             register_bundled(&mut provider, &mgr, fam);
         }
-        #[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
         register_external_font_dirs(&mut provider, &mgr);
         Self {
             provider,
@@ -126,21 +143,82 @@ impl FontResolver {
             families: Arc::new(Mutex::new(HashMap::new())),
             installed: Arc::new(Mutex::new(HashMap::new())),
             supplied_families: None,
+            project_fonts: Rc::default(),
         }
+    }
+
+    /// [`new`](Self::new), with the faces of one project's fonts where other
+    /// resolvers have the faces open projects registered: it never takes
+    /// those, so a host with projects from different callers open at once
+    /// keeps each project's fonts to its own text (spec 0015 Q3).
+    pub(crate) fn with_project_fonts(fonts: &ProjectFonts) -> Self {
+        let resolver = Self::new();
+        *resolver.project_fonts.borrow_mut() = ProjectProvider {
+            // An engine installs project faces when this differs from the
+            // generation it installed last, which starts at 0.
+            generation: 1,
+            provider: face_provider(fonts.faces().iter().cloned()),
+            own: true,
+        };
+        resolver
     }
 
     /// Registration epoch shared by clones of this provider. Saturation fails
     /// closed because an unchanged sentinel cannot prove stable font inputs.
     pub fn generation(&self) -> Option<u64> {
-        let generation = self.generation.load(Ordering::Acquire);
-        (generation != u64::MAX).then_some(generation)
+        font_epoch(&self.generation, self.takes_registered_fonts())
     }
 
     /// Observe registration changes without retaining or exposing the Skia provider.
     pub fn font_generation_observer(&self) -> FontGenerationObserver {
         FontGenerationObserver {
             generation: self.generation.clone(),
+            project_fonts: self.takes_registered_fonts(),
         }
+    }
+
+    /// Whether this resolver takes the faces open projects register: not when
+    /// it was built from supplied fonts or from one project's own.
+    fn takes_registered_fonts(&self) -> bool {
+        !self.supplied_only() && !self.project_fonts.borrow().own
+    }
+
+    /// Rebuild the copy of the faces open projects registered when they
+    /// changed since it was built, and return the registry generation it
+    /// holds. A resolver built from supplied fonts never takes them, and one
+    /// built from a project's own fonts keeps those.
+    pub(crate) fn sync_project_fonts(&self) -> u64 {
+        if self.supplied_only() {
+            return 0;
+        }
+        let mut project_fonts = self.project_fonts.borrow_mut();
+        if !project_fonts.own && project_fonts.generation != project_font_generation() {
+            let (generation, faces) = project_faces();
+            project_fonts.provider = face_provider(faces);
+            project_fonts.generation = generation;
+            // Whether a family is downloaded depends on the project fonts.
+            if let Ok(mut memo) = self.families.lock() {
+                memo.clear();
+            }
+        }
+        project_fonts.generation
+    }
+
+    /// The faces open projects registered, as of the last
+    /// [`sync_project_fonts`](Self::sync_project_fonts), or the project's own.
+    pub(crate) fn project_font_manager(&self) -> Option<FontMgr> {
+        self.project_fonts
+            .borrow()
+            .provider
+            .clone()
+            .map(FontMgr::from)
+    }
+
+    /// The managers that hold faces under their exact family names, in the
+    /// order the layout engine probes them: the asset provider, then the open
+    /// projects' fonts.
+    fn exact_managers(&self) -> impl Iterator<Item = FontMgr> {
+        std::iter::once(FontMgr::from(self.provider.clone())).chain(self.project_font_manager())
     }
 
     pub fn from_fonts<'a>(
@@ -222,10 +300,12 @@ impl FontResolver {
             families: Arc::new(Mutex::new(HashMap::new())),
             installed: Arc::new(Mutex::new(HashMap::new())),
             supplied_families: Some(Arc::new(families)),
+            project_fonts: Rc::default(),
         })
     }
 
     pub fn supports_family(&self, family: &str) -> bool {
+        self.sync_project_fonts();
         self.supplied_families.as_ref().map_or_else(
             || self.is_resolved_exact(family),
             |families| families.contains_key(&family.to_ascii_lowercase()),
@@ -243,12 +323,17 @@ impl FontResolver {
         italic: bool,
         text: &str,
     ) -> Result<(), FontCoverageError> {
-        let manager: FontMgr = self.provider.clone().into();
+        self.sync_project_fonts();
+        let managers: Vec<FontMgr> = self.exact_managers().collect();
         let requested = font_style(weight, italic);
         let face = self
             .resolve_families(family)
             .iter()
-            .find_map(|resolved| manager.match_family_style(resolved, requested))
+            .find_map(|resolved| {
+                managers
+                    .iter()
+                    .find_map(|manager| manager.match_family_style(resolved, requested))
+            })
             .ok_or_else(|| FontCoverageError::MissingFamily {
                 family: family.to_owned(),
             })?;
@@ -351,6 +436,7 @@ impl FontResolver {
     /// Names are de-duplicated case-insensitively. Skia walks the list and
     /// paints with the first face that resolves.
     pub fn resolve_families(&self, requested: &str) -> Vec<String> {
+        self.sync_project_fonts();
         if let Some(cached) = self
             .families
             .lock()
@@ -400,8 +486,10 @@ impl FontResolver {
         } else {
             // 3. Best-effort Google-Fonts download of the requested family. Only
             // attempted for families we don't already cover (not proprietary,
-            // not one of our bundled canonical names). Offline-safe.
-            if !self.is_bundled(requested) {
+            // not one of our bundled canonical names, not an open project's:
+            // a download joins the asset provider, which is probed first).
+            // Offline-safe.
+            if !self.is_bundled(requested) && !self.is_project_family(requested) {
                 if let Some(downloaded) = self.try_download(requested) {
                     push(&downloaded);
                 }
@@ -422,6 +510,8 @@ impl FontResolver {
                 "bundled"
             } else if proprietary_substitute(requested).is_some() {
                 "substitute"
+            } else if self.is_project_family(requested) {
+                "project"
             } else if self.is_downloaded(requested) {
                 "downloaded"
             } else {
@@ -455,6 +545,7 @@ impl FontResolver {
         if self.supplied_only() {
             return 1.0;
         }
+        self.sync_project_fonts();
         match substitute_metric_ratio(requested) {
             // A known substitution candidate — but skip the adjust if the real
             // face is installed under its exact name (then the requested-name-
@@ -472,20 +563,32 @@ impl FontResolver {
         }
     }
 
-    /// Whether any exact-name manager resolves `requested`, either from
-    /// `FANTA_FONT_DIRS` / bundled assets or from the system. If true, the first
-    /// family in the Skia list paints the requested face verbatim and must not
-    /// receive substitute metric adjustment.
+    /// Whether any exact-name manager resolves `requested`, either from an
+    /// open project's fonts, `FANTA_FONT_DIRS` / bundled assets or from the
+    /// system. If true, the first family in the Skia list paints the requested
+    /// face verbatim and must not receive substitute metric adjustment.
     fn is_resolved_exact(&self, requested: &str) -> bool {
         self.is_asset_exact(requested) || self.is_installed_exact(requested)
     }
 
-    /// Whether the resolver's asset provider resolves `requested` under that
-    /// exact family name.
+    /// Whether an open project's fonts resolve `requested` under that exact
+    /// family name.
+    fn is_project_family(&self, requested: &str) -> bool {
+        self.project_font_manager().is_some_and(|manager| {
+            manager
+                .match_family_style(requested, FontStyle::default())
+                .is_some()
+        })
+    }
+
+    /// Whether the open projects' fonts or the resolver's asset provider
+    /// resolve `requested` under that exact family name.
     fn is_asset_exact(&self, requested: &str) -> bool {
-        let mgr: FontMgr = self.provider.clone().into();
-        mgr.match_family_style(requested, FontStyle::default())
-            .is_some()
+        self.exact_managers().any(|manager| {
+            manager
+                .match_family_style(requested, FontStyle::default())
+                .is_some()
+        })
     }
 
     /// Whether the system font manager resolves `requested` to a face under that
@@ -651,9 +754,36 @@ fn legacy_source_pro_family(requested: &str) -> bool {
     lower.contains("source sans pro") || lower.contains("source serif pro")
 }
 
+/// A provider of `faces`, or `None` when there are none.
+fn face_provider(faces: impl IntoIterator<Item = Typeface>) -> Option<TypefaceFontProvider> {
+    let mut faces = faces.into_iter().peekable();
+    faces.peek()?;
+    let mut provider = TypefaceFontProvider::new();
+    for face in faces {
+        provider.register_typeface(face, None);
+    }
+    Some(provider)
+}
+
+/// A provider's registration epoch. Project faces reach each provider only
+/// when it next resolves a family, so the epoch moves as soon as the faces
+/// open projects registered change: a provider that has not caught up must
+/// already read as changed. Both counters only grow, so neither can bring a
+/// sum back to an earlier value.
+fn font_epoch(generation: &AtomicU64, project_fonts: bool) -> Option<u64> {
+    let generation = generation.load(Ordering::Acquire);
+    if generation == u64::MAX {
+        return None;
+    }
+    if !project_fonts {
+        return Some(generation);
+    }
+    generation.checked_add(project_font_generation())
+}
+
 /// The number of faces in a font file: its collection header count, or one for
 /// a single font. `None` when a collection header is truncated.
-fn collection_face_count(bytes: &[u8]) -> Option<u32> {
+pub(super) fn collection_face_count(bytes: &[u8]) -> Option<u32> {
     if bytes.get(..4) == Some(b"ttcf") {
         bytes
             .get(8..12)

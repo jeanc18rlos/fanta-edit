@@ -70,6 +70,11 @@ pub enum SessionError {
     #[error("doc reassembly failed: {0}")]
     DocAssemble(String),
 
+    /// A media link by path or an element without a name: the session does
+    /// not resolve them, the full project reader does.
+    #[error("{0} links media by path or has no name, which only the project reader resolves")]
+    NeedsFullReader(String),
+
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 

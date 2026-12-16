@@ -65,7 +65,11 @@ fn expand_resolved(doc: &Doc, instance_id: NodeId) -> Option<(Vec<ExpandedNode>,
         return None;
     }
     if instance.derived.is_empty() {
-        fanta_doc::solve_expanded(&mut expanded, &mut fanta_render::measure_text_node);
+        fanta_doc::solve_expanded(
+            &mut expanded,
+            fanta_doc::filled_axes(&doc.scene, instance_id),
+            &mut fanta_render::measure_text_node,
+        );
     }
     Some((expanded, world))
 }

@@ -132,13 +132,13 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let mut server = match Server::open(&root) {
-        Ok(server) => server,
-        Err(error) => {
-            eprintln!("fanta-mcp: opening {}: {error:#}", root.display());
-            std::process::exit(1);
-        }
-    };
+    if !root.join("fanta.json").is_file() {
+        eprintln!("fanta-mcp: opening {}: not a Fanta project", root.display());
+        std::process::exit(1);
+    }
+    // Opened by the first tool call: a large project takes longer to open than
+    // agents wait for a server's first answer, and they then drop every tool.
+    let mut server = None;
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -149,7 +149,14 @@ fn main() {
                 break;
             }
         };
-        if let Some(response) = server.handle_line(&line) {
+        let response = respond(&line, |params| {
+            let server = match &mut server {
+                Some(server) => server,
+                None => server.insert(Server::open(&root)?),
+            };
+            server.call_tool(params)
+        });
+        if let Some(response) = response {
             let written = serde_json::to_string(&response)
                 .context("serializing a response")
                 .and_then(|text| {
@@ -166,56 +173,78 @@ fn main() {
     }
 }
 
+/// One line in, at most one line out: a JSON-RPC 2.0 object per line, a
+/// `-32700` framed error with `id: null` for an unparsable line, and no
+/// answer at all for notifications (requests without an `id`).
+fn respond(line: &str, call_tool: impl FnOnce(&Value) -> Result<Value>) -> Option<Value> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    let request: Value = match serde_json::from_str(line) {
+        Ok(request) => request,
+        Err(error) => {
+            return Some(error_response(
+                Value::Null,
+                -32700,
+                &format!("parsing the request: {error}"),
+            ));
+        }
+    };
+    let id = request.get("id").filter(|id| !id.is_null())?.clone();
+    let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = request.get("params").cloned().unwrap_or(Value::Null);
+    let response = match method {
+        "initialize" => Ok(initialize_response(&params)),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tool_entries() })),
+        "tools/call" => call_tool(&params),
+        _ => {
+            return Some(error_response(
+                id,
+                -32601,
+                &format!("method {method} is not supported"),
+            ));
+        }
+    };
+    Some(match response {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(error) => error_response(id, -32603, &format!("{error:#}")),
+    })
+}
+
 struct Server {
     project: HeadlessProject,
     root: PathBuf,
+    /// The files as this server last read or wrote them.
+    on_disk: (u128, usize),
 }
 
 impl Server {
     fn open(root: &Path) -> Result<Self> {
+        let on_disk = frames::latest_change(root, root);
         Ok(Self {
             project: HeadlessProject::open(root)?,
             root: root.to_path_buf(),
+            on_disk,
         })
     }
 
-    /// One line in, at most one line out: a JSON-RPC 2.0 object per line, a
-    /// `-32700` framed error with `id: null` for an unparsable line, and no
-    /// answer at all for notifications (requests without an `id`).
-    fn handle_line(&mut self, line: &str) -> Option<Value> {
-        if line.trim().is_empty() {
-            return None;
+    /// Agents edit the source files between tool calls. Every edit here saves
+    /// the whole project, so working on from the older copy in memory would
+    /// write over theirs.
+    fn read_changes_from_disk(&mut self) -> Result<()> {
+        let on_disk = frames::latest_change(&self.root, &self.root);
+        if on_disk != self.on_disk {
+            self.project = HeadlessProject::open(&self.root)
+                .context("the files on disk changed and cannot be read; run check_project")?;
+            self.on_disk = on_disk;
         }
-        let request: Value = match serde_json::from_str(line) {
-            Ok(request) => request,
-            Err(error) => {
-                return Some(error_response(
-                    Value::Null,
-                    -32700,
-                    &format!("parsing the request: {error}"),
-                ));
-            }
-        };
-        let id = request.get("id").filter(|id| !id.is_null())?.clone();
-        let method = request.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = request.get("params").cloned().unwrap_or(Value::Null);
-        let response = match method {
-            "initialize" => Ok(initialize_response(&params)),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tool_entries() })),
-            "tools/call" => self.call_tool(&params),
-            _ => {
-                return Some(error_response(
-                    id,
-                    -32601,
-                    &format!("method {method} is not supported"),
-                ));
-            }
-        };
-        Some(match response {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(error) => error_response(id, -32603, &format!("{error:#}")),
-        })
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn handle_line(&mut self, line: &str) -> Option<Value> {
+        respond(line, |params| self.call_tool(params))
     }
 
     fn call_tool(&mut self, params: &Value) -> Result<Value> {
@@ -227,6 +256,11 @@ impl Server {
             None | Some(Value::Null) => json!({}),
             Some(arguments) => arguments.clone(),
         };
+        // These read the files themselves, or no project at all, and must work
+        // while the files cannot be opened.
+        if !matches!(name, "check_project" | "get_guidelines" | "report_agent_activity") {
+            self.read_changes_from_disk()?;
+        }
         let content = match name {
             "get_editor_state" => self.get_editor_state(parse(arguments)?)?,
             "get_design_system" => self.get_design_system(parse(arguments)?)?,
@@ -265,6 +299,12 @@ impl Server {
         Ok(json!({ "content": content }))
     }
 
+    fn save(&mut self) -> Result<()> {
+        self.project.save()?;
+        self.on_disk = frames::latest_change(&self.root, &self.root);
+        Ok(())
+    }
+
     fn page_root(&self, page: Option<usize>) -> Result<(usize, fanta_doc::NodeId)> {
         let index = match page {
             Some(index) => index,
@@ -276,7 +316,20 @@ impl Server {
 
     fn get_editor_state(&self, arguments: GetEditorStateArgs) -> Result<Vec<Value>> {
         let mut state = self.project.inspect()?;
+        let doc = self.project.document().doc();
         if let Some(object) = state.as_object_mut() {
+            // Component masters follow the pages. A large kit's would be
+            // megabytes, where an agent needs a search.
+            if doc.components.defs.len() > scene::COMPONENT_OVERVIEW_LIMIT {
+                if let Some(pages) = object.get_mut("pages").and_then(Value::as_array_mut) {
+                    pages.truncate(doc.pages().len());
+                }
+                object.remove("components");
+                object.insert(
+                    "design_system".into(),
+                    json!("Too large to list: find components with get_design_system and its search."),
+                );
+            }
             object.insert(
                 "project_root".into(),
                 json!(self.root.display().to_string()),
@@ -410,7 +463,7 @@ impl Server {
         let label = arguments.label.unwrap_or_else(|| "MCP edit".to_string());
         let result = self.project.apply(None, &label, &arguments.ops, true)?;
         self.project.settle_layout()?;
-        self.project.save()?;
+        self.save()?;
         Ok(vec![text_content(&result)?])
     }
 
@@ -542,6 +595,7 @@ impl Server {
                     name
                 },
                 kind: fanta_doc::ProjectAssetKind::Image,
+                path: None,
             });
         let format = fanta_format::MediaRegistry::with_builtins()
             .sniff(
@@ -552,7 +606,7 @@ impl Server {
             )
             .context("the imported image has an unsupported asset format")?;
         let relative = format!("assets/{}/{}.{}", format.family, asset, format.extension);
-        self.project.save()?;
+        self.save()?;
         Ok(vec![text_content(&json!({
             "asset_id": asset.to_string(),
             "path": relative,
@@ -606,7 +660,7 @@ impl Server {
         self.project
             .document_mut()
             .transaction("Reply to comment", vec![operation])?;
-        self.project.save()?;
+        self.save()?;
         Ok(vec![text_content(&json!({
             "page": page_index,
             "comment_id": arguments.id,
@@ -625,7 +679,7 @@ impl Server {
             .into_iter()
             .find(|comment| comment.id == id)
             .map(|comment| comment.world);
-        self.project.save()?;
+        self.save()?;
         Ok(vec![text_content(&json!({
             "page": page_index,
             "comment_id": id,
@@ -713,12 +767,15 @@ fn non_destructive_write() -> Value {
 /// argument struct's doc comment.
 fn tool_entries() -> Vec<Value> {
     fn tool<T: schemars::JsonSchema>(name: &str, annotations: Value) -> Value {
-        let schema = schema_for::<T>();
-        let description = schema
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default();
+        let mut schema = schema_for::<T>();
+        let mut description = Value::Null;
+        if let Some(schema) = schema.as_object_mut() {
+            // Said once, beside the name; agents read every tool on every turn.
+            description = schema.remove("description").unwrap_or_default();
+            schema.remove("$schema");
+            schema.remove("title");
+        }
+        let description = description.as_str().unwrap_or_default().trim();
         json!({
             "name": name,
             "description": description,
@@ -915,7 +972,7 @@ mod tests {
         let page = std::fs::read_dir(&pages)
             .expect("pages")
             .flatten()
-            .map(|entry| entry.path().join("page.svg"))
+            .map(|entry| entry.path().join("page.fnx"))
             .find(|path| path.is_file())
             .expect("a page");
         std::fs::write(&page, "<<<<<<< HEAD\n").expect("conflicted page");
@@ -926,6 +983,54 @@ mod tests {
         )
         .expect("json");
         assert_eq!(found, command);
+    }
+
+    /// An agent writes a page by hand between two tool calls, then selects a
+    /// layer. The save that follows must keep what was written, readable or not.
+    #[test]
+    fn a_save_keeps_what_was_written_to_the_files_meanwhile() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        new_project(directory.path()).expect("new project");
+        let mut server = Server::open(directory.path()).expect("open");
+        let page = std::fs::read_dir(directory.path().join("pages"))
+            .expect("pages")
+            .flatten()
+            .map(|entry| entry.path().join("page.fnx"))
+            .find(|path| path.is_file())
+            .expect("a page");
+        let source = std::fs::read_to_string(&page).expect("page");
+        let end = source.rfind("/>").expect("an empty page root");
+        std::fs::write(
+            &page,
+            format!(
+                "{}><Text content=\"Written by hand\" /></Frame>{}",
+                &source[..end],
+                &source[end + 2..]
+            ),
+        )
+        .expect("edit");
+
+        let selected = call_text(
+            &mut server,
+            1,
+            "batch_design",
+            json!({ "ops": [{ "op": "select", "ids": [] }] }),
+        );
+        assert_eq!(selected["applied"], json!(true), "{selected}");
+        let kept = std::fs::read_to_string(&page).expect("page");
+        assert!(kept.contains("Written by hand"), "{kept}");
+
+        std::fs::write(&page, "<<<<<<< HEAD\n").expect("conflicted page");
+        call_text(
+            &mut server,
+            2,
+            "batch_design",
+            json!({ "ops": [{ "op": "select", "ids": [] }] }),
+        );
+        assert_eq!(
+            std::fs::read_to_string(&page).expect("page"),
+            "<<<<<<< HEAD\n"
+        );
     }
 
     #[test]
@@ -970,15 +1075,15 @@ mod tests {
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        let page_svg = files
+        let page_source = files
             .iter()
-            .find(|file| file.ends_with("page.svg"))
-            .unwrap_or_else(|| panic!("no page.svg in {files:?}"));
+            .find(|file| file.ends_with("page.fnx"))
+            .unwrap_or_else(|| panic!("no page.fnx in {files:?}"));
         let on_disk =
-            std::fs::read_to_string(directory.path().join(page_svg)).expect("saved page");
+            std::fs::read_to_string(directory.path().join(page_source)).expect("saved page");
         assert!(
             on_disk.contains("Smoke Panel"),
-            "the batch_design edit did not reach {page_svg}"
+            "the batch_design edit did not reach {page_source}"
         );
 
         let nodes = call_text(

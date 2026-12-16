@@ -135,4 +135,11 @@ no runtime.
 
 ## Changes after acceptance
 
-- None.
+- 2026-11-27: proposed by ADR 0032 (2026-11-24), awaiting acceptance.
+  ADR 0032 makes FNX the project's source again, which restores this spec's
+  premise that the web projection is derived output. Spec 0015 R14 writes the
+  projection to an output directory outside the project tree (or under its
+  git-ignored `exports/`), never into the project, so R1's derived directory
+  of the project folder and R7 are replaced by that rule, and T3
+  (regenerate the projection on save) is dropped for spec 0015 T5. The open
+  tasks apply to the export.

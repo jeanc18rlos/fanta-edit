@@ -38,6 +38,31 @@ impl TreeSource<'_> {
         }
     }
 
+    /// Read the file at `relative` inside the project at `root`. `Ok(None)`
+    /// when a symlink takes it outside the project, which is never read
+    /// (spec 0015 R3). An in-memory map has no links.
+    pub(crate) fn read_contained(
+        &self,
+        root: &Path,
+        relative: &Path,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        match self {
+            TreeSource::Dir => {
+                let root = std::fs::canonicalize(root)?;
+                let path = std::fs::canonicalize(root.join(relative))?;
+                if !path.starts_with(&root) {
+                    return Ok(None);
+                }
+                // Reading a pipe or a device would block or never end.
+                if !std::fs::metadata(&path)?.is_file() {
+                    return Err(std::io::Error::other("it is not a file"));
+                }
+                std::fs::read(path).map(Some)
+            }
+            TreeSource::Mem(_) => self.read(&root.join(relative)).map(Some),
+        }
+    }
+
     pub(crate) fn exists(&self, path: &Path) -> bool {
         match self {
             TreeSource::Dir => path.exists(),
@@ -141,6 +166,44 @@ fn not_found(path: &Path) -> std::io::Error {
         std::io::ErrorKind::NotFound,
         format!("{} is not in the project file set", path.display()),
     )
+}
+
+/// What each of `folders` holds, read like [`in_parallel`] reads files. Walk
+/// a tree with it one level at a time.
+pub fn list_folders(folders: &[PathBuf]) -> Vec<std::io::Result<Vec<std::fs::DirEntry>>> {
+    in_parallel(folders, |folder| std::fs::read_dir(folder)?.collect())
+}
+
+/// `make` of every item, in order, on as many threads as the machine runs at
+/// once. Opening a file waits on the disk and on a virus scanner, so reading
+/// a project of thousands of small files this way takes a fraction of the time.
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], make: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    // WebAssembly has no threads and reports no parallelism.
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    if workers == 1 || items.len() < 64 {
+        return items.iter().map(make).collect();
+    }
+    let make = &make;
+    std::thread::scope(|scope| {
+        let chunks: Vec<_> = items
+            .chunks(items.len().div_ceil(workers))
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || chunk.iter().map(make).collect::<Vec<_>>())
+                    .map_err(|_| chunk)
+            })
+            .collect();
+        chunks
+            .into_iter()
+            .flat_map(|chunk| match chunk {
+                Ok(worker) => worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                // No thread to be had: do its share here.
+                Err(chunk) => chunk.iter().map(make).collect(),
+            })
+            .collect()
+    })
 }
 
 #[cfg(test)]

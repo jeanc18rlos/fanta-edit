@@ -110,7 +110,11 @@ fn main() -> Result<()> {
             continue;
         }
         if inst.derived.is_empty() {
-            fanta_doc::solve_expanded(&mut expanded, &mut fanta_render::measure_text_node);
+            fanta_doc::solve_expanded(
+                &mut expanded,
+                fanta_doc::filled_axes(&doc.scene, inst_id),
+                &mut fanta_render::measure_text_node,
+            );
             println!("  (ran solve_expanded)");
         }
 

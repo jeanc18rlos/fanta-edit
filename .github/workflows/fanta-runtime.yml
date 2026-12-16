@@ -8,6 +8,7 @@ on:
   pull_request:
     paths: &runtime-paths
       - 'crates/fanta-bundle/**'
+      - 'crates/fanta-codegen/**'
       - 'crates/fanta-doc/**'
       - 'crates/fanta-fnx/**'
       - 'crates/fanta-format/**'

@@ -28,7 +28,7 @@ export FANTA_BIN=/path/to/fanta-edit/target/release/fanta   # or put `fanta` on 
 
 With the app open on a project, ask Claude to, for example, "add a
 rectangle named hello to the open Fanta page and screenshot it". The edit
-autosaves into the project's SVG/CSS/JSON sources as a git diff.
+autosaves into the project's files as a git diff.
 
 ## The canvas pane
 
@@ -41,21 +41,28 @@ running app. Build the binary once with `cargo build -p fanta-mcp`, then
 put it on PATH, export `FANTA_MCP_BIN`, or set the plugin's "fanta-mcp
 binary" setting. Terminals without image support (anything but kitty or
 Ghostty; tmux needs passthrough) draw the frame's description instead. On
-the desktop app the pane draws the page's own SVG with its stylesheets
-inlined (spec 0008 T5); edits made through the chat tools appear in it
-live, and pages past the vector frame's size cap fall back to a
-`script/serve-project` pointer.
+the desktop app the pane draws the page's SVG with its stylesheets inlined
+(spec 0008 T5). The web files are an export, not the project's source, so
+on every change the pane writes one with `fanta-site --plain` into the
+project's git-ignored `exports/claude-pane/` and reads the page from there.
+Build it with `cargo build -p fanta-site`, then put it on PATH, export
+`FANTA_SITE_BIN`, or set the plugin's "fanta-site binary" setting. Edits
+made through the chat tools appear in the pane live, and pages past the
+vector frame's size cap fall back to a `script/serve-project` pointer.
 
 ## The web canvas in a browser
 
 The plugin surfaces draw host elements only (no web content), so the full
 browser canvas opens in a browser tab instead: ask Claude to "open the web
-canvas" and it serves the project with the bundled
-[`serve-project`](serve-project) (`--port 0`), handing you a
-`http://127.0.0.1:<port>/` link. Viewing needs nothing else; drag-editing
-in the browser needs either a built wasm engine (`--engine`) or the app
-running on the same project, which the page then routes edits through
-(spec 0008 T3/T6).
+canvas" and it runs the bundled [`serve-project`](serve-project)
+(`--port 0`), handing you a `http://127.0.0.1:<port>/` link. The server
+exports the project with `fanta-site --plain` into a temporary folder
+outside it, serves that, exports again when the project changes, and writes
+nothing into the project; it runs `FANTA_SITE_BIN`, else `fanta-site` on
+PATH, or the command given with `--exporter`. Saving from the browser is off
+until it writes the project's FNX source (spec 0015 Q5), so drag edits work
+while the app runs on the same project: the page routes them through the
+app, which saves them (spec 0008 T6).
 
 ## How it works
 
@@ -78,6 +85,7 @@ setup.
 | --- | --- |
 | `FANTA_BIN` | the fanta binary for launching; default is `fanta` on `PATH` |
 | `FANTA_MCP_BIN` | the headless server; default is `fanta-mcp` on `PATH` |
+| `FANTA_SITE_BIN` | the web exporter for the desktop pane and `serve-project`; default is `fanta-site` on `PATH` |
 | `FANTA_PROJECT` | the project directory; default is the working directory when it holds a `fanta.json` |
 | `FANTA_USER_DATA_DIR` | isolated profile, used to find the discovery file |
 | `FANTA_LAUNCH_TIMEOUT` | seconds to wait for the live server (default 60) |

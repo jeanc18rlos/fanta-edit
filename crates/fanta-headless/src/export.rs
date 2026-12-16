@@ -526,8 +526,8 @@ mod tests {
 }
 
 /// The shared [`fanta_format::WebRenderSource`] over this crate's exporter:
-/// the editor, the engine and `fanta-site` project web storage through this
-/// one implementation, so their saves stay byte-identical (spec 0007 R10).
+/// every web export (`fanta-site --plain`) draws through this one
+/// implementation, so it gives the same bytes wherever it runs.
 pub struct ProjectRenderSource<'a> {
     document: &'a Doc,
     assets: Option<Arc<dyn AssetResolver>>,

@@ -1,0 +1,35 @@
+{
+  "id": "00000000000000000000000GPM",
+  "name": "Variant=Secondary, State=Disabled",
+  "props": [
+    {
+      "bindings": [
+        {
+          "path": [
+            "00000000000000000000000HK3"
+          ],
+          "prop": {
+            "prop": "text_content"
+          }
+        }
+      ],
+      "default": {
+        "kind": "string",
+        "value": "Button"
+      },
+      "id": "00000000000000000000000GSG",
+      "kind": {
+        "kind": "text"
+      },
+      "name": "Label"
+    }
+  ],
+  "root": "00000000000000000000000HK2",
+  "variant_of": {
+    "axis_values": {
+      "State": "Disabled",
+      "Variant": "Secondary"
+    },
+    "set": "00000000000000000000000GPC"
+  }
+}

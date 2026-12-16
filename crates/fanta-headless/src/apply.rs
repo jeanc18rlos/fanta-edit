@@ -225,6 +225,7 @@ fn binding_property(property: VariableBindingProperty) -> BoundProp {
         VariableBindingProperty::ClipWidth => BoundProp::ClipWidth,
         VariableBindingProperty::ClipHeight => BoundProp::ClipHeight,
         VariableBindingProperty::ImageFill { index } => BoundProp::ImageFill { index },
+        VariableBindingProperty::Component => BoundProp::Component,
     }
 }
 
@@ -656,7 +657,10 @@ pub fn design_operation_node(doc: &Doc, operation: &DesignOp) -> Option<NodeId> 
         DesignOp::CreateComponentProperty { component, .. } => {
             return resolve_component(doc, component)
                 .ok()
-                .and_then(|component| doc.components.def(component))
+                .and_then(|component| {
+                    let masters = crate::component_properties::masters_of(doc, component);
+                    doc.components.def(*masters.first()?)
+                })
                 .map(|definition| definition.root);
         }
         _ => None,
@@ -2298,6 +2302,7 @@ fn apply_one(
             component,
             kind,
             name,
+            layer,
         } => {
             use crate::component_properties::CreateComponentPropertyKind as Kind;
             let component = resolve_component(doc, component)?;
@@ -2333,6 +2338,22 @@ fn apply_one(
                 }
             }
             apply_all(doc, operations)?;
+            if let Some(layer) = layer {
+                let mut bound = false;
+                for master in crate::component_properties::masters_of(doc, component) {
+                    if let Some(operations) =
+                        crate::component_properties::bind_component_property_to_layer(
+                            doc, master, property, layer,
+                        )?
+                    {
+                        apply_all(doc, operations)?;
+                        bound = true;
+                    }
+                }
+                if !bound {
+                    bail!("the component has no layer named `{layer}`");
+                }
+            }
             Ok(Applied::Content {
                 created: None,
                 detail: Some(json!({"property": property.to_string()})),
@@ -3361,6 +3382,19 @@ mod tests {
         );
         assert_eq!(window["components"][0]["name"], "Component 120");
         assert_eq!(window["component_sets"][0]["name"], "Set 120");
+
+        let found = design_system_json(
+            &doc,
+            None,
+            DesignSystemQuery {
+                search: Some("COMPONENT 9011".into()),
+                ..Default::default()
+            },
+            |_| None,
+        )?;
+        assert_eq!(found["component_count"], 1, "{found}");
+        assert_eq!(found["components"][0]["name"], "Component 9011");
+        assert_eq!(found["component_set_count"], 0);
         assert_eq!(window["components"][0]["properties"][0]["name"], "Label");
         assert_eq!(window["more_components"], true);
         assert_eq!(window["more_component_sets"], true);
@@ -3397,6 +3431,97 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(past_end["more_components"], false);
+        Ok(())
+    }
+
+    /// A kit repeats a button's properties on every one of its variants; a
+    /// search says them once.
+    #[test]
+    fn a_kit_search_lists_each_variant_set_once() -> Result<()> {
+        use fanta_doc::{
+            ComponentDef, ComponentPropDef, ComponentPropId, ComponentPropKind, ComponentSet,
+            ComponentSetMembership, VariantAxis,
+        };
+
+        let (mut doc, page) = doc_with_page();
+        let label = ComponentPropDef {
+            id: ComponentPropId::new(),
+            name: "Label".into(),
+            kind: ComponentPropKind::Text,
+            formatter: Default::default(),
+            default: VarValue::String {
+                value: "Action".into(),
+            },
+            bindings: Vec::new(),
+        };
+        let set = ComponentId::new();
+        let mut members = Vec::new();
+        let colors = ["Accent", "Primary", "Secondary", "Negative"];
+        let states = [
+            "Default", "Hover", "Touch", "Focus", "Disabled", "Quiet", "Off",
+        ];
+        for color in colors {
+            for state in states {
+                let id = ComponentId::new();
+                let mut definition =
+                    ComponentDef::new(id, page, format!("Color={color}, State={state}"));
+                definition.props.push(label.clone());
+                definition.variant_of = Some(ComponentSetMembership {
+                    set,
+                    axis_values: BTreeMap::from([
+                        ("Color".to_owned(), color.to_owned()),
+                        ("State".to_owned(), state.to_owned()),
+                    ]),
+                });
+                doc.components.defs.insert(id, definition);
+                members.push(id);
+            }
+        }
+        let axis = |name: &str, values: &[&str]| VariantAxis {
+            name: name.into(),
+            values: values.iter().map(|value| (*value).to_owned()).collect(),
+        };
+        doc.components.sets.insert(
+            set,
+            ComponentSet {
+                id: set,
+                name: "Button - Darkest".into(),
+                axes: vec![axis("Color", &colors), axis("State", &states)],
+                default_variant: members[0],
+                members,
+                root: None,
+            },
+        );
+        let search = |words: &str| {
+            design_system_json(
+                &doc,
+                None,
+                DesignSystemQuery {
+                    search: Some(words.into()),
+                    ..Default::default()
+                },
+                |_| None,
+            )
+        };
+
+        let all = search("darkest button")?;
+        assert_eq!(all["component_count"], 0, "{all}");
+        assert_eq!(all["component_set_count"], 1);
+        let found = &all["component_sets"][0];
+        assert_eq!(found["properties"][0]["name"], "Label");
+        assert_eq!(found["properties"][0]["id"], label.id.to_string());
+        assert_eq!(found["axes"]["Color"], json!(colors));
+        assert_eq!(found["matching_variants"], 28);
+        assert_eq!(found["variants"], Value::Null, "too many to list");
+
+        let accent = search("DARKEST button accent")?;
+        let variants = accent["component_sets"][0]["variants"]
+            .as_object()
+            .context("variants")?;
+        assert_eq!(variants.len(), 7);
+        assert!(variants.contains_key("Color=Accent, State=Hover"));
+        assert_eq!(search("slider | button accent")?["component_set_count"], 1);
+        assert_eq!(search("slider | switch")?["component_set_count"], 0);
         Ok(())
     }
 
@@ -3481,6 +3606,82 @@ mod tests {
         fanta_format::write_project_tree(directory.path(), &doc, &Default::default())?;
         let (saved, _) = fanta_format::read_project_tree(directory.path())?;
         assert_eq!(expanded_text(&saved)?, vec!["Hover"]);
+        Ok(())
+    }
+
+    /// One op gives a whole set a property, and an instance keeps its value
+    /// when it switches variant.
+    #[test]
+    fn a_set_gets_a_property_bound_in_every_variant() -> Result<()> {
+        let (mut doc, page) = doc_with_page();
+        let mut masters = Vec::new();
+        for name in ["State=Default", "State=Hover"] {
+            let mut master = CanvasNode::new(NodeData::Group(GroupNode {
+                clip_size: Some([128.0, 48.0]),
+                ..Default::default()
+            }));
+            master.name = name.into();
+            master.parent = Some(page);
+            masters.push(master.id);
+            let mut label = CanvasNode::new(NodeData::Text(TextNode::new("Save", 100.0, 20.0)));
+            label.name = "Label".into();
+            label.parent = Some(master.id);
+            doc.apply(Operation::create_node(master))?;
+            doc.apply(Operation::create_node(label))?;
+        }
+        let ids = masters.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let result = run_batch(
+            &mut doc,
+            &ops(json!([
+                {"op":"create_component","id":ids[0]},
+                {"op":"create_component","id":ids[1]},
+                {"op":"combine_variants","ids":ids,"name":"Button"},
+                {"op":"create_component_property","component":"Button","kind":"text","name":"Label","layer":"Label"},
+                {"op":"create_component_property","component":"Button","kind":"variant"},
+                {"op":"create_instance","component":"Button","x":200,"y":100}
+            ])),
+            "Button with a label",
+        );
+        assert_eq!(result.value["applied"], true, "{}", result.value);
+        let instance = created_id(&result, 0);
+        let text = |doc: &Doc| -> Result<String> {
+            let NodeData::Instance(instance) = &doc.scene.get(instance).context("instance")?.data
+            else {
+                bail!("expected instance");
+            };
+            fanta_doc::expand_instance(&doc.scene, &doc.components, instance)
+                .into_iter()
+                .find_map(|expanded| match expanded.node.data {
+                    NodeData::Text(text) => Some(text.content),
+                    _ => None,
+                })
+                .context("a label")
+        };
+        assert_eq!(
+            text(&doc)?,
+            "Save",
+            "the property starts with the layer's words"
+        );
+        let result = run_batch(
+            &mut doc,
+            &ops(json!([
+                {"op":"set_instance_property","id":instance.to_string(),"property":"Label","value":"Share"},
+                {"op":"set_instance_property","id":instance.to_string(),"property":"State","value":"Hover"}
+            ])),
+            "Share, hovered",
+        );
+        assert_eq!(result.value["applied"], true, "{}", result.value);
+        assert_eq!(text(&doc)?, "Share");
+
+        let result = run_batch(
+            &mut doc,
+            &ops(json!([
+                {"op":"create_component_property","component":"Button","kind":"text","name":"Hint","layer":"Hint"}
+            ])),
+            "A layer that is not there",
+        );
+        assert_eq!(result.value["applied"], false);
+        assert!(doc.components.defs.values().all(|def| def.props.len() == 2));
         Ok(())
     }
 

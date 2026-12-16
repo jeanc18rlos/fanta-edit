@@ -89,9 +89,13 @@ pub(crate) fn read_auto_layout(change: &KiwiValue) -> Option<AutoLayout> {
         ),
         primary_align,
         counter_align,
-        primary_sizing: map_axis_sizing(
-            change.get("stackPrimarySizing").and_then(KiwiValue::as_str),
-        ),
+        // Left out of the file, the primary axis hugs: of Spectrum's 11,238
+        // such frames, 98.5% are as long as their content, and every fixed one
+        // says so.
+        primary_sizing: match change.get("stackPrimarySizing").and_then(KiwiValue::as_str) {
+            None if mode != LayoutMode::Grid => AxisSizing::Hug,
+            sizing => map_axis_sizing(sizing),
+        },
         counter_sizing: map_axis_sizing(
             change.get("stackCounterSizing").and_then(KiwiValue::as_str),
         ),

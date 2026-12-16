@@ -177,34 +177,51 @@ pub fn source_reference_nodes_with(
             .get(span.open.clone())
             .ok_or_else(|| FnxError::Parse("invalid opening-tag span".into()))?;
         let layout = OpenTagLayout::parse(opening)?;
-        let mut element = FnxElement::new(&layout.tag);
-        for key in ["component", "bindings"] {
-            let Some(attribute) = layout.attrs.get(key) else {
-                continue;
-            };
-            let spelling = opening
-                .get(attribute.value.clone())
-                .ok_or_else(|| FnxError::Parse("reference attribute span is absent".into()))?;
-            let spelling = spelling
-                .strip_prefix('{')
-                .and_then(|value| value.strip_suffix('}'))
-                .unwrap_or(spelling);
-            if key == "component" && !spelling.trim_start().starts_with('"') {
-                continue;
-            }
-            let value: serde_json::Value = serde_json::from_str(spelling)
-                .map_err(|error| FnxError::Parse(error.to_string()))?;
-            if key == "component" && !value.is_string() {
-                continue;
-            }
-            element.attrs.insert(key.into(), value);
-        }
+        let mut element = reference_element(opening, &layout)?;
         if !element.attrs.is_empty() {
             crate::refs::desugar_refs(&mut element, refs)?;
             references.push((entry.id.clone(), element));
         }
     }
     Ok(references)
+}
+
+/// The `component` and `bindings` an opening tag states, the second also
+/// through the tokens of its plain attributes. References are not resolved.
+fn reference_element(opening: &str, layout: &OpenTagLayout) -> Result<FnxElement, FnxError> {
+    let tag = if SUGAR_TAGS.contains(&layout.tag.as_str()) {
+        "Vector"
+    } else {
+        layout.tag.as_str()
+    };
+    let mut element = FnxElement::new(tag);
+    for (key, attribute) in &layout.attrs {
+        let spelling = opening
+            .get(attribute.value.clone())
+            .ok_or_else(|| FnxError::Parse("reference attribute span is absent".into()))?;
+        let spelling = spelling
+            .strip_prefix('{')
+            .and_then(|value| value.strip_suffix('}'))
+            .unwrap_or(spelling);
+        let text = spelling.trim_start().starts_with('"');
+        if !(key == "bindings"
+            || key == "component" && text
+            || text && spelling.contains('$') && crate::plain::takes_token(key))
+        {
+            continue;
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(spelling).map_err(|error| FnxError::Parse(error.to_string()))?;
+        if key == "component" && !value.is_string() {
+            continue;
+        }
+        element.attrs.insert(key.clone(), value);
+    }
+    crate::plain::desugar_plain(&mut element)?;
+    element
+        .attrs
+        .retain(|key, _| key == "component" || key == "bindings");
+    Ok(element)
 }
 
 struct ValidatedJson;
@@ -395,36 +412,18 @@ impl FnxSourceMirror {
                 .get(node.open)
                 .ok_or_else(|| FnxError::Parse("retained opening is absent".into()))?;
             let layout = OpenTagLayout::parse(opening)?;
-            for key in ["component", "bindings"] {
-                let Some(attribute) = layout.attrs.get(key) else {
-                    continue;
-                };
-                let spelling = opening
-                    .get(attribute.value.clone())
-                    .ok_or_else(|| FnxError::Parse("reference attribute span is absent".into()))?;
-                let spelling = spelling
-                    .strip_prefix('{')
-                    .and_then(|value| value.strip_suffix('}'))
-                    .unwrap_or(spelling);
-                if key == "component" && !spelling.trim_start().starts_with('"') {
-                    continue;
-                }
-                let value: serde_json::Value = serde_json::from_str(spelling)
-                    .map_err(|error| FnxError::Parse(error.to_string()))?;
-                if key == "component" && !value.is_string() {
-                    continue;
-                }
-                let element = FnxElement::new(&layout.tag);
+            let element = FnxElement::new(&layout.tag);
+            for (key, value) in &reference_element(opening, &layout)?.attrs {
                 let retained = self
                     .reference_values
                     .get(id)
-                    .and_then(|values| values.get(key))
+                    .and_then(|values| values.get(key.as_str()))
                     .cloned()
                     .map(Ok)
                     .unwrap_or_else(|| {
-                        resolve_reference_value(&element, key, &value, &self.original_refs)
+                        resolve_reference_value(&element, key, value, &self.original_refs)
                     })?;
-                match resolve_reference_value(&element, key, &value, &self.refs) {
+                match resolve_reference_value(&element, key, value, &self.refs) {
                     Ok(current) if current == retained => {}
                     Ok(_) | Err(_) => return Ok(false),
                 }
@@ -754,6 +753,7 @@ impl FnxSourceMirror {
                 }
                 crate::sugar::sugar_transform(&mut shaped);
                 crate::refs::sugar_refs(&mut shaped, &self.refs);
+                crate::plain::sugar_tree(&mut shaped);
                 Arc::from(render_open_tag_with_children(&shaped, has_children))
             };
             if retained.is_none_or(|node| !Arc::ptr_eq(&opening, &patched.pieces[node.open])) {
@@ -956,14 +956,21 @@ impl FnxSourceMirror {
             )));
         }
 
-        // A full-tag reprint uses canonical attribute spelling, but reference
-        // spellings still re-sugar (names / `$paths`) so a fallback reprint of
-        // an instance keeps the readable form the printer would emit.
+        // A full-tag reprint is spelled as the printer would. `width="fill"`
+        // depends on a parent this check cannot see; that one is left canonical.
         let expected = element;
         let element = self.ref_shaped(opening_tag_element(element));
-        let open = render_open_tag_with_children(&element, has_children);
+        let mut plain = element.clone();
+        crate::plain::sugar_tree(&mut plain);
+        let mut open = render_open_tag_with_children(&plain, has_children);
         let references =
-            self.validate_opening_semantics(id, &open, expected, has_children, None)?;
+            match self.validate_opening_semantics(id, &open, expected, has_children, None) {
+                Ok(references) => references,
+                Err(_) => {
+                    open = render_open_tag_with_children(&element, has_children);
+                    self.validate_opening_semantics(id, &open, expected, has_children, None)?
+                }
+            };
         let mut changed = self.pieces[node.open].as_ref() != open;
         self.pieces[node.open] = Arc::from(open);
         if let Some(close_piece) = node.close {
@@ -1059,8 +1066,9 @@ impl FnxSourceMirror {
         let previous = self.ref_shaped(previous);
         let next = self.ref_shaped(next);
         let opening = &self.pieces[node.open];
-        let previous = source_shaped(previous, &layout);
-        let next = source_shaped(next, &layout);
+        let plain = plain_attributes(opening, &layout);
+        let previous = source_shaped(previous, &layout, &plain);
+        let next = source_shaped(next, &layout, &plain);
         let mut edits = Vec::<TextEdit>::new();
         let mut inserted = String::new();
 
@@ -1108,13 +1116,21 @@ impl FnxSourceMirror {
             patched.replace_range(edit.range, &edit.replacement);
         }
         let changed = patched != opening.as_ref();
-        let references = self.validate_opening_semantics(
+        let references = match self.validate_opening_semantics(
             id,
             &patched,
             canonical_next,
             has_children,
             Some(canonical_previous),
-        )?;
+        ) {
+            Ok(references) => references,
+            // A tag that mixes plain attributes with the JSON they stand for,
+            // or fills a parent this check cannot see, is reprinted whole.
+            Err(_) if !plain.is_empty() => {
+                return self.patch_element_with_children(id, canonical_next, has_children);
+            }
+            Err(error) => return Err(error),
+        };
         self.pieces[node.open] = Arc::from(patched);
         if changed
             || self
@@ -1158,24 +1174,24 @@ fn resolve_reference_value(
 }
 
 #[derive(Debug)]
-struct AttrSpan {
-    whole: Range<usize>,
-    value: Range<usize>,
+pub(crate) struct AttrSpan {
+    pub(crate) whole: Range<usize>,
+    pub(crate) value: Range<usize>,
 }
 
 #[derive(Debug)]
-struct OpenTagLayout {
+pub(crate) struct OpenTagLayout {
     /// The tag ident as SPELLED in source — a sugar tag (`Rect`/`Ellipse`)
     /// when the author used shape sugar, unlike the canonical semantic
     /// element's tag (always `Vector` post-parse). The delta patcher keys on
     /// this to patch in sugar space and keep the author's spelling.
-    tag: String,
-    attrs: BTreeMap<String, AttrSpan>,
-    insert_at: usize,
+    pub(crate) tag: String,
+    pub(crate) attrs: BTreeMap<String, AttrSpan>,
+    pub(crate) insert_at: usize,
 }
 
 impl OpenTagLayout {
-    fn parse(source: &str) -> Result<Self, FnxError> {
+    pub(crate) fn parse(source: &str) -> Result<Self, FnxError> {
         let mut scanner = SourceScanner::new(source);
         scanner.expect(b'<')?;
         let tag = scanner.ident()?;
@@ -1227,8 +1243,15 @@ fn opening_tag_element(element: &FnxElement) -> FnxElement {
 /// Shape sugar is handled by the caller BEFORE this runs (it changes the tag,
 /// which decides the fallback), so `element` here is either canonical or
 /// already sugar-spelled.
-fn source_shaped(element: FnxElement, layout: &OpenTagLayout) -> FnxElement {
+fn source_shaped(
+    element: FnxElement,
+    layout: &OpenTagLayout,
+    plain: &std::collections::BTreeSet<&str>,
+) -> FnxElement {
     let mut shaped = element;
+    crate::plain::sugar_plain(&mut shaped, |group| {
+        group.iter().any(|key| plain.contains(key))
+    });
     if layout.attrs.contains_key("x") || layout.attrs.contains_key("y") {
         crate::sugar::sugar_transform(&mut shaped);
     }
@@ -1254,9 +1277,27 @@ fn source_shaped(element: FnxElement, layout: &OpenTagLayout) -> FnxElement {
     shaped
 }
 
+/// The plain attributes the author of a tag used.
+fn plain_attributes<'a>(
+    opening: &str,
+    layout: &'a OpenTagLayout,
+) -> std::collections::BTreeSet<&'a str> {
+    layout
+        .attrs
+        .iter()
+        .filter(|(key, span)| {
+            let text = opening
+                .get(span.value.clone())
+                .is_some_and(|value| value.trim_start_matches('{').trim_start().starts_with('"'));
+            crate::plain::is_plain(&layout.tag, key, text)
+        })
+        .map(|(key, _)| key.as_str())
+        .collect()
+}
+
 #[derive(Debug)]
-struct ElementSpans {
-    open: Range<usize>,
+pub(crate) struct ElementSpans {
+    pub(crate) open: Range<usize>,
     close: Option<Range<usize>>,
 }
 
@@ -1372,6 +1413,7 @@ impl<'a> StructuralSourceBuilder<'a> {
             }
             crate::sugar::sugar_transform(&mut shaped);
             crate::refs::sugar_refs(&mut shaped, self.refs);
+            crate::plain::sugar_tree(&mut shaped);
             out.push_str(&render_open_tag_with_children(
                 &shaped,
                 !element.children.is_empty(),
@@ -1439,14 +1481,14 @@ enum TokenKind {
     Close,
 }
 
-struct SourceScanner<'a> {
+pub(crate) struct SourceScanner<'a> {
     source: &'a str,
     bytes: &'a [u8],
     cursor: usize,
 }
 
 impl<'a> SourceScanner<'a> {
-    fn new(source: &'a str) -> Self {
+    pub(crate) fn new(source: &'a str) -> Self {
         Self {
             source,
             bytes: source.as_bytes(),
@@ -1454,7 +1496,7 @@ impl<'a> SourceScanner<'a> {
         }
     }
 
-    fn scan(mut self) -> Result<Vec<ElementSpans>, FnxError> {
+    pub(crate) fn scan(mut self) -> Result<Vec<ElementSpans>, FnxError> {
         self.cursor = crate::parse::root_start(self.source)
             .ok_or_else(|| FnxError::Parse("no element found".into()))?;
         let mut spans = Vec::new();

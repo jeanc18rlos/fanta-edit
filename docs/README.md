@@ -17,7 +17,8 @@ How Fanta is built and decided:
 
 - [`alpha/PUBLIC_ALPHA.md`](./alpha/PUBLIC_ALPHA.md) — current 1.0.0 installation, requirements, manual updates, limitations and support.
 - [`alpha/DEMO_GUIDE.md`](./alpha/DEMO_GUIDE.md) — three launch demos and the common ten-minute exercise.
-- [`fanta/agent-quickstart.md`](./fanta/agent-quickstart.md) — current local connection, 14-tool interface, scopes and a bounded first task.
+- [`fanta/agent-quickstart.md`](./fanta/agent-quickstart.md) — current local connection, 15-tool interface, scopes and a bounded first task.
+- [`fanta/design-to-code.md`](./fanta/design-to-code.md) — from a design to a password-protected website and to verified React and React Native code, run in the app's terminal.
 
 - [`alpha/`](./alpha) — what ships in the alpha: [`SMOKE.md`](./alpha/SMOKE.md)
   (the manual pass before a build goes out), [`RELEASE_NOTES.md`](./alpha/RELEASE_NOTES.md)
@@ -41,9 +42,9 @@ How Fanta is built and decided:
 - [`alpha/SOL_REVIEW_2026-09-12.md`](./alpha/SOL_REVIEW_2026-09-12.md) —
   review findings, reproduced failures, completed Sol work, and remaining gaps.
 - [`fanta/`](./fanta) — notes on the app itself, including
-  [`project-schema.md`](./fanta/project-schema.md) for the editable project tree and
+  [`project-schema.md`](./fanta/project-schema.md) for the editable project tree (FNX source and JSON) and
   [`runtime-bundle.md`](./fanta/runtime-bundle.md) for compiling a project into the bundle the runtime loads,
-  [`website-export.md`](./fanta/website-export.md) for publishing a static viewer,
+  [`website-export.md`](./fanta/website-export.md) for sharing a project as a static website that plays the prototype, optionally behind a password,
   [`windows-development.md`](./fanta/windows-development.md) for building and testing on Windows, and
   [`code-first-audit.md`](./fanta/code-first-audit.md) for the architecture review,
   [`posthog.md`](./fanta/posthog.md) for native analytics and remote feature flags, plus

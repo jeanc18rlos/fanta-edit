@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+
+# Proves spec 0018's password-protected share on docs/samples/design-system
+# and docs/samples/auth-wizard: exports each with `fanta-site --basic-auth`,
+# serves it with the exported serve.mjs and a generated passphrase on a free
+# loopback port, and checks that index.html, play/ and the runtime's
+# WebAssembly answer 401 without the password or with a wrong one and 200
+# with it (A5). Then Chromium (Playwright) opens each play page and clicks
+# through: the design system's sign-in button to its Welcome screen, and the
+# wizard's email chip and Continue button to its second step (A1).
+#
+# Local only: it needs a built fanta-runtime package (Fanta-JS
+# packages/runtime), which CI does not have. It also needs Node.js 20 or
+# later and curl; npm installs @playwright/test into a scratch project in the
+# temporary folder, and Playwright downloads Chromium if it is missing.
+#
+# Usage: script/prove-share-flow [--runtime DIR]
+#   --runtime DIR  the built fanta-runtime package (default: $FANTA_RUNTIME_DIR)
+
+set -euo pipefail
+
+repository_root="$(cd "$(dirname "$0")/.." && pwd)"
+runtime="${FANTA_RUNTIME_DIR:-}"
+playwright_version="1.65.1"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --runtime)
+        [[ $# -ge 2 ]] || { echo "error: --runtime needs a directory" >&2; exit 2; }
+        runtime="$2"
+        shift 2
+        ;;
+    -h | --help)
+        sed -n '3,18p' "$0"
+        exit 0
+        ;;
+    *)
+        echo "error: unknown argument $1" >&2
+        exit 2
+        ;;
+    esac
+done
+if [[ -z "$runtime" ]]; then
+    echo "error: pass --runtime DIR or set FANTA_RUNTIME_DIR to a built fanta-runtime package (Fanta-JS packages/runtime)" >&2
+    exit 2
+fi
+runtime="$(cd "$runtime" && pwd)"
+# A Fanta-JS checkout records the engine commit its runtime was built at.
+if [[ -f "$runtime/../../fanta-edit.rev" ]]; then
+    built_at="$(head -n 1 "$runtime/../../fanta-edit.rev")"
+    checkout="$(git -C "$repository_root" rev-parse HEAD)"
+    if [[ "$built_at" != "$checkout" ]]; then
+        echo "warning: the runtime was built at engine commit ${built_at:0:10}, not at this checkout's ${checkout:0:10}; a design that needs a newer engine may not play" >&2
+    fi
+fi
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/fanta-share-flow.XXXXXX")"
+server=""
+stop_server() {
+    if [[ -n "$server" ]]; then
+        kill "$server" 2>/dev/null || true
+        wait "$server" 2>/dev/null || true
+        server=""
+    fi
+}
+finish() {
+    local status=$?
+    stop_server
+    if [[ $status -eq 0 ]]; then
+        rm -rf "$work"
+    else
+        echo "Kept $work for inspection." >&2
+    fi
+}
+trap finish EXIT
+
+step() {
+    echo
+    echo "==> $1"
+}
+
+passphrase="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("base64url"))')"
+wrong="not-$passphrase"
+port=""
+
+# Start the export's serve.mjs on a port the system picks, and read the port
+# from the line it prints.
+serve() {
+    local log="$work/$1.log"
+    (cd "$work/$1" && FANTA_SITE_PASSWORD="$passphrase" exec node serve.mjs --port 0) >"$log" 2>&1 &
+    server=$!
+    for _ in $(seq 1 100); do
+        port="$(sed -n 's|^Serving .* at http://127\.0\.0\.1:\([0-9][0-9]*\)/$|\1|p' "$log")"
+        [[ -n "$port" ]] && return 0
+        if ! kill -0 "$server" 2>/dev/null; then
+            cat "$log" >&2
+            echo "error: serve.mjs for $1 exited before it served" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+    cat "$log" >&2
+    echo "error: serve.mjs for $1 printed no port in 10 seconds" >&2
+    exit 1
+}
+
+# The HTTP status of GET <path>, with the password given as $2 or none. The
+# built-in printf keeps the password out of every command line.
+status() {
+    local url="http://127.0.0.1:$port/$1"
+    if [[ $# -lt 2 ]]; then
+        curl -sS -o /dev/null -w '%{http_code}' "$url"
+    else
+        printf 'user = "fanta:%s"\n' "$2" | curl -sS -o /dev/null -w '%{http_code}' --config - "$url"
+    fi
+}
+
+check_password() {
+    local path attempt answer expected
+    for path in index.html play/ fanta/fanta_runtime_wasm.wasm; do
+        for attempt in none wrong right; do
+            case "$attempt" in
+            none) answer="$(status "$path")"; expected=401 ;;
+            wrong) answer="$(status "$path" "$wrong")"; expected=401 ;;
+            right) answer="$(status "$path" "$passphrase")"; expected=200 ;;
+            esac
+            if [[ "$answer" != "$expected" ]]; then
+                echo "error: $1: GET /$path with $attempt password answered $answer, not $expected" >&2
+                exit 1
+            fi
+        done
+        echo "  /$path: 401 without the password, 401 with a wrong one, 200 with it"
+    done
+}
+
+cd "$repository_root"
+step "Building fanta-site"
+cargo build --locked -p fanta-site --bin fanta-site
+
+for sample in design-system auth-wizard; do
+    step "Exporting docs/samples/$sample with --basic-auth"
+    cargo run --locked -q -p fanta-site --bin fanta-site -- \
+        "docs/samples/$sample" "$work/$sample" --runtime "$runtime" --basic-auth --offline
+done
+
+step "Installing @playwright/test $playwright_version and Chromium"
+mkdir "$work/browser"
+cat >"$work/browser/package.json" <<EOF
+{
+  "private": true,
+  "type": "module",
+  "devDependencies": {"@playwright/test": "$playwright_version"}
+}
+EOF
+cat >"$work/browser/share.spec.mjs" <<'EOF'
+import {expect, test} from "@playwright/test";
+
+// Where each prototype starts, the screen the clicks must reach, and the
+// clicks in frame coordinates. The design system's Login card sits at
+// (24, 96) in Login and its Submit button at (24, 298) in the card, 77.35 by
+// 45; the wizard's targets are in docs/samples/auth-wizard/example/layout.json.
+const samples = {
+  "design-system": {
+    goal: "the Login screen's sign-in button reaches the Welcome screen",
+    start: "00000000000000000000000HJJ",
+    end: "00000000000000000000000HJK",
+    clicks: [[24 + 24 + 77.35 / 2, 96 + 298 + 45 / 2]],
+  },
+  "auth-wizard": {
+    goal: "choosing an email and continuing reaches the second step",
+    start: "00000000000000000000005059",
+    end: "00000000000000000000005060",
+    clicks: [[122, 366], [195, 434]],
+  },
+};
+const name = process.env.FANTA_SAMPLE;
+const {goal, start, end, clicks} = samples[name];
+
+test.use({
+  baseURL: process.env.FANTA_SITE_URL,
+  httpCredentials: {username: "fanta", password: process.env.FANTA_SITE_PASSWORD},
+  viewport: {width: 1000, height: 800},
+  // WebGL without a GPU, as Fanta-JS runs the runtime's browser tests.
+  launchOptions: {args: ["--enable-webgl", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]},
+});
+
+// The canvas once two screenshots in a row match: the player drew the frame.
+async function settled(canvas) {
+  let previous = await canvas.screenshot();
+  for (let attempt = 0; attempt < 50; attempt++) {
+    await canvas.page().waitForTimeout(100);
+    const current = await canvas.screenshot();
+    if (current.equals(previous)) return current;
+    previous = current;
+  }
+  throw new Error("the canvas kept changing for five seconds");
+}
+
+test(`${name}: the play page loads and ${goal}`, async ({page}) => {
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.goto("play/");
+  // The viewer sets fantaViewer once the player runs, and otherwise says why not.
+  await page.waitForFunction(() => window.fantaViewer?.player || !document.querySelector("[data-fanta-status]").textContent.startsWith("Loading"));
+  const failure = await page.evaluate(() => window.fantaViewer ? null : document.querySelector("[data-fanta-status]").textContent);
+  expect(failure, "the play page's status line").toBeNull();
+  const frame = () => page.evaluate(() => window.fantaViewer.player.getState().currentFrame);
+  expect(await frame()).toBe(start);
+
+  const canvas = page.locator("[data-fanta-canvas]");
+  const before = await settled(canvas);
+  for (const target of clicks) {
+    // The camera maps world points to the canvas's CSS pixels.
+    const point = await page.evaluate(([x, y]) => {
+      const {camera} = window.fantaViewer.player.getState();
+      const box = document.querySelector("[data-fanta-canvas]").getBoundingClientRect();
+      return {
+        x: box.left + box.width / 2 + (x - camera.center[0]) * camera.scale[0],
+        y: box.top + box.height / 2 + (y - camera.center[1]) * camera.scale[1],
+      };
+    }, target);
+    await page.mouse.click(point.x, point.y);
+    await settled(canvas);
+  }
+  await expect.poll(frame).toBe(end);
+  expect((await settled(canvas)).equals(before), "the canvas shows another screen").toBe(false);
+  expect(errors).toEqual([]);
+});
+EOF
+(cd "$work/browser" && npm install --no-audit --no-fund --prefer-offline --loglevel=error && npx playwright install chromium)
+
+unplayed=""
+for sample in design-system auth-wizard; do
+    step "Serving $sample with serve.mjs"
+    serve "$sample"
+    echo "  http://127.0.0.1:$port/"
+    check_password "$sample"
+    step "Playing the $sample prototype in Chromium"
+    if ! (cd "$work/browser" && FANTA_SAMPLE="$sample" FANTA_SITE_URL="http://127.0.0.1:$port/" \
+        FANTA_SITE_PASSWORD="$passphrase" npx playwright test); then
+        unplayed="$unplayed $sample"
+    fi
+    stop_server
+done
+if [[ -n "$unplayed" ]]; then
+    echo "error: the prototype did not play through in Chromium for:$unplayed" >&2
+    exit 1
+fi
+
+echo
+echo "Share flow proven: both samples export with --basic-auth, serve.mjs asks for the password,"
+echo "the design system's sign-in button reaches its Welcome screen, and the wizard reaches its second step."

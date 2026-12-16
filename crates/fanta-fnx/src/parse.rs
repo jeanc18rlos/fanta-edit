@@ -112,6 +112,15 @@ mod tests {
         );
         assert!(error.contains("key must be a string"), "{error}");
     }
+
+    #[test]
+    fn a_syntax_error_reports_its_position_and_other_errors_none() {
+        let error = parse_doc("<Frame name=\"a\">\n  <Text content=\"b\" style=oops />\n</Frame>")
+            .expect_err("bad attribute value");
+        assert_eq!(error.position(), Some((2, 27)), "{error}");
+        assert_eq!(FnxError::UnknownTag("Recct".into()).position(), None);
+        assert_eq!(FnxError::Parse("duplicate explicit node id a".into()).position(), None);
+    }
 }
 
 /// [`parse_doc`] with a name-resolution context: `component="Button"` and
@@ -138,6 +147,9 @@ pub fn parse_doc_with(src: &str, refs: &RefTable) -> Result<FnxElement, FnxError
     // Fold `width`/`height` sugar into `clip_size`/`local_size` — accepted on
     // parse only, for hand- and agent-authored sources.
     crate::sugar::desugar_size(&mut root);
+    // Fold the plain attributes (`gap`, `font_size`, `fill="$Theme/bg"`) into
+    // the document's structs; their tokens become bindings for the next pass.
+    crate::plain::desugar_plain(&mut root)?;
     // Resolve name-based references LAST, so its errors address the final tag
     // shapes and no earlier pass ever observes a name.
     crate::refs::desugar_refs(&mut root, refs)?;

@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "origin/main"
+SUB_STEP_PREFIXES = ("shell-", "release-blockers-")
 
 # (name, command). The first word is the tool that must be installed.
 FAST_CHECKS = [
@@ -30,6 +31,19 @@ FAST_CHECKS = [
     ("ui-feedback", ["script/check-ui-feedback"]),
     # Starts a server on a free loopback port; no network.
     ("serve-project", ["python3", "script/test-serve-project"]),
+    # The password check of a shared site and serve.mjs, which starts on a free
+    # loopback port. Files are named: Node 20 has no globs, and Node 22 reads a
+    # folder as a module.
+    (
+        "site-scripts",
+        [
+            "node",
+            "--test",
+            "crates/fanta-site/assets/hosting/site-auth.test.mjs",
+            "crates/fanta-site/assets/hosting/serve.test.mjs",
+            "crates/fanta-site/assets/site/viewer.test.mjs",
+        ],
+    ),
     ("typos", ["typos", "--config", "typos.toml"]),
     # Offline: the online audits need a GitHub token. Ignores are in zizmor.yml.
     ("zizmor", ["zizmor", "--offline", ".github/workflows", ".github/actions"]),
@@ -42,7 +56,7 @@ FAST_CHECKS = [
     ),
 ]
 # Seconds a check may take. Only a check that could wait forever needs one.
-TIMEOUTS = {"serve-project": 60}
+TIMEOUTS = {"serve-project": 60, "site-scripts": 60}
 
 
 def run(name, command, list_only):
@@ -109,13 +123,18 @@ def changed_crates(files, directories):
 def stages_for(crates, stage_listing):
     """Picks the test stages whose command names a changed crate.
 
-    Returns the stages and the changed crates that no stage tests.
+    Returns the stages, the sub-steps to run as their own commands, and the
+    changed crates that nothing tests.
 
     `stage_listing` is the output of `script/verify-fanta-release --list`:
-    one `stage: command` line per stage. The lint stages are left out
-    because `--full` lints the changed crates itself.
+    one `stage: command` line per stage, where the shell and release-blockers
+    stages list each sub-step under its own name. `--stage` accepts only
+    top-level names, so a selected sub-step runs its own command, which keeps
+    the run as narrow as the listing. The lint stages are left out because
+    `--full` lints the changed crates itself.
     """
     stages = []
+    commands = []
     untested = set(crates)
     for line in stage_listing.splitlines():
         stage, _, command = line.partition(": ")
@@ -123,9 +142,12 @@ def stages_for(crates, stage_listing):
         packages = {words[index + 1] for index, word in enumerate(words[:-1]) if word == "-p"}
         if stage.startswith("lint") or not packages & set(crates):
             continue
-        stages.append(stage)
+        if stage.startswith(SUB_STEP_PREFIXES):
+            commands.append((stage, words))
+        else:
+            stages.append(stage)
         untested -= packages
-    return stages, sorted(untested)
+    return stages, commands, sorted(untested)
 
 
 def full_checks(list_only):
@@ -142,10 +164,12 @@ def full_checks(list_only):
     ).stdout
     package_arguments = [argument for crate in crates for argument in ("-p", crate)]
     passed = run("clippy", ["script/clippy", "--locked", *package_arguments], list_only)
-    stages, untested = stages_for(crates, listing)
+    stages, commands, untested = stages_for(crates, listing)
     if stages:
         stage_arguments = [argument for stage in stages for argument in ("--stage", stage)]
         passed &= run("stages", ["script/verify-fanta-release", *stage_arguments], list_only)
+    for stage, command in commands:
+        passed &= run(stage, command, list_only)
     if untested:
         untested_arguments = [argument for crate in untested for argument in ("-p", crate)]
         passed &= run("tests", ["cargo", "test", "--locked", *untested_arguments], list_only)
@@ -210,7 +234,23 @@ def self_test():
         "workspace: cargo test --locked -p workspace --lib\n"
         "lint: ./script/clippy --locked -p fanta-doc\n"
     )
-    assert stages_for(["agent", "fanta-doc"], listing) == (["engine"], ["agent"])
+    assert stages_for(["agent", "fanta-doc"], listing) == (["engine"], [], ["agent"])
+    # Sub-steps are not stages `--stage` accepts, so they run as their own commands.
+    listing += (
+        "shell-design-source: cargo test --locked -p fanta-fnx --lib\n"
+        "shell-checker-dependencies: check_project_checker_dependencies\n"
+        "release-blockers-default-clippy: env A=1 ./script/clippy --locked -p fanta\n"
+    )
+    stages, commands, untested = stages_for(["fanta", "fanta-fnx"], listing)
+    assert stages == ["engine"]
+    assert commands == [
+        ("shell-design-source", ["cargo", "test", "--locked", "-p", "fanta-fnx", "--lib"]),
+        (
+            "release-blockers-default-clippy",
+            ["env", "A=1", "./script/clippy", "--locked", "-p", "fanta"],
+        ),
+    ]
+    assert untested == []
     print("script/gate: self-test passes")
 
 

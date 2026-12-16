@@ -4337,6 +4337,9 @@ dependencies = [
  "db",
  "editor",
  "etw_tracing",
+ "fanta-codegen",
+ "fanta-doc",
+ "fanta-format",
  "fanta-gpui",
  "fanta-gpui-collections",
  "fanta-gpui-component",
@@ -4353,6 +4356,8 @@ dependencies = [
  "fanta-gpui-util",
  "fanta-gpui-zlog",
  "fanta-gpui-ztracing",
+ "fanta-headless",
+ "fanta-site",
  "fanta_actions",
  "fanta_env_vars",
  "fanta_languages",
@@ -4473,6 +4478,18 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+]
+
+[[package]]
+name = "fanta-codegen"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fanta-doc",
+ "fanta-format",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -5423,6 +5440,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "fanta-codegen",
  "fanta-doc",
  "fanta-format",
  "fanta-headless",
@@ -5430,6 +5448,7 @@ dependencies = [
  "fanta-runtime",
  "fanta-text",
  "glam 0.32.1",
+ "image",
  "serde",
  "serde_json",
  "tempfile",
@@ -5495,6 +5514,7 @@ dependencies = [
  "fanta-doc",
  "fanta-format",
  "fanta-headless",
+ "fanta-text",
  "flate2",
  "hex",
  "hmac 0.12.1",

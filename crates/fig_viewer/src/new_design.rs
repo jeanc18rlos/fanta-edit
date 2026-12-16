@@ -250,6 +250,38 @@ mod tests {
         );
     }
 
+    /// Spec 0015 A6 (R10): a new design is FNX source and JSON, with no file
+    /// of web storage and no `storage` in its manifest.
+    #[test]
+    fn a_new_design_is_written_as_fnx_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("Fresh");
+        create_project(&root).expect("creating the project");
+
+        let mut web = Vec::new();
+        let mut pending = vec![root.clone()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(&folder).expect("project folder") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if let Ok(relative) = path.strip_prefix(&root)
+                    && fanta_format::is_web_storage_file(relative)
+                {
+                    web.push(relative.to_path_buf());
+                }
+            }
+        }
+        assert!(web.is_empty(), "the new design holds web files: {web:?}");
+        let (doc, _) = fanta_format::read_project_tree(&root).expect("reading the project");
+        let source = fanta_format::locate_page_source(&root, doc.pages()[0]).expect("page source");
+        assert!(source.ends_with("page.fnx"), "{}", source.display());
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("fanta.json")).expect("manifest"))
+                .expect("manifest json");
+        assert_eq!(manifest.get("storage"), None, "{manifest}");
+    }
+
     #[test]
     fn creating_a_design_refuses_to_write_into_a_non_empty_directory() {
         let dir = tempfile::tempdir().expect("tempdir");

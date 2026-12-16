@@ -291,9 +291,23 @@ fn compile_project(source: &SourceBundle) -> Result<Doc, RuntimeError> {
                 || path.starts_with("graphics/"))
     }) {
         let source_text = text(path, required(files, path)?)?;
+        let own_styles = path.rsplit('/').next().unwrap_or_default().replace(".fnx", ".fss");
+        let joined;
+        let source_text = if fanta_fnx::imports_styles(source_text, &own_styles) {
+            let imported = resolve_import(path, &format!("./{own_styles}"))?;
+            let styles = text(&imported, required(files, &imported)?)?;
+            joined = fanta_fnx::join_styles(source_text, styles)
+                .map_err(|error| source_error(&imported, error))?;
+            joined.as_str()
+        } else {
+            source_text
+        };
         for import in
             fanta_fnx::stylesheet_imports(source_text).map_err(|error| source_error(path, error))?
         {
+            if import == format!("./{own_styles}") {
+                continue;
+            }
             let imported = resolve_import(path, &import)?;
             if imported_styles.insert(imported.clone()) {
                 let fss = text(&imported, required(files, &imported)?)?;
@@ -1552,7 +1566,7 @@ import "../../styles/other.fss";
         }
         let program = sources().compile().expect("source program");
         let directory = tempfile::tempdir().expect("project directory");
-        crate::write_legacy_project_tree(directory.path(), program.document(), program.resources())
+        crate::write_project_tree(directory.path(), program.document(), program.resources())
             .expect("desktop projection");
         let (desktop, _) = crate::read_project_tree(directory.path()).expect("desktop reload");
         let mut source = SourceBundle::default();

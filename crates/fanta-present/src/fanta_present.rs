@@ -3401,7 +3401,11 @@ impl PlaybackSession {
             return None;
         }
         if instance.derived.is_empty() {
-            fanta_doc::solve_expanded(&mut expanded, &mut fanta_render::measure_text_node);
+            fanta_doc::solve_expanded(
+                &mut expanded,
+                fanta_doc::filled_axes(&runtime, instance_id),
+                &mut fanta_render::measure_text_node,
+            );
         }
         let root = expanded
             .iter()

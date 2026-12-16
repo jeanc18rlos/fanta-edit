@@ -1,7 +1,7 @@
 {
   "name": "fanta-canvas",
   "description": "Fanta's live design tools in Claude Code: inspect and edit the running app's open document, screenshot the canvas, review every change as a git diff, and watch the page in a live canvas pane.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": {
     "name": "Fanta"
   },
@@ -26,6 +26,12 @@
       "default": "",
       "description": "Path to the fanta-mcp binary (default: $FANTA_MCP_BIN, then fanta-mcp on PATH)",
       "title": "fanta-mcp binary"
+    },
+    "siteBinary": {
+      "type": "string",
+      "default": "",
+      "description": "Path to the fanta-site binary that exports the web files the desktop pane draws (default: $FANTA_SITE_BIN, then fanta-site on PATH)",
+      "title": "fanta-site binary"
     }
   }
 }

@@ -1,11 +1,14 @@
 //! Component defs / sets / variants and instance→component wiring (pass 4).
 
 use crate::kiwi::KiwiValue;
-use crate::mapping::{MapReport, PendingComponent, PendingSet, guid_key, read_var_value};
+use crate::mapping::{
+    MapReport, PendingComponent, PendingSet, PropRefKind, component_prop_value, def_local_path,
+    guid_key, variant_value_truthy,
+};
 use fanta_doc::NodeId;
 use fanta_doc::component::{
     ComponentDef, ComponentPropDef, ComponentPropKind, ComponentSet, ComponentSetMembership,
-    VariantAxis,
+    PropBindingTarget, VariantAxis,
 };
 use fanta_doc::doc::Doc;
 use fanta_doc::id::{ComponentId, ComponentPropId};
@@ -13,7 +16,8 @@ use fanta_doc::node::NodeData;
 use fanta_doc::value::VarValue;
 use std::collections::{BTreeMap, HashMap};
 
-/// Whether a SYMBOL change is a *state group* — the master of a variant set.
+/// Whether a change is a *state group* — the frame that holds a variant set.
+/// Current files store one as a FRAME, older ones as a SYMBOL.
 pub(crate) fn is_state_group(change: &KiwiValue) -> bool {
     matches!(change.get("isStateGroup"), Some(KiwiValue::Bool(true)))
 }
@@ -32,35 +36,43 @@ pub(crate) struct ComponentMaps {
     /// `symbol guid → ComponentId` for member defs *and* sets — lets the override
     /// pass resolve an `overriddenSymbolID` swap to the swapped component.
     pub(crate) guid_to_component: HashMap<String, ComponentId>,
-    /// `prop-def guid → (ComponentId, ComponentPropId)`: every exposed component
-    /// property, keyed by its Figma prop-def GUID, so an instance's
-    /// `componentPropAssignments[defID → value]` populates the right
-    /// [`InstanceNode::prop_values`] entry (and so prop DEFAULTS can be applied
-    /// for unset props).
-    pub(crate) prop_guid_to_id: HashMap<String, (ComponentId, ComponentPropId)>,
+    /// The property each *root* prop-def guid became (see [`PropDefInfo::parent`]),
+    /// so an instance's `componentPropAssignments[defID → value]` populates the
+    /// right [`InstanceNode::prop_values`] entry. The variants of a set share
+    /// their properties' ids, so a value survives a change of variant.
+    ///
+    /// [`InstanceNode::prop_values`]: fanta_doc::node::InstanceNode::prop_values
+    pub(crate) prop_ids: HashMap<String, ComponentPropId>,
 }
 
 struct RegisteredComponents {
     guid_to_component: HashMap<String, ComponentId>,
-    prop_guid_to_id: HashMap<String, (ComponentId, ComponentPropId)>,
-    root_to_guid: HashMap<NodeId, String>,
+    prop_ids: HashMap<String, ComponentPropId>,
+    root_to_component: HashMap<NodeId, ComponentId>,
 }
 
 /// Resolve component defs, sets, and instance refs into [`Doc::components`].
 ///
-/// Returns a [`ComponentMaps`]: the `symbol guid → ComponentId` map (member defs
-/// *and* sets) so the override pass can resolve an `overriddenSymbolID` swap to
-/// the swapped component (op1 `symbol/overrides.ts`), plus the
-/// `prop-def guid → (ComponentId, ComponentPropId)` map so component-property
-/// assignments populate the right instance prop values and prop defaults apply.
+/// Returns a [`ComponentMaps`] for the override pass.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_components_and_sets(
     doc: &mut Doc,
     report: &mut MapReport,
     pending_components: &[PendingComponent<'_>],
     pending_sets: &[PendingSet],
     pending_instances: &[(NodeId, String)],
+    prop_def_infos: &HashMap<String, PropDefInfo>,
+    node_prop_refs: &HashMap<String, Vec<(String, PropRefKind)>>,
+    guid_to_node: &HashMap<String, Option<NodeId>>,
 ) -> ComponentMaps {
-    let components = register_component_defs(doc, report, pending_components);
+    let components = register_component_defs(doc, report, pending_components, prop_def_infos);
+    bind_component_props(
+        doc,
+        &components,
+        prop_def_infos,
+        node_prop_refs,
+        guid_to_node,
+    );
     let guid_to_set = register_component_sets(doc, report, pending_sets, &components);
     wire_pending_instances(
         doc,
@@ -72,7 +84,7 @@ pub(crate) fn build_components_and_sets(
     let guid_to_any = combined_component_map(guid_to_set, components.guid_to_component);
     ComponentMaps {
         guid_to_component: guid_to_any,
-        prop_guid_to_id: components.prop_guid_to_id,
+        prop_ids: components.prop_ids,
     }
 }
 
@@ -80,20 +92,31 @@ fn register_component_defs(
     doc: &mut Doc,
     report: &mut MapReport,
     pending_components: &[PendingComponent<'_>],
+    prop_def_infos: &HashMap<String, PropDefInfo>,
 ) -> RegisteredComponents {
-    let mut guid_to_component = HashMap::new();
-    let mut prop_guid_to_id = HashMap::new();
-    let mut root_to_guid = HashMap::new();
+    // An instance-swap default names a component, so every id comes first.
+    let guid_to_component: HashMap<String, ComponentId> = pending_components
+        .iter()
+        .map(|pending| (pending.guid.clone(), ComponentId::new()))
+        .collect();
+    let mut prop_ids = HashMap::new();
+    let mut root_to_component = HashMap::new();
 
     for pending in pending_components {
-        let component_id = ComponentId::new();
-        guid_to_component.insert(pending.guid.clone(), component_id);
-        root_to_guid.insert(pending.root, pending.guid.clone());
+        let Some(&component_id) = guid_to_component.get(&pending.guid) else {
+            continue;
+        };
+        root_to_component.insert(pending.root, component_id);
 
         let name = display_name(doc, pending.root, &pending.name);
         let mut definition = ComponentDef::new(component_id, pending.root, name);
-        definition.props =
-            parse_component_prop_defs(pending.prop_defs, component_id, &mut prop_guid_to_id);
+        definition.props = component_prop_defs(
+            pending,
+            &definition.name,
+            prop_def_infos,
+            &guid_to_component,
+            &mut prop_ids,
+        );
         report.component_props += definition.props.len();
 
         doc.components.defs.insert(component_id, definition);
@@ -101,8 +124,65 @@ fn register_component_defs(
 
     RegisteredComponents {
         guid_to_component,
-        prop_guid_to_id,
-        root_to_guid,
+        prop_ids,
+        root_to_component,
+    }
+}
+
+/// Tie each component property to the layers that reference it, so that setting
+/// the property on an instance changes them.
+fn bind_component_props(
+    doc: &mut Doc,
+    components: &RegisteredComponents,
+    prop_def_infos: &HashMap<String, PropDefInfo>,
+    node_prop_refs: &HashMap<String, Vec<(String, PropRefKind)>>,
+    guid_to_node: &HashMap<String, Option<NodeId>>,
+) {
+    for (guid, refs) in node_prop_refs {
+        let Some(layer) = guid_to_node.get(guid).copied().flatten() else {
+            continue;
+        };
+        let Some((root, component)) = doc.scene.ancestors_of(layer).find_map(|ancestor| {
+            let component = components.root_to_component.get(&ancestor.id)?;
+            Some((ancestor.id, *component))
+        }) else {
+            continue;
+        };
+        let path = def_local_path(&doc.scene, root, layer);
+        let Some(definition) = doc.components.defs.get_mut(&component) else {
+            continue;
+        };
+        for (def_guid, reference) in refs {
+            let Some(id) = components
+                .prop_ids
+                .get(prop_def_root(def_guid, prop_def_infos))
+            else {
+                continue;
+            };
+            let Some(prop) = definition.props.iter_mut().find(|prop| {
+                prop.id == *id
+                    && matches!(
+                        (&prop.kind, reference),
+                        (ComponentPropKind::Text, PropRefKind::Text)
+                            | (ComponentPropKind::Bool, PropRefKind::Visible)
+                            | (ComponentPropKind::InstanceSwap, PropRefKind::InstanceSwap)
+                    )
+            }) else {
+                continue;
+            };
+            // The import writes a text's case into its characters, so a default
+            // that differs only in case would undo that on every instance.
+            if let VarValue::String { value } = &mut prop.default
+                && let Some(NodeData::Text(text)) = doc.scene.get(layer).map(|node| &node.data)
+                && value.to_lowercase() == text.content.to_lowercase()
+            {
+                value.clone_from(&text.content);
+            }
+            prop.bindings.push(PropBindingTarget {
+                path: path.clone(),
+                prop: reference.target(),
+            });
+        }
     }
 }
 
@@ -155,18 +235,13 @@ fn collect_set_members(
         if child == set_root {
             continue;
         }
-        if let Some(component_id) = component_for_root(child, components) {
+        if let Some(&component_id) = components.root_to_component.get(&child) {
             ids.push(component_id);
             assign_variant_membership(doc, component_id, set_id, &mut axes);
         }
     }
 
     SetMembers { ids, axes }
-}
-
-fn component_for_root(root: NodeId, components: &RegisteredComponents) -> Option<ComponentId> {
-    let guid = components.root_to_guid.get(&root)?;
-    components.guid_to_component.get(guid).copied()
 }
 
 fn assign_variant_membership(
@@ -252,157 +327,160 @@ pub(crate) fn read_prop_defs_raw(change: &KiwiValue) -> &[KiwiValue] {
         .unwrap_or(&[])
 }
 
-/// One `componentPropDef`'s identity for variant-placeholder resolution: its
-/// display `name` (e.g. `"Hold Icon ?"`) and the guid of its `parentPropDefId`
-/// (the set-level prop a variant member's thin def inherits from). A variant
-/// member's own prop def carries only `id` + `parentPropDefId` (no name/type);
-/// the name + default live on the parent (the state-group's def). Walking the
-/// parent chain recovers the prop NAME a `VISIBLE` ref ultimately binds.
+/// One raw `componentPropDef`. A variant member's own def carries only `id` +
+/// `parentPropDefId`; the name, type and default live on the parent, the def of
+/// the set's frame. Every read therefore walks the parent chain.
 #[derive(Debug, Clone)]
 pub(crate) struct PropDefInfo {
     pub(crate) name: Option<String>,
     pub(crate) parent: Option<String>,
-    pub(crate) default_bool: Option<bool>,
+    /// `ComponentPropType`: TEXT / BOOL / INSTANCE_SWAP / VARIANT.
+    pub(crate) ty: Option<String>,
+    /// An instance swap's default is the raw guid of the default symbol.
+    pub(crate) default: Option<VarValue>,
 }
 
-/// Collect every `componentPropDef`'s [`PropDefInfo`] across ALL nodes (a
-/// prop-def guid → its name + parent guid), so the placeholder-hiding pass can
-/// resolve a `VISIBLE` ref's bound prop NAME through the `parentPropDefId`
-/// chain. Honors both the current `componentPropDefs` and the legacy
+/// Collect every `componentPropDef`'s [`PropDefInfo`] across ALL nodes, keyed by
+/// prop-def guid. Honors both the current `componentPropDefs` and the legacy
 /// `componentPropertyDefinitions` field name. A later occurrence of the same
 /// guid overwrites an earlier one (they describe the same prop).
 pub(crate) fn collect_prop_def_infos(change: &KiwiValue, out: &mut HashMap<String, PropDefInfo>) {
-    let defs = change
-        .get("componentPropDefs")
-        .or_else(|| change.get("componentPropertyDefinitions"))
-        .and_then(KiwiValue::as_array);
-    let Some(defs) = defs else { return };
-    for d in defs {
-        let Some(id) = d.get("id").and_then(guid_key) else {
+    for def in read_prop_defs_raw(change) {
+        let Some(id) = def.get("id").and_then(guid_key) else {
             continue;
         };
-        let name = d
-            .get("name")
-            .and_then(KiwiValue::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let parent = d.get("parentPropDefId").and_then(guid_key);
-        let default_bool = d.get("varValue").and_then(read_var_value).and_then(|v| {
-            if let VarValue::Boolean { value } = v {
-                Some(value)
-            } else {
-                None
-            }
-        });
+        let text = |field| {
+            def.get(field)
+                .and_then(KiwiValue::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
         out.insert(
             id,
             PropDefInfo {
-                name,
-                parent,
-                default_bool,
+                name: text("name"),
+                parent: def.get("parentPropDefId").and_then(guid_key),
+                ty: text("type"),
+                default: component_prop_value(def.get("initialValue"), def.get("varValue")),
             },
         );
     }
 }
 
-/// Resolve a prop-def guid to its display NAME, walking the `parentPropDefId`
-/// chain until a named def is found (a variant member's thin def is unnamed; the
-/// name lives on the set-level parent). Bounded to avoid a pathological cycle.
+/// A prop-def guid and its ancestors, nearest first. Bounded to avoid a
+/// pathological cycle.
+fn prop_def_chain<'a>(
+    start: &'a str,
+    infos: &'a HashMap<String, PropDefInfo>,
+) -> impl Iterator<Item = (&'a str, &'a PropDefInfo)> {
+    let find = |guid: &'a str| infos.get(guid).map(|info| (guid, info));
+    std::iter::successors(find(start), move |(_, info)| find(info.parent.as_deref()?)).take(8)
+}
+
+/// The prop-def a guid ultimately stands for: the set's, for a variant's.
+pub(crate) fn prop_def_root<'a>(
+    start: &'a str,
+    infos: &'a HashMap<String, PropDefInfo>,
+) -> &'a str {
+    prop_def_chain(start, infos)
+        .last()
+        .map_or(start, |(guid, _)| guid)
+}
+
+/// Resolve a prop-def guid to its display NAME.
 pub(crate) fn resolve_prop_def_name(
     start: &str,
     infos: &HashMap<String, PropDefInfo>,
 ) -> Option<String> {
-    let mut cur = start.to_owned();
-    for _ in 0..8 {
-        let info = infos.get(&cur)?;
-        if let Some(name) = &info.name {
-            return Some(name.clone());
-        }
-        cur = info.parent.clone()?;
-    }
-    None
+    prop_def_chain(start, infos).find_map(|(_, info)| info.name.clone())
 }
 
-/// Resolve a prop-def guid to a BOOL default, walking `parentPropDefId` exactly
-/// like [`resolve_prop_def_name`]. Variant-member prop defs are often thin
-/// aliases, while the set-level parent carries the actual default value.
+/// Resolve a prop-def guid to its type.
+pub(crate) fn resolve_prop_def_type<'a>(
+    start: &'a str,
+    infos: &'a HashMap<String, PropDefInfo>,
+) -> Option<&'a str> {
+    prop_def_chain(start, infos).find_map(|(_, info)| info.ty.as_deref())
+}
+
+/// Resolve a prop-def guid to a BOOL default.
 pub(crate) fn resolve_prop_def_default_bool(
     start: &str,
     infos: &HashMap<String, PropDefInfo>,
 ) -> Option<bool> {
-    let mut cur = start.to_owned();
-    for _ in 0..8 {
-        let info = infos.get(&cur)?;
-        if let Some(value) = info.default_bool {
-            return Some(value);
-        }
-        cur = info.parent.clone()?;
-    }
-    None
+    prop_def_chain(start, infos).find_map(|(_, info)| match info.default {
+        Some(VarValue::Boolean { value }) => Some(value),
+        _ => None,
+    })
 }
 
-/// Parse a master's `componentPropDefs` into typed [`ComponentPropDef`]s,
-/// minting a [`ComponentPropId`](fanta_doc::id::ComponentPropId) per prop and
-/// recording `prop-def guid → (ComponentId, ComponentPropId)` in `prop_guid_to_id`
-/// so instance assignments + defaults resolve.
-///
-/// Each entry carries:
-/// - `id` (a `GUID`): the prop-def guid an instance assignment / a descendant's
-///   `componentPropRefs` references.
-/// - `type` (`ComponentPropType` enum): TEXT / BOOL / INSTANCE_SWAP / VARIANT.
-/// - `name`: a `"Label"` (TEXT/BOOL/SWAP) or `"Size"` (VARIANT axis) string —
-///   for a VARIANT prop the name *is* the axis name.
-/// - `varValue` (a `VariableData`): the prop's default value.
+/// The component a raw symbol guid names, as an instance-swap property holds it.
+pub(crate) fn swap_value(
+    guid: &VarValue,
+    guid_to_component: &HashMap<String, ComponentId>,
+) -> Option<VarValue> {
+    let VarValue::String { value } = guid else {
+        return None;
+    };
+    guid_to_component
+        .get(value)
+        .map(|component| VarValue::String {
+            value: component.to_string(),
+        })
+}
+
+/// The typed [`ComponentPropDef`]s of a master, minting one [`ComponentPropId`]
+/// per *root* prop-def. `name` is the master's, whose `Axis=Value` pairs give
+/// the value of a property that is an axis of its set.
 ///
 /// A prop with no parseable id or an unrecognized type is skipped (tolerated).
-pub(crate) fn parse_component_prop_defs(
-    defs: &[KiwiValue],
-    cid: ComponentId,
-    prop_guid_to_id: &mut HashMap<String, (ComponentId, ComponentPropId)>,
+fn component_prop_defs(
+    pending: &PendingComponent<'_>,
+    name: &str,
+    infos: &HashMap<String, PropDefInfo>,
+    guid_to_component: &HashMap<String, ComponentId>,
+    prop_ids: &mut HashMap<String, ComponentPropId>,
 ) -> Vec<ComponentPropDef> {
-    let mut out = Vec::new();
-    for d in defs {
-        let Some(def_guid) = d.get("id").and_then(guid_key) else {
+    let axes = parse_variant_axes(name).unwrap_or_default();
+    let mut out: Vec<ComponentPropDef> = Vec::new();
+    for def in pending.prop_defs {
+        if matches!(def.get("isDeleted"), Some(KiwiValue::Bool(true))) {
+            continue;
+        }
+        let Some(guid) = def.get("id").and_then(guid_key) else {
             continue;
         };
-        let ty = d.get("type").and_then(KiwiValue::as_str).unwrap_or("");
-        let name = d
-            .get("name")
-            .and_then(KiwiValue::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let kind = match ty {
-            "TEXT" => ComponentPropKind::Text,
-            "BOOL" => ComponentPropKind::Bool,
-            "INSTANCE_SWAP" => ComponentPropKind::InstanceSwap,
+        let prop_name = resolve_prop_def_name(&guid, infos).unwrap_or_default();
+        let kind = match resolve_prop_def_type(&guid, infos) {
+            Some("TEXT") => ComponentPropKind::Text,
+            Some("BOOL") => ComponentPropKind::Bool,
+            Some("INSTANCE_SWAP") => ComponentPropKind::InstanceSwap,
             // A VARIANT prop selects along the axis named by the prop's `name`.
-            "VARIANT" => ComponentPropKind::Variant { axis: name.clone() },
+            Some("VARIANT") => ComponentPropKind::Variant {
+                axis: prop_name.clone(),
+            },
             _ => continue,
         };
-        // Default value from the prop's `varValue` (a `VariableData`); a SWAP/
-        // VARIANT default may be a guid/string we still capture as a String so
-        // `select_set_variant` can read it.
-        let default = d
-            .get("varValue")
-            .and_then(read_var_value)
-            .or_else(|| {
-                // VARIANT defaults sometimes sit as a plain string elsewhere.
-                d.get("varValue")
-                    .and_then(|v| v.get("value"))
-                    .and_then(|v| v.get("textValue"))
-                    .and_then(KiwiValue::as_str)
-                    .map(|s| VarValue::String {
-                        value: s.to_owned(),
-                    })
-            })
-            .unwrap_or(VarValue::String {
-                value: String::new(),
-            });
-        let pid = ComponentPropId::new();
-        prop_guid_to_id.insert(def_guid, (cid, pid));
+        let stated = prop_def_chain(&guid, infos).find_map(|(_, info)| info.default.clone());
+        let default = match (&kind, axes.get(&prop_name)) {
+            (ComponentPropKind::Bool, Some(value)) => Some(VarValue::Boolean {
+                value: variant_value_truthy(value),
+            }),
+            (ComponentPropKind::Variant { .. }, Some(value)) => Some(VarValue::String {
+                value: value.clone(),
+            }),
+            (ComponentPropKind::InstanceSwap, _) => stated
+                .as_ref()
+                .and_then(|guid| swap_value(guid, guid_to_component)),
+            _ => stated,
+        }
+        .unwrap_or_else(|| kind.default_value());
+        let id = *prop_ids
+            .entry(prop_def_root(&guid, infos).to_owned())
+            .or_insert_with(ComponentPropId::new);
         out.push(ComponentPropDef {
-            id: pid,
-            name,
+            id,
+            name: prop_name,
             kind,
             formatter: Default::default(),
             default,

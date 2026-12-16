@@ -49,6 +49,7 @@
 
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -129,7 +130,7 @@ fn encode_filename(name: &str) -> String {
 /// recorded as a `<slug>.miss` marker so the network isn't re-probed next run.
 pub(super) fn fetch_google_font(family: &str) -> Option<Vec<u8>> {
     let slug = family_slug(family);
-    if slug.is_empty() {
+    if slug.is_empty() || super::FONT_DOWNLOADS_DISABLED.load(Ordering::Relaxed) {
         return None;
     }
 

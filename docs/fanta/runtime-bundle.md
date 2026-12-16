@@ -47,7 +47,9 @@ from the `Fanta-JS` repository): size first, no debug names, and Skia compiled
 with the same `-Os`. The editor and the headless engine keep the full
 `release` profile and every Skia feature.
 
-`fanta-site` runs the same compiler and wraps the bundle in a static website.
+Both `fanta-compile` and `fanta-site` open the project as Fanta does, images
+linked by path and the project's `fonts/` folder included, and `fanta-site`
+wraps the bundle in a static website.
 The Rust runtime's parity fixture (`playback_fixture`) compiles its input
 natively and prints the bundle it played, so the browser tests in `Fanta-JS`
 replay identical bytes.

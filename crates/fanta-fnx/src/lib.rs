@@ -23,10 +23,12 @@ mod api;
 mod canonicalize;
 mod color;
 mod convert;
+mod fss;
 mod ir;
 mod kind;
 mod model;
 mod parse;
+mod plain;
 mod print;
 mod refs;
 mod source;
@@ -42,10 +44,15 @@ pub use api::{
 };
 pub use canonicalize::{canonicalize_legacy_source, with_module_depth};
 pub use convert::{FnxError, FnxTree, nodes_from_tree, nodes_from_tree_owned, tree_from_nodes};
+pub use fss::{
+    check_styles, derive_from as derive_styles, imports_styles, join as join_styles,
+    split as split_styles, unused_classes, without_styles,
+};
 pub use ir::{ArtifactIr, PreparedStructuralPatch, StructuralNodeChange};
 pub use kind::{ArtifactKind, ImportTarget, artifact_file_names, import_allowed};
 pub use model::{FnxElement, IdEntry, tag_for_type, type_for_tag};
 pub use parse::{parse_doc, parse_doc_with};
+pub use plain::plain_attributes;
 pub use print::{print_doc, print_doc_with};
 pub use refs::{RefTable, desugar_refs, sugar_refs};
 pub use source::{FnxSourceMirror, sidecar_matches_source, source_reference_nodes_with};

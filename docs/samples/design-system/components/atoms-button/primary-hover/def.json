@@ -1,0 +1,35 @@
+{
+  "id": "00000000000000000000000GPE",
+  "name": "Variant=Primary, State=Hover",
+  "props": [
+    {
+      "bindings": [
+        {
+          "path": [
+            "00000000000000000000000HJQ"
+          ],
+          "prop": {
+            "prop": "text_content"
+          }
+        }
+      ],
+      "default": {
+        "kind": "string",
+        "value": "Button"
+      },
+      "id": "00000000000000000000000GSG",
+      "kind": {
+        "kind": "text"
+      },
+      "name": "Label"
+    }
+  ],
+  "root": "00000000000000000000000HJP",
+  "variant_of": {
+    "axis_values": {
+      "State": "Hover",
+      "Variant": "Primary"
+    },
+    "set": "00000000000000000000000GPC"
+  }
+}

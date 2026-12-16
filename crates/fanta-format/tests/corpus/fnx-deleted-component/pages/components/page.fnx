@@ -1,0 +1,9 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function Components() {
+  return (
+    <Frame blend_mode="normal" id="01M8ENVQAAGSGT29NVCBJN9KWZ" name="Components" opacity={1.0} scrollable={false} x={0.0} y={0.0} />
+  );
+}

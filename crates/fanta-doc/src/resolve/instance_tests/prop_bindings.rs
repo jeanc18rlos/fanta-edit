@@ -352,7 +352,7 @@ fn node_text_tokens_use_instance_ancestor_mode_before_layout_without_changing_ma
             text.style.size_px * text.style.line_height,
         )
     };
-    crate::solve_expanded(&mut expanded, &mut measure);
+    crate::solve_expanded(&mut expanded, [false; 2], &mut measure);
     let expanded_label = label_clone(&expanded, label);
     let NodeData::Text(text) = &expanded_label.data else {
         panic!("expanded label");
@@ -496,4 +496,116 @@ fn alias_backed_instance_prop_value_uses_the_active_mode() {
         panic!("text node");
     };
     assert_eq!(text.content, "Dark caption");
+}
+
+#[test]
+fn an_instance_swap_prop_changes_the_bound_nested_instance() {
+    let mut scene = Scene::new();
+    let (mut library, card, card_root, _label) = master(&mut scene);
+    let (placeholder, add) = (ComponentId::new(), ComponentId::new());
+    let mut slots = Vec::new();
+    for _ in 0..2 {
+        let mut slot = CanvasNode::new(NodeData::Instance(instance(placeholder, BTreeMap::new())));
+        slot.parent = Some(card_root);
+        slots.push(slot.id);
+        scene.insert(slot).expect("insert a slot");
+    }
+    let property = ComponentPropId::new();
+    library
+        .defs
+        .get_mut(&card)
+        .expect("the card")
+        .props
+        .push(ComponentPropDef {
+            id: property,
+            name: "Trailing icon".into(),
+            kind: ComponentPropKind::InstanceSwap,
+            formatter: Default::default(),
+            default: VarValue::String {
+                value: placeholder.to_string(),
+            },
+            bindings: vec![PropBindingTarget {
+                path: smallvec![slots[1]],
+                prop: BoundProp::Component,
+            }],
+        });
+    let shown = |values| {
+        let expanded = expand_instance(&scene, &library, &instance(card, values));
+        slots
+            .iter()
+            .map(|slot| match &label_clone(&expanded, *slot).data {
+                NodeData::Instance(nested) => nested.component,
+                other => panic!("an instance, got {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(shown(BTreeMap::new()), [placeholder, placeholder]);
+    let value = |value: String| BTreeMap::from([(property, VarValue::String { value })]);
+    assert_eq!(shown(value(add.to_string())), [placeholder, add]);
+    assert_eq!(
+        shown(value("not a component".into())),
+        [placeholder, placeholder]
+    );
+}
+
+#[test]
+fn a_text_prop_beats_the_text_figma_baked_into_the_instance() {
+    use crate::node::{DerivedOverride, DerivedText};
+    let mut scene = Scene::new();
+    let (mut library, component, _root, label) = master(&mut scene);
+    let property = ComponentPropId::new();
+    library
+        .defs
+        .get_mut(&component)
+        .expect("the component")
+        .props
+        .push(ComponentPropDef {
+            id: property,
+            name: "Label".into(),
+            kind: ComponentPropKind::Text,
+            formatter: Default::default(),
+            default: VarValue::String {
+                value: "Action".into(),
+            },
+            bindings: vec![PropBindingTarget {
+                path: smallvec![label],
+                prop: BoundProp::TextContent,
+            }],
+        });
+    let mut placed = instance(
+        component,
+        BTreeMap::from([(
+            property,
+            VarValue::String {
+                value: "Export".into(),
+            },
+        )]),
+    );
+    placed.derived.push(DerivedOverride {
+        path: smallvec![label],
+        transform: None,
+        size: None,
+        fills: None,
+        path_data: None,
+        stroke_path: None,
+        stroke_weight: None,
+        text: Some(DerivedText {
+            content: Some("Share".into()),
+            font_size: Some(18.0),
+            line_height: None,
+            line_height_auto_percent: None,
+            letter_spacing: None,
+            color: None,
+            weight: None,
+            family: None,
+        }),
+    });
+
+    let expanded = expand_instance(&scene, &library, &placed);
+    let NodeData::Text(text) = &label_clone(&expanded, label).data else {
+        panic!("text node");
+    };
+    assert_eq!(text.content, "Export");
+    assert_eq!(text.style.size_px, 18.0, "the baked layout still applies");
 }

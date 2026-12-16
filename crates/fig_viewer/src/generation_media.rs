@@ -405,6 +405,7 @@ pub(crate) fn add_project_asset(
                 name
             },
             kind,
+            path: None,
         });
     Ok(asset)
 }

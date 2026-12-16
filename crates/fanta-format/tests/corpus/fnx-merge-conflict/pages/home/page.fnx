@@ -1,0 +1,18 @@
+/** @jsxRuntime classic */
+/** @jsx fnxElement */
+import { AiArtifact, Audio, Boolean, Ellipse, Embed, Frame, Image, Instance, Model3D, NodeGraph, Rect, Text, TextPath, Vector, Video } from "../../fnx";
+// @generated fanta source — the design is the source of truth; ids are mirrored in the .ids sidecar
+export default function Home() {
+  return (
+    <Frame blend_mode="normal" id="01M8ENVQA9HV8KK0K1MA07AP9D" name="Home" opacity={1.0} scrollable={false} x={0.0} y={0.0}>
+<<<<<<< HEAD
+      <Rect bindings={{"fill_color": "$Theme/Surface"}} blend_mode="normal" fills={[{"color": fnxColor("#FFFFFF"), "kind": "solid"}]} height={80.0} id="01M8ENVQA948W17WQRFFKKZRDF" name="Card" opacity={1.0} width={120.0} x={0.0} y={0.0} />
+=======
+      <Rect bindings={{"fill_color": "$Theme/Surface"}} blend_mode="normal" fills={[{"color": fnxColor("#FFFFFF"), "kind": "solid"}]} height={80.0} id="01M8ENVQA948W17WQRFFKKZRDF" name="Card (theirs)" opacity={1.0} width={120.0} x={0.0} y={0.0} />
+>>>>>>> feature
+      <Text align="left" blend_mode="normal" content="Hello" id="01M8ENVQA9CJGH7JSEJQ151V6Q" local_size={[100.0, 20.0]} name="Label" opacity={1.0} style={{"color": fnxColor("#000000"), "font_family": "Inter", "italic": false, "letter_spacing": 0.0, "line_height": 1.2, "size_px": 16.0, "weight": 400}} vertical_align="top" x={140.0} y={0.0} />
+      <Instance blend_mode="normal" component="Chip" id="01M8ENVQAA2K6ZEV58E79KQ8DQ" local_size={[48.0, 24.0]} name="Chip instance" opacity={1.0} x={320.0} y={0.0} />
+      <Rect blend_mode="normal" fills={[{"asset": "0X6SXEJG4PG4W3DDMS3N251J39", "kind": "image", "mode": "fill"}]} height={40.0} id="01M8ENVQAAQ6DQBZZQ887H1YHA" name="Photo" opacity={1.0} width={40.0} x={260.0} y={0.0} />
+    </Frame>
+  );
+}

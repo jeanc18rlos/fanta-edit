@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license = "Apache-2.0"
-description = "Project export for the web: fanta-compile writes the runtime bundle fanta-runtime loads, and fanta-site wraps it in a static website with one read-only page per design page."
+description = "Project export for the web: fanta-compile writes the runtime bundle fanta-runtime loads, fanta-site wraps it in a static website with one read-only page per design page, and fanta-codegen writes React components with the engine's golden renders."
 
 [lib]
 path = "src/site.rs"
@@ -18,9 +18,14 @@ path = "src/main.rs"
 name = "fanta-compile"
 path = "src/compile_main.rs"
 
+[[bin]]
+name = "fanta-codegen"
+path = "src/codegen_main.rs"
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+fanta-codegen.workspace = true
 fanta-doc.workspace = true
 fanta-format.workspace = true
 fanta-headless.workspace = true
@@ -34,6 +39,7 @@ thiserror.workspace = true
 unicode-normalization = "0.1"
 
 [dev-dependencies]
+image.workspace = true
 tempfile.workspace = true
 
 [lints]

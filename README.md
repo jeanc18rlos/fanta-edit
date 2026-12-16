@@ -2,9 +2,11 @@
 
 **Your design is source.** Fanta is a native macOS design editor. Import a
 `.fig`, create a design, or open a Fanta project folder. Canvas changes save as
-readable web files — SVG, CSS and JSON — alongside the project's assets, so you
-can inspect changes with Git, open `index.html` in a browser, and edit the same
-design through the Code workspace or an agent.
+readable FNX source and JSON alongside the project's assets, so you can inspect
+changes with Git and edit the same design through the Code workspace or an
+agent. Web files (SVG, CSS and a browser viewer) are an export, written to a
+folder outside the project or to its git-ignored `exports/`, and never read
+back as source.
 
 The **Fanta 1.0.0 Public Alpha** distribution targets Apple Silicon Macs.
 The final Build45 package is Developer ID signed, Apple-notarized and stapled;
@@ -44,9 +46,8 @@ original dates and build identities.
    [`.fig`](docs/samples/Fanta-Launch-Card.fig). Keep the original file: edits save
    into a separate Fanta project folder.
 2. Change one layer on the canvas. Use Undo and Redo to inspect the result.
-3. Open **Code** to see the corresponding source. The Code workspace shows each
-   design's SVG and edits managed JSON (and legacy FNX) in saved projects. Save
-   a valid draft to update the canvas.
+3. Open **Code** to see the corresponding FNX. The Code workspace edits FNX and
+   managed JSON in saved projects. Save a valid draft to update the canvas.
 4. Use **Review Changes** to inspect the Git diff, then save, close and reopen the
    project. Keep its manifest, source, identity sidecars and assets together.
 5. Export a selection as PNG and open the resulting image.
@@ -94,6 +95,18 @@ for exact tool names and a bounded first task.
 Without the app, the same 15 tools run headlessly: `fanta-mcp <project-dir>`
 (built with `cargo build -p fanta-mcp`) serves them over stdio straight from the
 project directory, saving each edit to disk.
+
+## From design to code
+
+The current source, not yet the Public Alpha build, takes a design further.
+**Design › Export Website…** writes a static website that plays the prototype
+and its motion and asks visitors for a password. **Design › Export Code…**
+writes React components with a theme from the design's variables, Storybook
+stories and tests that compare the code with the engine's render of every
+story, and the same as a React Native app with Expo. Both are exports
+written into the project's git-ignored `exports/`: the FNX stays the source.
+Run the generated code in the app's terminal (**View › Terminal**). See
+[From design to code](docs/fanta/design-to-code.md).
 
 ## Build from source
 

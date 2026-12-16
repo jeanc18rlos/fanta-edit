@@ -334,7 +334,6 @@ pub fn fig_to_doc(fig: &FigDocument) -> FigResult<(Doc, MapReport, HashMap<Asset
             &mut doc,
             &mut report,
             page,
-            &page_ids,
             &pending_components,
             &pending_sets,
         )?;
@@ -356,6 +355,9 @@ pub fn fig_to_doc(fig: &FigDocument) -> FigResult<(Doc, MapReport, HashMap<Asset
         &pending_components,
         &pending_sets,
         &pending_instances,
+        &prop_def_infos,
+        &node_prop_refs,
+        &guid_to_node,
     );
     // Populate each instance's typed `prop_values` from its
     // `componentPropAssignments`, keyed by the prop schema we just built. This is
@@ -365,7 +367,8 @@ pub fn fig_to_doc(fig: &FigDocument) -> FigResult<(Doc, MapReport, HashMap<Asset
         &mut doc,
         &mut report,
         &pending_instance_overrides,
-        &component_maps.prop_guid_to_id,
+        &component_maps,
+        &prop_def_infos,
     );
     // Instance overrides (text/fill/visibility/swap) — resolves each instance's
     // symbolOverrides + componentPropAssignments to def-local override paths
@@ -666,47 +669,36 @@ fn relocate_masters(
     doc: &mut Doc,
     report: &mut MapReport,
     page: NodeId,
-    page_ids: &[NodeId],
     pending_components: &[PendingComponent<'_>],
     pending_sets: &[PendingSet],
 ) -> FigResult<()> {
-    let page_set: HashSet<NodeId> = page_ids.iter().copied().collect();
-    let master_roots: HashSet<NodeId> = pending_sets
-        .iter()
-        .map(|ps| ps.root)
-        .chain(pending_components.iter().map(|pc| pc.root))
-        .collect();
     for ps in pending_sets {
-        relocate_master(doc, report, ps.root, page, &page_set, &master_roots)?;
+        relocate_master(doc, report, ps.root, page)?;
     }
     for pc in pending_components {
-        relocate_master(doc, report, pc.root, page, &page_set, &master_roots)?;
+        relocate_master(doc, report, pc.root, page)?;
     }
     Ok(())
 }
 
-/// Relocate one detached master `root` under the Components `page`, unless it is
-/// already there or visible on a Figma canvas (left in place and counted as
+/// Relocate one detached master `root` under the Components `page`. A master
+/// with a parent is already there, moved with its set, or sits in design
+/// content or in a set on a Figma canvas, and stays (counted as
 /// `masters_kept_in_place`).
 fn relocate_master(
     doc: &mut Doc,
     report: &mut MapReport,
     root: NodeId,
     page: NodeId,
-    page_set: &HashSet<NodeId>,
-    master_roots: &HashSet<NodeId>,
 ) -> FigResult<()> {
     let scene = &mut doc.scene;
-    // Don't relocate a node already living under the Components page (e.g. a
-    // variant member whose set root we just moved).
-    let is_under_components = scene.ancestors_of(root).any(|a| a.id == page);
-    if scene.get(root).is_none() || is_under_components {
+    let Some(master) = scene.get(root) else {
         return Ok(());
-    }
-    if !is_library_master(root, page, page_set, master_roots, scene) {
-        // Embedded in design content — leave it in place so it renders where the
-        // designer put it (Figma fidelity).
-        report.masters_kept_in_place += 1;
+    };
+    if master.parent.is_some() {
+        if !scene.ancestors_of(root).any(|ancestor| ancestor.id == page) {
+            report.masters_kept_in_place += 1;
+        }
         return Ok(());
     }
     let idx = scene.next_child_index(Some(page));
@@ -714,32 +706,6 @@ fn relocate_master(
         .set_parent(root, Some(page), idx)
         .map_err(|e| FigError::Mapping(e.to_string()))?;
     Ok(())
-}
-
-/// Whether a master `root` is detached library data (relocate to the Components
-/// page) rather than visible Figma-canvas content (render in place).
-/// `master_roots` is every component master and set root.
-fn is_library_master(
-    root: NodeId,
-    page: NodeId,
-    page_set: &HashSet<NodeId>,
-    master_roots: &HashSet<NodeId>,
-    scene: &fanta_doc::scene::Scene,
-) -> bool {
-    // The master's immediate scene parent. `None` means it is a detached root,
-    // so keep it off regular root rendering. A visible CANVAS page parent means
-    // Figma renders it on that page, so keep it in place. Another master
-    // container parent is relocated with its container.
-    let Some(parent) = scene.get(root).and_then(|n| n.parent) else {
-        return true;
-    };
-    if parent == page {
-        return true;
-    }
-    if page_set.contains(&parent) {
-        return false;
-    }
-    master_roots.contains(&parent)
 }
 
 /// The side-table material collected during pass 1, resolved and applied after
@@ -837,39 +803,20 @@ fn collect_typed_side_tables<'a>(
     change: &'a KiwiValue,
 ) {
     match type_name {
-        "SYMBOL" => {
-            if is_state_group(change) {
-                pending.sets.push(PendingSet {
-                    guid: guid.to_owned(),
-                    root: id,
-                    name: node_name(change),
-                });
-            } else {
-                let name = node_name(change);
-                // A non-state-group SYMBOL whose name carries `Axis=Value` pairs is
-                // a component-set variant member; remember it for the in-place
-                // placeholder-hiding pass.
-                if name.contains('=') {
-                    pending.variant_masters.push((id, name.clone()));
-                }
-                pending.components.push(PendingComponent {
-                    guid: guid.to_owned(),
-                    root: id,
-                    name,
-                    prop_defs: read_prop_defs_raw(change),
-                });
-            }
-            report.components += if is_state_group(change) { 0 } else { 1 };
-        }
-        "COMPONENT_SET" => {
+        "COMPONENT_SET" | "FRAME" | "SYMBOL"
+            if type_name == "COMPONENT_SET" || is_state_group(change) =>
+        {
             pending.sets.push(PendingSet {
                 guid: guid.to_owned(),
                 root: id,
                 name: node_name(change),
             });
         }
-        "COMPONENT" => {
+        "COMPONENT" | "SYMBOL" => {
             let name = node_name(change);
+            // A master whose name carries `Axis=Value` pairs is a component-set
+            // variant member; remember it for the in-place placeholder-hiding
+            // pass.
             if name.contains('=') {
                 pending.variant_masters.push((id, name.clone()));
             }

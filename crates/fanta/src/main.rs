@@ -1496,7 +1496,6 @@ fn hide_unshipped_actions_from_command_palette(cx: &mut App) {
         "task",
         // `terminal: toggle vi mode` is what a search for "vim" still matches.
         "terminal",
-        "terminal_panel",
         "toolchain",
         "vim",
         "wsl",
@@ -1525,7 +1524,6 @@ fn hide_unshipped_actions_from_command_palette(cx: &mut App) {
             TypeId::of::<workspace::NewFileSplitHorizontal>(),
             TypeId::of::<workspace::NewFileSplitVertical>(),
             TypeId::of::<workspace::pane::RevealInProjectPanel>(),
-            TypeId::of::<workspace::NewTerminal>(),
             TypeId::of::<workspace::NewCenterTerminal>(),
             // Both of these write a `.fanta/settings.json` into the open project,
             // which permanently disqualifies it from the design-project auto-trust

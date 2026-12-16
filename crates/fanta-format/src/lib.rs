@@ -73,14 +73,16 @@ pub use migrate::migrate;
 #[cfg(feature = "native")]
 pub use project::session;
 pub use project::{
-    DESIGN_UNAVAILABLE, DIAGNOSTIC_CODES, LOAD_OMITTED_GEOMETRY, SourceDiagnostic, SourceSeverity,
+    ASSET_DAMAGED, DESIGN_UNAVAILABLE, DIAGNOSTIC_CODES, FONT_SUBSTITUTED, LOAD_OMITTED_GEOMETRY,
+    SourceDiagnostic, SourceSeverity,
     ArtifactAddress, ArtifactMerge, DocMerge, FormatCapabilities, JsonPathSegment, NodeMapEdition,
     PresenceValue,
     ProjectManifest, ProjectWriteCache, PropertyConflict, ScopedDesign, WebDesignReport,
     WebProjection, WebRaster, WebReport, WebRenderSource, WriteReport,
-    asset_id_for_bytes, canonicalize_legacy_source, emit_web_project_tree,
-    is_project_managed_path, merge_artifact,
-    merge_docs, read_project_files, web_project_files,
+    asset_id_for_bytes, canonicalize_legacy_source, css_blend_mode, css_color,
+    emit_web_project_tree, in_parallel, is_project_managed_path, is_web_storage_file, list_folders,
+    merge_artifact,
+    merge_docs, number, read_project_files, slugify, web_project_files,
 };
 #[cfg(feature = "native")]
 pub use project::{
@@ -93,13 +95,16 @@ pub use project::{
     SourceProposalOutcome, SourceRebuildReason, SourceSync, WorkspaceDirty,
     WorkspaceDiskSnapshot, WorkspaceIr, WorkspaceSession, WorkspaceSharedState,
     apply_project_json_edit, apply_project_source_edit, check_project, findings_json, history,
-    apply_project_source_edit_with_diagnostics, artifact_op_impact, component_id_of_dir,
+    apply_project_json_edit_with_diagnostics, apply_project_source_edit_with_diagnostics,
+    artifact_op_impact, component_id_of_dir,
     ensure_project_editor_support, export_fant_snapshot, hash_file_set, import_fant_snapshot,
     is_project_dir, locate_master_source, locate_page_source, page_id_of_dir,
     page_scope_of_source, projected_design_dirs, read_motion_dual, read_project_tree,
     read_project_tree_with_warnings, scaffold_project_tree, stage_new_project_tree,
     synthesize_workspace_fnx, upgrade_project, validate_project_json_edit,
-    validate_project_source_edit, validate_project_source_edit_with_diagnostics,
-    write_artifact_files, write_legacy_project_tree, write_legacy_project_tree_checked,
-    write_project_tree, write_project_tree_cached, write_web_project_tree,
+    validate_project_json_edit_with_diagnostics, validate_project_source_edit,
+    validate_project_source_edit_with_diagnostics,
+    write_artifact_files, write_project_tree, write_project_tree_checked,
+    write_project_tree_with_warnings, write_project_tree_cached,
+    write_web_project_tree,
 };

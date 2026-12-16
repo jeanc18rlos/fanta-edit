@@ -39,7 +39,10 @@
 //! 4. **Opt-in external font directories** from `FANTA_FONT_DIRS`, registered by
 //!    their embedded family names. This lets a fidelity run point at local fonts
 //!    that are not installed system-wide, for example an exact `Source Sans Pro`
-//!    copy used by an imported `.fig`.
+//!    copy used by an imported `.fig`. The `fonts/` folder of an open project is
+//!    registered by family name too, for every resolver in the process while
+//!    the project is open ([`register_project_fonts`]), or read for the text
+//!    of one engine alone ([`ProjectFonts::read`]).
 //! 5. **A known-proprietary → open substitute** for families we can't legally
 //!    obtain. **Adobe Clean → Source Sans 3**, **Adobe Clean Serif → Source
 //!    Serif 4**, **Adobe Clean / monospace code → Source Code Pro**. These are
@@ -57,10 +60,11 @@
 //! system fonts). The same list is used for measurement and painting, so layout
 //! geometry never disagrees with what's drawn.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 mod bundled;
 #[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
 mod download;
-#[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
 mod external;
 mod generic;
 mod resolver;
@@ -70,6 +74,7 @@ pub use bundled::{
     INTER_FAMILY, SOURCE_CODE_FAMILY, SOURCE_SANS_FAMILY, SOURCE_SERIF_FAMILY,
     bundled_family_names, bundled_font_files, bundled_preview_bytes,
 };
+pub use external::{ProjectFontReport, ProjectFonts, read_project_fonts, register_project_fonts};
 pub use generic::GenericFamily;
 pub use resolver::{
     FontCoverageError, FontGenerationObserver, FontRegistration, FontRegistrationError,
@@ -77,9 +82,20 @@ pub use resolver::{
 };
 pub use substitute::{ADOBE_CLEAN_SANS_METRIC_RATIO, ADOBE_CLEAN_SERIF_METRIC_RATIO};
 
+static FONT_DOWNLOADS_DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// Stop this process, for good, from downloading fonts and from using the
+/// faces earlier downloads cached, so text resolves only to faces the machine
+/// and the open projects hold. A tool run with `--offline` calls this before
+/// it opens a project, whose open lays text out.
+pub fn disable_font_downloads() {
+    FONT_DOWNLOADS_DISABLED.store(true, Ordering::Relaxed);
+}
+
 /// The open-licensed face the resolver would download for `family`, served
-/// from the shared disk cache when present. `None` offline or when the font
-/// bank does not carry the family.
+/// from the shared disk cache when present. `None` offline, after
+/// [`disable_font_downloads`], or when the font bank does not carry the
+/// family.
 #[cfg(all(feature = "native-fonts", not(target_os = "emscripten")))]
 pub fn fetch_downloadable_font(family: &str) -> Option<Vec<u8>> {
     download::fetch_google_font(family)

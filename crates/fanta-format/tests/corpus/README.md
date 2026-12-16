@@ -22,11 +22,20 @@ cargo run -p fanta-format --bin fanta-check -- crates/fanta-format/tests/corpus/
 | `missing-token` | `var()` naming a token no variable produces |
 | `deleted-component` | A component's folder deleted while an instance remains |
 | `missing-asset` | An image file deleted while the index lists it |
+| `fnx-pristine` | None, in FNX storage |
+| `fnx-merge-conflict` | Conflict markers left in a page's `page.fnx` |
+| `fnx-syntax-error` | An attribute value in `page.fnx` left without its quotes |
+| `fnx-added-element` | An element added to `page.fnx` without an `id`; the load gives it one |
+| `fnx-deleted-component` | A component's folder deleted while an instance names it |
+| `fnx-missing-asset` | An image file deleted while the index lists it, in FNX storage |
+
+The `fnx-` cases store their designs as FNX source, the others as web files.
 
 Repairable from the files alone: `renamed-id`, `pasted-element`,
-`merge-conflict`, `missing-token` and `resaved-by-vector-app`. The four
-deletion cases need the deleted file from a snapshot or a commit, and the
-corpus folders carry no history.
+`merge-conflict`, `missing-token`, `resaved-by-vector-app`,
+`fnx-merge-conflict` and `fnx-syntax-error`. The deletion cases need the
+deleted file from a snapshot or a commit, and the corpus folders carry no
+history.
 
 `reformatted` and `resaved-by-vector-app` are written by the generator, not
 by running a formatter or a vector application.

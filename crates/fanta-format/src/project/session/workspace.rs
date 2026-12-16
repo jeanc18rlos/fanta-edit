@@ -233,9 +233,10 @@ pub struct WorkspaceSession {
     pub workspace_ir: super::workspace_fnx::WorkspaceIr,
     /// Motion dual-read index (singleton or artifact stubs).
     pub motion: super::motion::MotionIndex,
-    /// Loader diagnostics from the open that produced this session: hand
-    /// edits in a web-storage projection that could not be kept (R7). The
-    /// next save carries them into `report.json`.
+    /// Loader findings from the open that produced this session (spec 0009
+    /// R2): what the load could not read or keep. A save is given them to
+    /// keep the files they name, such as a design left out or a damaged
+    /// asset, and writes none of them into the project.
     pub open_warnings: Vec<SourceDiagnostic>,
 }
 
@@ -448,11 +449,16 @@ impl WorkspaceSession {
                 .collect::<Result<Vec<_>, SessionError>>()?;
             components.defs.sets = serde_json::from_value(merge_set_files(&set_files)?)
                 .map_err(|error| SessionError::other(format!("bad component sets: {error}")))?;
+            let component_dirs: Vec<PathBuf> = scanned
+                .component_dirs
+                .into_iter()
+                .filter(|entry| !unavailable.contains(entry))
+                .collect();
+            let headers = crate::project::in_parallel(&component_dirs, |entry| {
+                read_json_file(&entry.join(DEF_JSON))
+            });
             let mut candidates = Vec::new();
-            for entry in scanned.component_dirs {
-                if unavailable.contains(&entry) {
-                    continue;
-                }
+            for (entry, header) in component_dirs.into_iter().zip(headers) {
                 let slug = entry
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -463,7 +469,7 @@ impl WorkspaceSession {
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|_| PathBuf::from(COMPONENTS_DIR).join(&slug));
                 let def_path = entry.join(DEF_JSON);
-                let mut def_value: Value = read_json_file(&def_path)?;
+                let mut def_value = header?;
                 let id_from_header = def_value.get("id").and_then(Value::as_str).is_some();
                 let cid = if let Some(id) = def_value.get("id").and_then(Value::as_str) {
                     id_from_key::<ComponentId>(id).map_err(|error| {
@@ -784,8 +790,10 @@ impl WorkspaceSession {
                             matches!(
                                 name.as_str(),
                                 "page.fnx"
+                                    | "page.fss"
                                     | "page.ids.json"
                                     | "master.fnx"
+                                    | "master.fss"
                                     | "master.ids.json"
                                     | "page.svg"
                                     | "master.svg"
@@ -923,7 +931,10 @@ impl WorkspaceSession {
                 return Ok(None);
             };
             if !indexed.source_identity_verified
-                || indexed.files.len() != artifact_file_names(meta.kind).len()
+                || artifact_file_names(meta.kind)
+                    .iter()
+                    .any(|name| !name.ends_with(".fss") && !indexed.files.contains_key(*name))
+                || indexed.files.len() > artifact_file_names(meta.kind).len()
                 || indexed.files.get(header_name).copied()
                     != Some(sha256_bytes(&json_bytes(&expected_artifact_header(
                         baseline, id,
@@ -980,6 +991,14 @@ impl WorkspaceSession {
             let header = json_bytes(&expected_artifact_header(document, id)?)?;
             let (mut projected, identity) = session.project_files_with_identity()?;
             let names = artifact_file_names(session.kind);
+            // Only the writer of the whole tree removes a stylesheet.
+            if self.file_hash_index.get(id).is_some_and(|indexed| {
+                indexed.files.keys().any(|name| {
+                    name.ends_with(".fss") && !projected.iter().any(|(kept, _)| kept == name)
+                })
+            }) {
+                return Ok(None);
+            }
             for (name, bytes) in &mut projected {
                 if name == names.last().copied().unwrap_or("") {
                     *bytes = header.clone();
@@ -1144,7 +1163,7 @@ impl WorkspaceSession {
                 )));
             }
             session.synchronize_retained_source_with_scene()?;
-            let files = session.project_to_files()?;
+            let files = session.project_to_joined_files()?;
             let source = files
                 .iter()
                 .find(|(name, _)| name == source_name)
@@ -1204,7 +1223,7 @@ impl WorkspaceSession {
             let projected = if let Some(session) = self.open.get_mut(id) {
                 session.synchronize_retained_source_with_scene()?;
                 if matches!(session.state, ArtifactDirty::DirtyCanvas) {
-                    let files = session.project_to_files()?;
+                    let files = session.project_to_joined_files()?;
                     let source = files
                         .iter()
                         .find(|(name, _)| name == source_name)
@@ -1245,7 +1264,13 @@ impl WorkspaceSession {
                     }
                     Ok(bytes)
                 };
-                let source = read_indexed(source_name)?;
+                let mut files = vec![(source_name.to_owned(), read_indexed(source_name)?)];
+                if let Some(styles) = crate::project::styles::styles_name(source_name)
+                    && expected.contains_key(styles)
+                {
+                    files.push((styles.to_owned(), read_indexed(styles)?));
+                }
+                let source = super::artifact::design_text(&files, source_name)?.into_bytes();
                 let ids = if expected.contains_key(ids_name) {
                     Some(read_indexed(ids_name)?)
                 } else {
@@ -1455,13 +1480,8 @@ impl WorkspaceSession {
             };
             let current = read_indexed_file_set(&self.root.join(projected_dir), meta.kind)?;
             if vocabulary_changed {
-                let source = current
-                    .iter()
-                    .find(|(name, _)| name == source_name)
-                    .map(|(_, bytes)| bytes.as_slice())
-                    .ok_or_else(|| {
-                        SessionError::InvalidSource("written source is absent".into())
-                    })?;
+                let source = super::artifact::design_text(&current, source_name)?;
+                let source = source.as_bytes();
                 let sidecar = current
                     .iter()
                     .find(|(name, _)| name == ids_name)
@@ -1484,7 +1504,12 @@ impl WorkspaceSession {
             }
             if let Some((source, ids)) = source_overrides.get(projected_dir) {
                 let source = crate::project::write::placed_source(projected_dir, source);
-                for (name, expected) in [(source_name, &source), (ids_name, ids)] {
+                let (source, styles) = crate::project::styles::separated(source_name, source)?;
+                let styles = crate::project::styles::styles_name(source_name)
+                    .zip(styles.as_ref());
+                for (name, expected) in
+                    [(source_name, &source), (ids_name, ids)].into_iter().chain(styles)
+                {
                     if current
                         .iter()
                         .find(|(file_name, _)| file_name == name)
@@ -1495,7 +1520,9 @@ impl WorkspaceSession {
                     }
                 }
             } else {
-                for name in [source_name, ids_name] {
+                let styles = crate::project::styles::styles_name(source_name)
+                    .filter(|name| file_hashes.files.contains_key(*name));
+                for name in [source_name, ids_name].into_iter().chain(styles) {
                     let path = projected_dir.join(name);
                     let expected = written_hashes.get(&path).copied().or_else(|| {
                         self.file_hash_index
@@ -2753,17 +2780,15 @@ fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
 fn design_source_identity_is_current(files: &[(String, Vec<u8>)]) -> bool {
     let source = files
         .iter()
-        .find(|(name, _)| name == "page.fnx" || name == "master.fnx");
+        .find(|(name, _)| name == "page.fnx" || name == "master.fnx")
+        .map(|(name, _)| super::artifact::design_text(files, name));
     let ids = files
         .iter()
         .find(|(name, _)| name == "page.ids.json" || name == "master.ids.json");
-    let Some((_, source)) = source else {
+    let Some(Ok(source)) = source else {
         return false;
     };
     let Some((_, ids)) = ids else {
-        return false;
-    };
-    let Ok(source) = std::str::from_utf8(source) else {
         return false;
     };
     let Ok(sidecar) = serde_json::from_slice::<fanta_fnx::FnxSidecar>(ids) else {
@@ -2777,7 +2802,7 @@ fn design_source_identity_is_current(files: &[(String, Vec<u8>)]) -> bool {
         .as_ref()
         .is_none_or(|parent| id_from_key::<fanta_doc::NodeId>(parent).is_ok())
         && matches!(
-            fanta_fnx::sidecar_matches_source(source, &sidecar),
+            fanta_fnx::sidecar_matches_source(&source, &sidecar),
             Ok(true)
         )
 }
@@ -3165,7 +3190,7 @@ mod tests {
             )))
             .expect("page");
         document.add_page(page);
-        crate::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())
+        crate::write_project_tree(directory.path(), &document, &BTreeMap::new())
             .expect("project files");
         let mut workspace = WorkspaceSession::open(directory.path()).expect("workspace");
         let artifact = ArtifactId::Page(page);
@@ -3242,7 +3267,7 @@ mod tests {
                 fanta_doc::ComponentDef::new(component, root, format!("Master {position:04}")),
             );
         }
-        crate::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        crate::write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         let fresh = WorkspaceSession::open(directory.path())?;
         assert!(fresh.open.is_empty());
         assert_eq!(fresh.components.defs, document.components);
@@ -3353,7 +3378,7 @@ mod tests {
         let document = fanta_doc::Doc::new();
         let asset = fanta_doc::AssetId::new();
         let bytes = b"\x89PNG\r\n\x1a\nexact loaded asset".to_vec();
-        crate::write_legacy_project_tree(
+        crate::write_project_tree(
             directory.path(),
             &document,
             &BTreeMap::from([(asset, bytes.clone())]),
@@ -3401,7 +3426,7 @@ mod tests {
         child.name = "Authored child".into();
         child.parent = Some(page);
         let child_id = document.scene.insert(child)?;
-        crate::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())?;
+        crate::write_project_tree(directory.path(), &document, &BTreeMap::new())?;
         let root = directory.path().canonicalize()?;
         let first = WorkspaceSession::open(&root)?;
         let original_dir = root.join(
@@ -3505,11 +3530,19 @@ mod tests {
             let changed = source.replacen("<Frame", &format!("<Frame {attribute}"), 1);
             assert_ne!(changed, source);
             std::fs::write(&source_path, changed)?;
-            let expected = crate::read_project_tree(&root).expect_err("invalid attribute");
-            let actual = WorkspaceSession::open_project_document(&root)
-                .err()
-                .ok_or("invalid attribute must fail combined load")?;
-            assert_eq!(actual.to_string(), expected.to_string());
+            crate::read_project_tree(&root).expect_err("invalid attribute");
+            // Spec 0015 R13: the combined load leaves the page out and says
+            // why, instead of refusing the whole project.
+            let (left_out, _, session) = WorkspaceSession::open_project_document(&root)?;
+            assert!(left_out.pages().is_empty(), "{attribute}");
+            assert!(
+                session.open_warnings.iter().any(|finding| {
+                    finding.code == crate::project::diagnostic::PARSE_FNX
+                        && finding.file.as_deref() == Some("pages/_authored/page.fnx")
+                }),
+                "{attribute}: {:?}",
+                session.open_warnings
+            );
         }
         std::fs::write(&source_path, &source)?;
         let (loaded, _, final_session) = WorkspaceSession::open_project_document(&root)?;
@@ -3584,7 +3617,7 @@ mod tests {
                     component,
                     fanta_doc::ComponentDef::new(component, master, "Master"),
                 );
-                crate::write_legacy_project_tree(directory.path(), &document, &BTreeMap::new())
+                crate::write_project_tree(directory.path(), &document, &BTreeMap::new())
                     .expect("initial project");
                 let (mut document, _) =
                     crate::read_project_tree(directory.path()).expect("project");

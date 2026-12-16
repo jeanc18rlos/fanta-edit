@@ -40,20 +40,23 @@ represent. Trigger inputs and a state-machine view are deferred.
 
 Draw includes joining, closing and simplifying vector paths, segment bending,
 path reversal, breaking at an anchor and curved-anchor deletion. The
-[website exporter](website-export.md) packages a saved design with an explicitly
-supplied Fanta-JS runtime. Signed updates have settings, menu and About controls;
-release setup and end-to-end installation still require a published signed feed.
+[website exporter](website-export.md) writes a saved design as a static website
+that shows every page and plays the prototype and its motion clips, using a
+`fanta-runtime` build from Fanta-JS; with `--basic-auth` the site asks for a
+password on Vercel, Cloudflare Pages, Netlify or a local preview. Signed
+updates have settings, menu and About controls; release setup and end-to-end
+installation still require a published signed feed.
 These source additions have not been exercised in the installed app.
 
 ## Projects, pages and source
 
 Create a design from **New Design**, open a Fanta project folder, or import a
-`.fig` file or `.fant` snapshot. A saved project contains `fanta.json`, one SVG
-plus a stylesheet and a `nodes.json` record file per page and component
-master, a root `design.css` that imports each stylesheet and holds
-project-wide rules, a browser viewer, metadata and assets (spec 0007). A legacy
-project with FNX source and identity sidecars opens unchanged and converts to
-the web layout on its first save. See
+`.fig` file or `.fant` snapshot. A saved project contains `fanta.json`, page and
+component FNX source, identity sidecars, metadata and assets (spec 0015). Images
+can be linked by their path in the project, and font files in `fonts/` load
+with the project. A project an earlier build saved as web files (SVG, CSS and
+`nodes.json`) opens unchanged and converts to FNX on its next save. Web files
+are an export written outside the project (`fanta-site --plain`). See
 [project-schema.md](project-schema.md) for the layout.
 
 Keep the manifest, source files and referenced assets together when
@@ -191,12 +194,10 @@ conflicts, but cannot make a concurrent external write and rename atomic; see
   All, OS-error Discard and cold recovery are not covered by that route. These
   internal QA results do not establish fa47 or shipping acceptance. See the
   [current scoped results](../alpha/CAPABILITY_COVERAGE.md#current-fa47-hosted-results-and-build44-native-samples--11-october).
-- The **Code** workspace shows each design's SVG source and edits managed JSON
-  (and, in legacy projects, FNX), and lists the
+- The **Code** workspace edits FNX and supported JSON sources, and lists the
   project's `doc/variables.json` (editable) and `fanta.json`
   (read-only) beside the page pair; opening it from Variables shows
-  `variables.json`. SVG buffers have no in-app save path yet; external edits
-  reconcile at reload. Saving valid
+  `variables.json`. Saving valid
   source updates the canvas; invalid drafts preserve the last valid file and
   scene. Multi-buffer Save is sequential, not atomic: in a bounded build39 check,
   valid FNX was saved before a second invalid JSON draft was rejected. Cancel
@@ -245,6 +246,10 @@ conflicts, but cannot make a concurrent external write and rename atomic; see
 - Review Changes and the Git commit/sync surfaces operate on the design
   project. Bundled Git and distribution-specific restrictions are covered by
   the separate release workflow.
+- **View › Terminal**, **terminal panel: toggle** in the command palette or
+  `` ctrl-` `` opens a shell in the bottom dock, started in the project folder,
+  so project commands run beside the design. The Mac App Store build has no
+  terminal.
 
 Representative native checks cover large-project image edits, scoped layout,
 source Find and Undo/Redo, invalid-draft recovery, prototype interaction removal,
@@ -569,8 +574,8 @@ editing its text and more. The lock button in the canvas controls switches the
 window to Fill mode, where the canvas, Delete, Duplicate, text editing and the
 Design inspector's edits keep to those rules; arranging or transforming a
 multi-selection, variable bindings and grouping do not check them yet. Rules
-are set in source (the node record's `editing` field in `nodes.json`, or
-legacy FNX `editing={{…}}`) or through `fanta-api`; the inspector
+are set in source (FNX `editing={{…}}` on the element) or through
+`fanta-api`; the inspector
 does not show them yet.
 
 Bound solid fills show their resolved mode color and variable name in the
@@ -584,8 +589,8 @@ toggling and the resolved picker, Detach/Undo and strict restart. See the
 [coverage report](../alpha/CAPABILITY_COVERAGE.md) for exact builds and limits.
 
 Implementation: [component actions](../../crates/fig_viewer/src/component_actions.rs),
-[component properties](../../crates/fig_viewer/src/component_properties.rs),
-[variants](../../crates/fig_viewer/src/variant_sets.rs), and
+[component properties](../../crates/fanta-headless/src/component_properties.rs),
+[variants](../../crates/fanta-headless/src/variant_sets.rs), and
 [variables](../../crates/fig_viewer/src/variables_workspace.rs).
 
 ## Motion, prototypes and design review
@@ -673,6 +678,22 @@ its full image; this does not establish clipped parent-frame export. General
 JPEG fidelity, advanced effects and broader batches remain format-specific
 checks, and higher quality can increase file size.
 
+**Design › Export Website…** and **Design › Export Code…** write the design
+open on the canvas, unsaved edits included, into the project's git-ignored
+`exports/`. Export Website writes a [website](website-export.md) that shows
+every page, plays the prototype and its motion, and asks visitors for a
+password on Vercel, Cloudflare Pages, Netlify (adapters not yet deployed) or
+a local preview; until spec 0018 Q1 is decided it needs a `fanta-runtime`
+build named by `FANTA_RUNTIME_DIR`. Export Code writes a React package for
+the web and a React Native package with Expo: a Tailwind theme from the
+design's variables and modes, components by atomic level, screens, Storybook
+stories, the engine's golden render of every story and tests that compare
+the code with those renders. Its notice's **Open in Terminal** opens a shell
+in `exports/code/`. `fanta-codegen` writes the same from the command line. A
+rerun keeps the files edited since the last one. See
+[from design to code](design-to-code.md). Mounted app tests cover both
+actions; no installed build has run them.
+
 The built-in designer can inspect/edit the canvas, use project `fanta.md`
 instructions, prepare design assets, follow source edits and report agent
 activity. Plan/Review and editing modes have distinct write permissions. See
@@ -751,6 +772,8 @@ unchanged and the balance remained 338. Cold import restoration and other models
 remain unverified.
 
 Implementation: [export](../../crates/fig_viewer/src/export.rs),
+[website and code exports](../../crates/fanta/src/fanta/design_exports.rs),
+[code generator](../../crates/fanta-codegen/src/fanta_codegen.rs),
 [agent operations](../../crates/fig_viewer/src/agent_surface.rs),
 [live MCP tools](../../crates/fig_viewer/src/live_mcp.rs),
 [generation workspace](../../crates/fig_viewer/src/generation_workspace.rs), and

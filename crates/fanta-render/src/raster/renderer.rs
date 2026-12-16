@@ -395,6 +395,9 @@ pub(crate) struct InstanceCacheKey {
     /// an enclosing frame changes that mode without touching the variables,
     /// the modes, or the instance node itself.
     pub(crate) mode_pins: u64,
+    /// The instance's `filled_axes`: its parent's layout decides them, and can
+    /// change without touching the instance node.
+    pub(crate) filled: [bool; 2],
 }
 
 impl InstanceCache {
@@ -2675,6 +2678,7 @@ mod instance_cache_tests {
             override_hash,
             mode_generation,
             mode_pins: 0,
+            filled: [false; 2],
         }
     }
 

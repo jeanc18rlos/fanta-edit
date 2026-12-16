@@ -3,13 +3,14 @@
 //! the free space beside a page's content. The editor's design tools and the
 //! cloud engine answer with the same JSON.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use fanta_design_ops::DesignSystemQuery;
 use fanta_doc::{
-    Bounds, CanvasNode, Doc, Fill, LayoutMode, NodeData, NodeFlags, NodeId, VariableCollection,
-    VariableCollectionId,
+    Bounds, CanvasNode, ComponentDef, ComponentId, Doc, Fill, LayoutMode, NodeData, NodeFlags,
+    NodeId, VariableCollection, VariableCollectionId,
 };
 use serde_json::{Value, json};
 
@@ -70,6 +71,23 @@ pub fn design_system_json(
     query: DesignSystemQuery,
     source: impl Fn(fanta_format::ScopedDesign) -> Option<PathBuf>,
 ) -> Result<Value> {
+    let offset = query.offset.unwrap_or(0);
+    let limit = query.limit.unwrap_or(100).clamp(1, 200);
+    if let Some(search) = query
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(component_search(
+            doc,
+            project_root,
+            search,
+            offset,
+            limit,
+            source,
+        ));
+    }
     let collection = query
         .collection
         .as_deref()
@@ -81,8 +99,6 @@ pub fn design_system_json(
         .values()
         .filter(|variable| collection.is_none_or(|id| variable.collection == id))
         .collect::<Vec<_>>();
-    let offset = query.offset.unwrap_or(0);
-    let limit = query.limit.unwrap_or(100).clamp(1, 200);
     let bindings = if query.include_bindings {
         doc.selection.iter().take(200).filter_map(|id| doc.scene.get(*id)).map(|node| {
             json!({"node": node.id.to_string(), "bindings": node.bindings.iter().map(|(property, variable)| json!({"property":property,"variable":variable.to_string()})).collect::<Vec<_>>()})
@@ -111,6 +127,135 @@ pub fn design_system_json(
           "Names are exact and must be unique when used instead of ids. Prefer returned ids for follow-up edits.",
           "Variables use per-mode values. set_variable_mode selects a collection mode document-wide or pins a frame."]
     }))
+}
+
+/// A set with more matching variants than this lists none: the search is too
+/// wide to choose from.
+const LISTED_VARIANTS: usize = 24;
+
+/// With more matching sets than this, only their names are listed.
+const DETAILED_SETS: usize = 12;
+
+/// The components whose name, set or page has every word of `search`, or of one
+/// of its `|` alternatives: one entry per variant set, with what an instance of
+/// it can be given, because a kit repeats the same properties on hundreds of
+/// variants.
+fn component_search(
+    doc: &Doc,
+    project_root: Option<&Path>,
+    search: &str,
+    offset: usize,
+    limit: usize,
+    source: impl Fn(fanta_format::ScopedDesign) -> Option<PathBuf>,
+) -> Value {
+    let alternatives: Vec<Vec<String>> = search
+        .split('|')
+        .map(|words| words.split_whitespace().map(str::to_lowercase).collect())
+        .filter(|words: &Vec<String>| !words.is_empty())
+        .collect();
+    let mut standalone = Vec::new();
+    let mut variants: BTreeMap<ComponentId, Vec<&ComponentDef>> = BTreeMap::new();
+    for def in doc.components.defs.values() {
+        let set = def
+            .variant_of
+            .as_ref()
+            .and_then(|membership| doc.components.sets.get(&membership.set));
+        let page = doc.scene.ancestors_of(def.root).last();
+        let name = format!(
+            "{} {} {}",
+            def.name,
+            set.map_or("", |set| &set.name),
+            page.map_or("", |page| &page.name)
+        )
+        .to_lowercase();
+        if !alternatives
+            .iter()
+            .any(|words| words.iter().all(|word| name.contains(word)))
+        {
+            continue;
+        }
+        match set {
+            Some(set) => variants.entry(set.id).or_default().push(def),
+            None => standalone.push(def),
+        }
+    }
+    let entry = |id: ComponentId, name: &str, def: &ComponentDef| {
+        let properties: Vec<Value> = def
+            .props
+            .iter()
+            .map(|prop| {
+                json!({
+                    "name": prop.name,
+                    "id": prop.id.to_string(),
+                    "kind": prop.kind,
+                    "default": prop.default,
+                })
+            })
+            .collect();
+        json!({
+            "id": id.to_string(),
+            "name": name,
+            "size": doc.scene.get(def.root).and_then(|root| match &root.data {
+                NodeData::Group(group) => group.clip_size.or(group.local_size),
+                data => data.local_size(),
+            }),
+            "properties": properties,
+            "source": relative_source(
+                project_root,
+                source(fanta_format::ScopedDesign::Component(def.id)),
+            ),
+        })
+    };
+    let sets: Vec<Value> = variants
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .filter_map(|(id, found)| {
+            let set = doc.components.sets.get(id)?;
+            if variants.len() > DETAILED_SETS {
+                return Some(json!(set.name));
+            }
+            let shown = found
+                .iter()
+                .find(|def| def.id == set.default_variant)
+                .or(found.first())?;
+            let mut value = entry(*id, &set.name, shown);
+            let axes: BTreeMap<&str, &Vec<String>> = set
+                .axes
+                .iter()
+                .map(|axis| (axis.name.as_str(), &axis.values))
+                .collect();
+            value["axes"] = json!(axes);
+            value["matching_variants"] = json!(found.len());
+            if found.len() <= LISTED_VARIANTS {
+                let listed: BTreeMap<&str, String> = found
+                    .iter()
+                    .map(|def| (def.name.as_str(), def.id.to_string()))
+                    .collect();
+                value["variants"] = json!(listed);
+            }
+            Some(value)
+        })
+        .collect();
+    let components: Vec<Value> = standalone
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|def| entry(def.id, &def.name, def))
+        .collect();
+    json!({
+        "component_sets": sets,
+        "component_set_count": variants.len(),
+        "components": components,
+        "component_count": standalone.len(),
+        "offset": offset,
+        "limit": limit,
+        "hints": [
+            format!("More than {DETAILED_SETS} matching sets are listed by name only: add words of the one you want. `|` separates alternatives, \"move | brush | crop\"."),
+            format!("A set lists its variants once {LISTED_VARIANTS} or fewer match: add axis values to the search, such as \"accent default\"."),
+            "Place one with <Instance component=\"<variant id>\" prop_values={{\"<property id>\": {\"kind\": \"string\", \"value\": \"Share\"}}} />. In FNX write these two ids without their prefix (`c_`, `cp_`). A bool takes {\"kind\": \"boolean\", \"value\": false}; an instance_swap takes {\"kind\": \"string\", \"value\": \"<component id, with its prefix>\"}. The variants of a set share their property ids.",
+        ],
+    })
 }
 
 pub fn find_collection<'a>(doc: &'a Doc, key: &str) -> Result<&'a VariableCollection> {

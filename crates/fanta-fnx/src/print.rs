@@ -38,6 +38,7 @@ pub fn print_doc_with(name: &str, root: &FnxElement, refs: &RefTable) -> String 
     crate::sugar::sugar_shapes(&mut root);
     crate::sugar::sugar_transform(&mut root);
     crate::refs::sugar_refs(&mut root, refs);
+    crate::plain::sugar_tree(&mut root);
     let mut out = String::with_capacity(256);
     out.push_str(crate::canonicalize::JSX_RUNTIME_PRAGMA);
     out.push('\n');
