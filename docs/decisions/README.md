@@ -72,6 +72,8 @@ these rules or when the index below is stale.
 | [0033](0033-link-images-and-fonts-by-project-path.md) | Link images and fonts by project path | proposed | 2026-11-24 |
 | [0034](0034-send-editor-product-metrics-straight-to-posthog-on.md) | Send editor product metrics straight to PostHog, on by default | proposed | 2026-12-02 |
 | [0035](0035-report-editor-panics-to-posthog-alongside-sentry.md) | Report editor panics to PostHog alongside Sentry | proposed | 2026-12-02 |
+| [0036](0036-define-fnx-and-fss-as-one-versioned-language.md) | Define FNX and FSS as one versioned language with one parser | proposed | 2026-12-15 |
+| [0037](0037-copy-bit-s-component-model-and-export-to.md) | Copy Bit's component model and export to Bit instead of storing in it | proposed | 2026-12-15 |
 | [0038](0038-generate-component-code-as-a-verified-build-output.md) | Generate component code as a verified build output | proposed | 2026-11-27 |
 | [0039](0039-protect-shared-sites-with-http-basic-auth-at.md) | Protect shared sites with HTTP basic auth at the host | proposed | 2026-11-27 |
 | [0040](0040-keep-the-javascript-fanta-writes-beside-the-rust.md) | Keep the JavaScript Fanta writes beside the Rust that writes it | proposed | 2026-11-27 |
