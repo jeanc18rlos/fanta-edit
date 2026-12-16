@@ -960,7 +960,9 @@ fn seed_agents_md(dir: &Path) -> Result<()> {
     ];
     let should_write = match fs::read(&path) {
         Ok(contents) => {
-            previous_seeds.contains(&format!("{:x}", Sha256::digest(&contents)).as_str())
+            // Git on Windows checks the guide out with CRLF line endings.
+            let contents = String::from_utf8_lossy(&contents).replace("\r\n", "\n");
+            previous_seeds.contains(&format!("{:x}", Sha256::digest(contents)).as_str())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
         Err(error) => return Err(error.into()),
@@ -1363,16 +1365,20 @@ mod tests {
         );
     }
 
-    /// A project still holding a guide Fanta seeded gets the current one.
+    /// A project still holding a guide Fanta seeded gets the current one,
+    /// whichever line endings git checked it out with.
     fn assert_seed_is_upgraded(previous: &str) {
-        let project = tempdir().unwrap();
-        fs::write(project.path().join(AGENTS_MD_NAME), previous).unwrap();
-        scaffold_project_tree(project.path()).unwrap();
-        assert_eq!(
-            fs::read_to_string(project.path().join(AGENTS_MD_NAME)).unwrap(),
-            AGENTS_MD,
-            "the previous seed's hash is missing from `previous_seeds`"
-        );
+        let unix = previous.replace("\r\n", "\n");
+        for seed in [unix.replace('\n', "\r\n"), unix] {
+            let project = tempdir().unwrap();
+            fs::write(project.path().join(AGENTS_MD_NAME), seed).unwrap();
+            scaffold_project_tree(project.path()).unwrap();
+            assert_eq!(
+                fs::read_to_string(project.path().join(AGENTS_MD_NAME)).unwrap(),
+                AGENTS_MD,
+                "the previous seed's hash is missing from `previous_seeds`"
+            );
+        }
     }
 
     #[test]
