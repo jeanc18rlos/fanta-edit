@@ -54,4 +54,5 @@ has no open tasks. `script/architecture index --check` enforces both in CI.
 | [0014](0014-evaluate-the-product-agent-on-design-tasks/spec.md) | Evaluate the product agent on design tasks | draft | 2026-11-12 | — |
 | [0015](0015-return-to-fnx-source-with-linked-images-and/spec.md) | Return to FNX source with linked images and project fonts | draft | 2026-11-24 | 0032, 0033 |
 | [0016](0016-hold-many-kinds-of-document-in-one-project/spec.md) | Hold many kinds of document in one project | draft | 2026-12-02 | 0032, 0033 |
+| [0017](0017-make-fnx-and-fss-one-language-that-agents/spec.md) | Make FNX and FSS one language that agents can write | draft | 2026-12-15 | 0032, 0036, 0037 |
 <!-- specs:end -->
