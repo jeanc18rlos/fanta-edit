@@ -27,6 +27,7 @@ fn expanded_layout_cancellation_stops_measurement_and_completed_layout_matches()
     let measured = std::cell::Cell::new(0);
     let complete = solve_expanded_cancellable(
         &mut cancelled,
+        [false; 2],
         &mut |_| {
             measured.set(measured.get() + 1);
             (105.0, 16.0)
@@ -40,9 +41,10 @@ fn expanded_layout_cancellation_stops_measurement_and_completed_layout_matches()
         "new camera stops expensive text preparation"
     );
     let mut expected = expansion.clone();
-    solve_expanded(&mut expected, &mut |_| (105.0, 16.0));
+    solve_expanded(&mut expected, [false; 2], &mut |_| (105.0, 16.0));
     assert!(solve_expanded_cancellable(
         &mut expansion,
+        [false; 2],
         &mut |_| (105.0, 16.0),
         &|| false,
     ));

@@ -13,7 +13,7 @@
 //! | `FRAME`/`SECTION`                      | [`NodeData::Group`] (clip set)         |
 //! | `GROUP`                                | [`NodeData::Group`]                    |
 //! | `SYMBOL` (main component)              | [`NodeData::Group`] master + [`ComponentDef`] under a hidden Components page |
-//! | `SYMBOL` w/ `isStateGroup` / `COMPONENT_SET` | [`ComponentSet`] (variant group) |
+//! | `FRAME`/`SYMBOL` w/ `isStateGroup`, `COMPONENT_SET` | [`ComponentSet`] (variant group) |
 //! | `INSTANCE`                             | [`NodeData::Instance`] (or Group fallback) |
 //! | `RECTANGLE`, `ROUNDED_RECTANGLE`       | [`NodeData::Vector`] rectangle         |
 //! | `ELLIPSE`                              | [`NodeData::Vector`] ellipse           |

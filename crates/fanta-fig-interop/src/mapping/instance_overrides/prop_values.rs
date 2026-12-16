@@ -2,30 +2,32 @@
 //! (`prop_assignment_*`, `PropRefKind`, `read_component_prop_refs`).
 
 use crate::kiwi::KiwiValue;
-use crate::mapping::{MapReport, PendingInstanceOverrides, guid_key, read_var_value};
+use crate::mapping::{
+    ComponentMaps, MapReport, PendingInstanceOverrides, PropDefInfo, guid_key, prop_def_root,
+    read_var_value, resolve_prop_def_type, swap_value,
+};
+use fanta_doc::binding::BoundProp;
 use fanta_doc::component::ComponentPropKind;
 use fanta_doc::doc::Doc;
-use fanta_doc::id::{ComponentId, ComponentPropId};
+use fanta_doc::id::ComponentPropId;
 use fanta_doc::node::NodeData;
 use fanta_doc::value::VarValue;
 use std::collections::{BTreeMap, HashMap};
 
 /// Populate each instance's typed [`InstanceNode::prop_values`] from its
-/// `componentPropAssignments`, keyed by the component prop schema
-/// ([`build_components_and_sets`] gives `prop-def guid → (ComponentId,
-/// ComponentPropId)`).
+/// `componentPropAssignments`, keyed by the component prop schema.
 ///
-/// This is the schema-aware view of an instance's chosen props — the same data
-/// the override pass reads for text/visible/swap, but stored typed on the node so
-/// (a) variant selection ([`fanta_doc::resolve::expand_instance`]) can pick the
-/// right member of a component set by its `Variant { axis }` props, and (b) the
-/// editor/inspector can surface the instance's prop values. An assignment whose
-/// `defID` doesn't resolve to a prop (cross-file ref, stale) is skipped.
+/// [`fanta_doc::resolve::expand_instance`] writes these into the layers the
+/// properties are bound to and picks a set's member by its `Variant { axis }`
+/// props, and the editor and the agent tools change them. An assignment whose
+/// `defID` doesn't resolve to a prop (cross-file ref, stale) is skipped, and so
+/// is a swap to a component the file doesn't hold.
 pub(crate) fn populate_instance_prop_values(
     doc: &mut Doc,
     report: &mut MapReport,
     pending: &[PendingInstanceOverrides<'_>],
-    prop_guid_to_id: &HashMap<String, (ComponentId, ComponentPropId)>,
+    maps: &ComponentMaps,
+    prop_def_infos: &HashMap<String, PropDefInfo>,
 ) {
     for po in pending {
         let mut values: BTreeMap<ComponentPropId, VarValue> = BTreeMap::new();
@@ -33,11 +35,15 @@ pub(crate) fn populate_instance_prop_values(
             let Some(def_guid) = cpa.get("defID").and_then(guid_key) else {
                 continue;
             };
-            let Some((_cid, pid)) = prop_guid_to_id.get(&def_guid) else {
+            let Some(pid) = maps.prop_ids.get(prop_def_root(&def_guid, prop_def_infos)) else {
                 continue;
             };
-            if let Some(v) = prop_assignment_value(cpa) {
-                values.insert(*pid, v);
+            let mut value = component_prop_value(cpa.get("value"), cpa.get("varValue"));
+            if resolve_prop_def_type(&def_guid, prop_def_infos) == Some("INSTANCE_SWAP") {
+                value = value.and_then(|guid| swap_value(&guid, &maps.guid_to_component));
+            }
+            if let Some(value) = value {
+                values.insert(*pid, value);
             }
         }
         if values.is_empty() {
@@ -76,15 +82,15 @@ pub(crate) fn populate_instance_prop_values(
     }
 }
 
-/// Read a `ComponentPropAssignment`'s chosen value into a [`VarValue`], trying the
-/// typed channels in order: TEXT (`value.textValue.characters` → String), BOOL
-/// (`value.boolValue` → Boolean), then the generic `varValue` (a `VariableData`,
-/// covering VARIANT string selections and float/color props). A SWAP's
-/// `guidValue` is captured as a String guid so it round-trips, though variant
-/// selection reads only the String channel.
-pub(crate) fn prop_assignment_value(cpa: &KiwiValue) -> Option<VarValue> {
-    let value = cpa.get("value");
-    if let Some(text) = prop_assignment_text(cpa) {
+/// Read a component property's value — a def's default (`initialValue`) or an
+/// assignment's choice (`value`) — into a [`VarValue`], trying the typed
+/// channels in order: TEXT, BOOL, the guid of a swap's symbol, then the generic
+/// `varValue` (a `VariableData`, covering VARIANT string selections).
+pub(crate) fn component_prop_value(
+    value: Option<&KiwiValue>,
+    var_value: Option<&KiwiValue>,
+) -> Option<VarValue> {
+    if let Some(text) = component_prop_text(value, var_value) {
         return Some(VarValue::String { value: text });
     }
     if let Some(KiwiValue::Bool(b)) = value.and_then(|v| v.get("boolValue")) {
@@ -93,20 +99,22 @@ pub(crate) fn prop_assignment_value(cpa: &KiwiValue) -> Option<VarValue> {
     if let Some(g) = value.and_then(|v| v.get("guidValue")).and_then(guid_key) {
         return Some(VarValue::String { value: g });
     }
-    // Generic VariableData (variant string selections live here as a textValue).
-    cpa.get("varValue").and_then(read_var_value)
+    var_value.and_then(read_var_value)
 }
 
-/// The text a `ComponentPropAssignment` sets, reading `value.textValue.characters`
+/// The text of a component property's value, reading `textValue.characters`
 /// first and falling back to `varValue.value.textDataValue.characters` (both seen
 /// in the real file; the former is the canonical authored value).
-pub(crate) fn prop_assignment_text(cpa: &KiwiValue) -> Option<String> {
-    cpa.get("value")
+pub(crate) fn component_prop_text(
+    value: Option<&KiwiValue>,
+    var_value: Option<&KiwiValue>,
+) -> Option<String> {
+    value
         .and_then(|v| v.get("textValue"))
         .and_then(|t| t.get("characters"))
         .and_then(KiwiValue::as_str)
         .or_else(|| {
-            cpa.get("varValue")
+            var_value
                 .and_then(|v| v.get("value"))
                 .and_then(|v| v.get("textDataValue"))
                 .and_then(|t| t.get("characters"))
@@ -133,6 +141,17 @@ pub(crate) enum PropRefKind {
     Text,
     Visible,
     InstanceSwap,
+}
+
+impl PropRefKind {
+    /// The layer field a component property bound this way writes.
+    pub(crate) fn target(self) -> BoundProp {
+        match self {
+            Self::Text => BoundProp::TextContent,
+            Self::Visible => BoundProp::Visible,
+            Self::InstanceSwap => BoundProp::Component,
+        }
+    }
 }
 
 /// Read a node's `componentPropRefs` into `(prop-def guid, PropRefKind)` pairs.

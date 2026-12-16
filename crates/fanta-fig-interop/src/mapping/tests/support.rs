@@ -281,6 +281,7 @@ pub(crate) fn schema() -> Schema {
                 // parent it inherits from. (Field id 5 is arbitrary for the test
                 // schema — it only needs to round-trip through our own writer.)
                 Field::new("parentPropDefId", KiwiType::user(1), 5),
+                Field::new("initialValue", KiwiType::user(39), 6),
             ],
         ),
         // 21: ComponentPropAssignment

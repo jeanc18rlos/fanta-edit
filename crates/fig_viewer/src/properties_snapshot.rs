@@ -1479,6 +1479,7 @@ pub(crate) fn bound_prop_label(prop: &BoundProp) -> String {
         BoundProp::ClipWidth => "Width".to_string(),
         BoundProp::ClipHeight => "Height".to_string(),
         BoundProp::ImageFill { index } => format!("Fill {} image", index + 1),
+        BoundProp::Component => "Component".to_string(),
     }
 }
 

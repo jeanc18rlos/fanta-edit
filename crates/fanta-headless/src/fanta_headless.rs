@@ -789,32 +789,45 @@ pub fn changeset(
 /// Hidden entries (`.git`, editor caches) are not project content.
 #[cfg(feature = "native")]
 fn hash_project_files(root: &Path) -> Result<BTreeMap<String, [u8; 32]>> {
-    let mut hashes = BTreeMap::new();
-    let mut pending = vec![(root.to_path_buf(), String::new())];
-    while let Some((directory, prefix)) = pending.pop() {
-        for entry in std::fs::read_dir(&directory)
-            .with_context(|| format!("reading {}", directory.display()))?
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    let mut prefixes = vec![String::new()];
+    while !pending.is_empty() {
+        let listed = fanta_format::list_folders(&pending);
+        let directories = std::mem::take(&mut pending);
+        for ((directory, prefix), entries) in directories
+            .into_iter()
+            .zip(std::mem::take(&mut prefixes))
+            .zip(listed)
         {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name
-                .to_str()
-                .with_context(|| format!("{} is not UTF-8", entry.path().display()))?;
-            if name.starts_with('.') {
-                continue;
-            }
-            let path = format!("{prefix}{name}");
-            let file_type = entry.file_type()?;
-            if file_type.is_dir() {
-                pending.push((entry.path(), format!("{path}/")));
-            } else if file_type.is_file() {
-                let bytes = std::fs::read(entry.path())
-                    .with_context(|| format!("reading {}", entry.path().display()))?;
-                hashes.insert(path, Sha256::digest(&bytes).into());
+            for entry in entries.with_context(|| format!("reading {}", directory.display()))? {
+                let name = entry.file_name();
+                let name = name
+                    .to_str()
+                    .with_context(|| format!("{} is not UTF-8", entry.path().display()))?;
+                if name.starts_with('.') {
+                    continue;
+                }
+                let path = format!("{prefix}{name}");
+                let file_type = entry.file_type()?;
+                if file_type.is_dir() {
+                    pending.push(entry.path());
+                    prefixes.push(format!("{path}/"));
+                } else if file_type.is_file() {
+                    files.push((path, entry.path()));
+                }
             }
         }
     }
-    Ok(hashes)
+    let hashes = fanta_format::in_parallel(&files, |(_, path)| {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        Ok(Sha256::digest(&bytes).into())
+    });
+    files
+        .into_iter()
+        .zip(hashes)
+        .map(|((name, _), hash): (_, Result<[u8; 32]>)| Ok((name, hash?)))
+        .collect()
 }
 
 #[cfg(feature = "native")]
@@ -1054,6 +1067,274 @@ mod tests {
             review_run_id: Some("rev_1".into()),
             ..Default::default()
         }
+    }
+
+    /// Rows and columns an agent writes without saying how big they are.
+    #[test]
+    fn an_auto_layout_frame_without_a_size_fits_its_content() {
+        let project = tempfile::tempdir().expect("project");
+        let document = HeadlessDocument::empty().expect("empty document");
+        fanta_format::write_project_tree(project.path(), document.doc(), &BTreeMap::new())
+            .expect("write project");
+        let source = files_under(project.path())
+            .into_iter()
+            .find(|file| file.file_name().is_some_and(|name| name == "page.fnx"))
+            .expect("the page");
+        let text = std::fs::read_to_string(&source).expect("page source");
+        let (head, tail) = match text.rsplit_once("    </Frame>") {
+            Some((before, after)) => (before.to_owned(), format!("    </Frame>{after}")),
+            None => {
+                let (before, after) = text.rsplit_once("/>").expect("an empty page root");
+                (format!("{}>\n", before.trim_end()), format!("    </Frame>{after}"))
+            }
+        };
+        let screen = r##"      <Frame name="Screen" width={390} height={844} auto_layout={{"mode": "vertical", "spacing": 16, "padding": [20, 20, 20, 20]}}>
+        <Frame name="Row" auto_layout={{"mode": "horizontal", "spacing": 8, "padding": [4, 6, 4, 6]}}>
+          <Rect name="One" width={40} height={40} />
+          <Rect name="Two" width={30} height={20} />
+        </Frame>
+        <Frame name="Column" width={200} auto_layout={{"mode": "vertical", "spacing": 10}}>
+          <Rect name="Three" width={40} height={40} />
+          <Rect name="Four" width={30} height={20} />
+        </Frame>
+        <Frame name="Pinned" auto_layout={{"mode": "horizontal", "primary_sizing": "fixed"}}>
+          <Rect name="Five" width={40} height={40} />
+        </Frame>
+      </Frame>
+"##;
+        std::fs::write(&source, format!("{head}{screen}{tail}")).expect("write");
+
+        let opened = HeadlessProject::open(project.path()).expect("open the edit");
+        let size = |name: &str| {
+            let scene = &opened.doc().scene;
+            scene
+                .roots()
+                .iter()
+                .flat_map(|root| scene.descendants_of(*root))
+                .filter_map(|id| scene.get(id))
+                .find(|node| node.name == name)
+                .and_then(|node| node.data.as_group())
+                .and_then(|group| group.clip_size.or(group.local_size))
+        };
+        assert_eq!(size("Screen"), Some([390.0, 844.0]));
+        assert_eq!(size("Row"), Some([6.0 + 40.0 + 8.0 + 30.0 + 6.0, 48.0]));
+        assert_eq!(size("Column"), Some([200.0, 70.0]));
+        assert_eq!(
+            size("Pinned").map(|[width, _]| width),
+            Some(0.0),
+            "a sizing the source states is kept"
+        );
+    }
+
+    /// An agent writes a page and its stylesheet; the canvas, the tools and the
+    /// next agent all work on the same two files.
+    #[test]
+    fn a_page_and_its_stylesheet_stay_one_design_through_edits() {
+        let project = tempfile::tempdir().expect("project");
+        let document = HeadlessDocument::empty().expect("empty document");
+        fanta_format::write_project_tree(project.path(), document.doc(), &BTreeMap::new())
+            .expect("write project");
+        let source = files_under(project.path())
+            .into_iter()
+            .find(|file| file.file_name().is_some_and(|name| name == "page.fnx"))
+            .expect("the page");
+        let styles = source.with_file_name("page.fss");
+        let page = std::fs::read_to_string(&source).expect("page source");
+        let opening = page.lines().find(|line| line.trim_start().starts_with("<Frame")).expect("root");
+        let root = opening.trim_end().trim_end_matches("/>").trim_end_matches('>').trim_end();
+        let rows: String = ["Ana", "Bo", "Cy"]
+            .iter()
+            .map(|name| {
+                format!("        <Frame name=\"Member row\">\n          <Text name=\"Person\" content=\"{name}\" />\n        </Frame>\n")
+            })
+            .collect();
+        let text = format!(
+            "import {{ Frame, Text }} from \"../../fnx\";\nimport \"./page.fss\";\nexport default function App() {{\n  return (\n{root}>\n      <Frame name=\"Team\" width={{390}} height={{844}}>\n{rows}      </Frame>\n    </Frame>\n  );\n}}\n"
+        );
+        std::fs::write(&source, text).expect("write the page");
+        std::fs::write(
+            &styles,
+            ".team { layout: column; gap: 10; }\n/* people */\n.member-row { layout: row; padding: 4 8; width: fill; background: #E5E7EB; }\n.person { font-size: 20; }\n",
+        )
+        .expect("write the styles");
+        assert_eq!(fanta_format::check_project(project.path()).expect("check"), Vec::new());
+
+        let rows_of = |project: &HeadlessProject| -> Vec<CanvasNode> {
+            let scene = &project.doc().scene;
+            scene
+                .roots()
+                .iter()
+                .flat_map(|root| scene.descendants_of(*root))
+                .filter_map(|id| scene.get(id).cloned())
+                .filter(|node| node.name == "Member row")
+                .collect()
+        };
+        let paint = |node: &CanvasNode| {
+            let group = node.data.as_group().expect("a frame");
+            serde_json::to_value(&group.background).expect("paint")["color"].clone()
+        };
+        let mut opened = HeadlessProject::open(project.path()).expect("open");
+        let rows = rows_of(&opened);
+        assert_eq!(rows.len(), 3);
+        for row in &rows {
+            let group = row.data.as_group().expect("a frame");
+            let size = group.clip_size.or(group.local_size);
+            assert_eq!(size.map(|[width, _]| width), Some(390.0), "fills the column");
+            assert_eq!(paint(row), json!({"r": 229, "g": 231, "b": 235, "a": 255}));
+        }
+
+        // One row changes on the canvas: the rule stays, the row says it.
+        let second = rows[1].id;
+        let operations = serde_json::from_value::<Vec<_>>(json!([
+            {"op": "set_props", "id": second.to_string(), "fill": "#FDE68A"}
+        ]))
+        .expect("operations");
+        let outcome = opened.apply(None, "Highlight a row", &operations, true).expect("apply");
+        assert_eq!(outcome["applied"], true, "{outcome}");
+        opened.save().expect("save");
+        let saved = std::fs::read_to_string(&source).expect("saved page");
+        let rules = std::fs::read_to_string(&styles).expect("saved styles");
+        assert!(rules.contains("/* people */") && rules.contains("background: #E5E7EB"), "{rules}");
+        assert_eq!(saved.matches("background=").count(), 1, "{saved}");
+        assert!(saved.contains("background=\"#FDE68A\""), "{saved}");
+        assert!(!saved.contains("//fss"), "{saved}");
+        assert_eq!(fanta_format::check_project(project.path()).expect("check"), Vec::new());
+
+        // The rule changes in its file: every row but that one follows.
+        std::fs::write(&styles, rules.replace("#E5E7EB", "#111827")).expect("edit the rule");
+        let mut reopened = HeadlessProject::open(project.path()).expect("reopen");
+        let dark = json!({"r": 17, "g": 24, "b": 39, "a": 255});
+        let paints: Vec<_> = rows_of(&reopened).iter().map(paint).collect();
+        assert_eq!(paints, [dark.clone(), json!({"r": 253, "g": 230, "b": 138, "a": 255}), dark]);
+        reopened.save().expect("save unchanged");
+        assert!(
+            changeset(reopened.loaded_hashes(), reopened.root()).expect("changeset").is_empty(),
+            "opening and saving changes neither file"
+        );
+
+        // Every row changes: so does the rule.
+        let operations = serde_json::from_value::<Vec<_>>(Value::Array(
+            rows_of(&reopened)
+                .iter()
+                .map(|row| json!({"op": "set_props", "id": row.id.to_string(), "fill": "#FFFFFF"}))
+                .collect(),
+        ))
+        .expect("operations");
+        let outcome = reopened.apply(None, "Whiten the rows", &operations, true).expect("apply");
+        assert_eq!(outcome["applied"], true, "{outcome}");
+        reopened.save().expect("save");
+        let saved = std::fs::read_to_string(&source).expect("saved page");
+        let rules = std::fs::read_to_string(&styles).expect("saved styles");
+        assert!(rules.contains("background: #FFFFFF"), "{rules}");
+        assert!(!saved.contains("background="), "{saved}");
+
+        // A rule that does not parse is reported where it is.
+        std::fs::write(&styles, ".member-row { gapp: 4; }\n").expect("break the rule");
+        let findings = fanta_format::check_project(project.path()).expect("check");
+        assert!(
+            findings.iter().any(|finding| finding.code == "parse.fss"
+                && finding.line == Some(1)
+                && finding.file.as_deref().is_some_and(|file| file.ends_with("page.fss"))),
+            "{findings:#?}"
+        );
+    }
+
+    /// A screen an agent writes into a closed project: no ids, and positions
+    /// and sizes it guessed. Opening lays it out as the canvas would, and moves
+    /// nothing the app saved.
+    #[test]
+    fn layers_written_without_ids_are_laid_out_on_open() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/samples/design-system");
+        let project = tempfile::tempdir().expect("project");
+        for file in files_under(&sample) {
+            let target = project
+                .path()
+                .join(file.strip_prefix(&sample).expect("inside the sample"));
+            std::fs::create_dir_all(target.parent().expect("parent")).expect("folder");
+            std::fs::copy(&file, &target).expect("copy");
+        }
+        let saved = HeadlessProject::open(project.path()).expect("open the sample");
+        let saved_nodes: Vec<CanvasNode> = saved
+            .doc()
+            .scene
+            .roots()
+            .iter()
+            .flat_map(|root| saved.doc().scene.descendants_of(*root))
+            .filter_map(|id| saved.doc().scene.get(id).cloned())
+            .collect();
+
+        let source = project.path().join("pages/app/page.fnx");
+        let text = std::fs::read_to_string(&source).expect("page source");
+        let (before, after) = text
+            .rsplit_once("    </Frame>")
+            .expect("the page root closes");
+        let screen = r##"      <Frame name="Agent screen" x={960} y={0} clip_size={[390, 844]} auto_layout={{"mode": "vertical", "child_layout": true, "padding": [96, 24, 24, 24], "spacing": 16, "primary_align": "start", "counter_align": "start", "primary_sizing": "fixed", "counter_sizing": "fixed"}}>
+        <Instance component="Atoms/Badge" name="Badge" x={0} y={0} local_size={[300, 80]} />
+        <Instance component="Variant=Primary, State=Default" name="Send" x={0} y={0} local_size={[10, 10]} layout_child={{"align_self": "stretch"}} />
+        <Instance component="Organisms/LoginCard" name="Card" />
+        <Instance component="Organisms/LoginCard" name="Narrow card" width={300} />
+        <Text name="Note" content="A sentence that needs more than one line at this width" width={120} />
+        <Text name="Aside" content="Short" height={40} />
+      </Frame>
+"##;
+        std::fs::write(&source, format!("{before}{screen}    </Frame>{after}")).expect("write");
+
+        let mut opened = HeadlessProject::open(project.path()).expect("open the edit");
+        let scene = &opened.doc().scene;
+        for node in &saved_nodes {
+            let now = scene.get(node.id).expect("a saved layer stays");
+            assert_eq!(now.transform, node.transform, "{} moved", node.name);
+            assert_eq!(now.data, node.data, "{} changed", node.name);
+        }
+        let placed = |name: &str| {
+            let node = scene
+                .roots()
+                .iter()
+                .flat_map(|root| scene.descendants_of(*root))
+                .filter_map(|id| scene.get(id))
+                .find(|node| node.name == name && !saved_nodes.iter().any(|old| old.id == node.id))
+                .expect("the new layer");
+            let origin = node.transform.0.translation;
+            (origin.x, origin.y, node.data.local_size().expect("a size"))
+        };
+        let (badge_x, badge_y, [badge_width, badge_height]) = placed("Badge");
+        assert_eq!((badge_x, badge_y), (24.0, 96.0));
+        assert!(
+            badge_width < 100.0 && badge_height < 40.0,
+            "a badge hugs its text: {badge_width} by {badge_height}"
+        );
+        let (send_x, send_y, [send_width, send_height]) = placed("Send");
+        assert_eq!((send_x, send_y), (24.0, 96.0 + badge_height + 16.0));
+        assert_eq!(send_width, 342.0, "stretched between the margins");
+        assert!(send_height > 40.0, "the component keeps its own height");
+        let card = opened
+            .doc()
+            .components
+            .defs
+            .values()
+            .find(|def| def.name == "Organisms/LoginCard")
+            .and_then(|def| scene.get(def.root)?.data.as_group())
+            .and_then(|root| root.clip_size)
+            .expect("the card's own size");
+        assert_eq!(placed("Card").2, card, "no size means the component's");
+        assert_eq!(
+            placed("Narrow card").2,
+            [300.0, card[1]],
+            "one side given, the other from the component"
+        );
+        let (_, _, [note_width, note_height]) = placed("Note");
+        assert_eq!(note_width, 120.0);
+        assert!(note_height > 40.0, "its lines wrap: {note_height}");
+        assert_eq!(placed("Aside").2[1], 40.0);
+
+        opened.save().expect("save");
+        let reopened = HeadlessProject::open(project.path()).expect("reopen");
+        assert!(reopened.doc().pending_layout.is_empty());
+        assert!(
+            changeset(reopened.loaded_hashes(), reopened.root())
+                .expect("changeset after reopen")
+                .is_empty()
+        );
     }
 
     #[test]

@@ -106,7 +106,7 @@ the text uses may be downloaded and are copied into the code.
 | `<package>/src/components/<level>/<Name>/` | One component per folder under `atoms`, `molecules`, `organisms` or `templates`, with a story per variant and mode |
 | `<package>/src/screens/` | One component per screen, linked by the prototype's navigation |
 | `goldens/` | The engine's render of every story, at scale 1 |
-| `fanta-codegen.json` | The manifest: each component and screen with its design node, level, files and hash, a hash per file, and the findings: contrast below WCAG AA, touch targets under 24 by 24 px on the web or 44 by 44 pt on React Native, and what the code draws differently |
+| `fanta-codegen.json` | The manifest: each component and screen with its design node, level, files and hash, a hash per file, and the findings: contrast below WCAG AA, touch targets under 24 by 24 px on the web or 44 by 44 pt on React Native, texts set to nothing, and what the code draws differently |
 | `.github/workflows/design-system.yml` | CI: the tests and, in a separate job that does not wait for them, the Chromatic uploads |
 
 Run it from the workspace folder:
@@ -178,6 +178,10 @@ The Mac App Store build has no terminal.
 - `fanta-site` on the command line compiles the project's files itself and
   does not follow media linked by path (spec 0015 R9). Export Website
   exports the design as the editor loaded it.
-- A `.fig` import yields fewer props: the importer bakes component
-  properties into instance overrides and keeps no spacing or font-size
-  bindings (ADR 0038).
+- An instance stays its component while it changes only what the component
+  exposes: text, on/off and instance swap properties, its variant, and one
+  solid color on a layer. Any other override writes the instance out in place,
+  with the finding `instance.inlined`.
+- A `.fig` import keeps variant sets and component properties since December
+  2026. A project imported before that has neither: import its `.fig` again.
+  No import keeps spacing or font-size bindings (ADR 0038).

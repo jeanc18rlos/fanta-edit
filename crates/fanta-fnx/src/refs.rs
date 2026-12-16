@@ -80,6 +80,7 @@ pub(crate) const BOUND_PROPS: &[(&str, bool)] = &[
     ("clip_width", false),
     ("clip_height", false),
     ("image_fill", true),
+    ("component", false),
 ];
 
 // ---------------------------------------------------------------------------

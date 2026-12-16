@@ -7,6 +7,10 @@ use fanta_codegen::{GOLDENS_DIR, MANIFEST_FILE, Target};
 use fanta_site::code::Changes;
 use fanta_site::{FontSource, SiteOptions};
 
+/// Findings printed after a run. An imported design can have hundreds; the
+/// manifest holds them all.
+const LISTED_FINDINGS: usize = 20;
+
 /// Generate a React and React Native design system from a Fanta project: a
 /// Tailwind theme from its variables, components by atomic level, screens,
 /// Storybook stories, and the engine's golden render of every story.
@@ -87,6 +91,10 @@ fn main() -> Result<()> {
         "Findings: {}, listed in {MANIFEST_FILE}.",
         report.findings.len()
     );
+    for finding in report.findings.iter().take(LISTED_FINDINGS) {
+        let node = finding.node.as_deref().unwrap_or("the design");
+        println!("  {} {node}: {}", finding.code, finding.message);
+    }
     println!(
         "Goldens: {} in {}.",
         report.goldens,

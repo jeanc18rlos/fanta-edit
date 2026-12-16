@@ -23,7 +23,7 @@ use super::layout::{
     read_manifest_with_source_in,
 };
 use super::diagnostic::SourceDiagnostic;
-use super::tree_source::TreeSource;
+use super::tree_source::{TreeSource, in_parallel};
 
 /// Load a project directory back into a [`Doc`] plus its asset blobs.
 ///
@@ -687,6 +687,7 @@ fn read_project_tree_with_source_override_locked(
             }
         }
     }
+    size_unsized_instances(&mut nodes, &defs, &sets);
     root.insert(
         "components".to_owned(),
         Value::Object(Map::from_iter([
@@ -1139,11 +1140,14 @@ fn scan_components(
             .collect::<Result<Vec<_>>>()?;
         sets = super::component_dirs::merge_set_files(&set_files)?;
         let mut candidates: Vec<ComponentDir> = Vec::new();
-        for entry in scanned.component_dirs {
+        let read = in_parallel(&scanned.component_dirs, |entry| {
+            read_project_json(source, &entry.join(DEF_JSON), json_override)
+        });
+        for (entry, def) in scanned.component_dirs.into_iter().zip(read) {
             if unavailable.contains(&entry) {
                 // Only this design is left out: a page that names the
                 // component still decodes, with an unresolved instance.
-                if let Ok(def) = read_project_json(source, &entry.join(DEF_JSON), json_override)
+                if let Ok(def) = def
                     && let (Some(key), Some(name)) = (
                         def.get("id").and_then(Value::as_str),
                         def.get("name").and_then(Value::as_str),
@@ -1154,7 +1158,7 @@ fn scan_components(
                 continue;
             }
             let name = dir_name(&entry)?;
-            let def = read_project_json(source, &entry.join(DEF_JSON), json_override)?;
+            let def = def?;
             let (id, id_from_header) = match def.get("id").and_then(Value::as_str) {
                 Some(key) => {
                     let id = id_from_key(key).map_err(|e| {
@@ -1262,7 +1266,8 @@ fn read_component_masters(
     let decoded = std::thread::scope(|scope| {
         let mut workers = Vec::new();
         let mut spawn_error = None;
-        let chunk_size = scan.winner_dirs.len().div_ceil(4);
+        let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+        let chunk_size = scan.winner_dirs.len().div_ceil(cores);
         for (worker, chunk) in scan.winner_dirs.chunks(chunk_size).enumerate() {
             let spawned = std::thread::Builder::new()
                 .name(format!("fanta-master-read-{worker}"))
@@ -1521,18 +1526,21 @@ fn read_design_nodes(
         return Ok(None);
     }
     let text = match source_override {
-        Some(source_override) => std::borrow::Cow::Borrowed(source_override.source),
-        None => std::borrow::Cow::Owned(source.read_to_string(&fnx_path)?),
+        Some(source_override) => source_override.source.to_owned(),
+        None => source.read_to_string(&fnx_path)?,
     };
+    let source_hash = Sha256::digest(text.as_bytes()).into();
+    let text = super::styles::joined(&fnx_path, text, |path| source.read_to_string(path))?;
     let mut root = fanta_fnx::parse_doc(&text).map_err(|error| {
         FormatError::InvalidProjectTree(format!("{}: {error}", fnx_path.display()))
     })?;
     let mut identity_current = false;
     let mut sidecar_hash = None;
+    let mut minted = BTreeSet::new();
     let sidecar: fanta_fnx::FnxSidecar = match source_override
         .and_then(|source_override| source_override.sidecar)
     {
-        Some(sidecar) => reconcile_fnx_sidecar_from_tree(&text, &root, sidecar),
+        Some(sidecar) => reconcile_fnx_sidecar_from_tree(&text, &root, sidecar, &mut minted),
         None => {
             let sidecar_path = design_dir.join(ids_name);
             let bytes =
@@ -1553,6 +1561,7 @@ fn read_design_nodes(
                 &root,
                 bytes.as_deref(),
                 source_identities.as_ref().map(|_| &mut identity_current),
+                &mut minted,
             )
         }
     }
@@ -1561,7 +1570,7 @@ fn read_design_nodes(
         source_identities.insert(
             fnx_path.clone(),
             LoadedSourceIdentity {
-                source_hash: Some(Sha256::digest(text.as_bytes()).into()),
+                source_hash: Some(source_hash),
                 sidecar_hash,
                 current: identity_current,
             },
@@ -1590,8 +1599,11 @@ fn read_design_nodes(
             fnx_path.display()
         ))
     })?;
-    let omissions =
+    let mut omissions =
         pending_layout_from_nodes(&decoded, (fnx_name == PAGE_FNX).then_some(decoded_root))?;
+    // A layer without an id was written by hand or by an agent and no save has
+    // solved it yet, so the geometry it states is a guess, not saved geometry.
+    omissions.extend(minted);
     for mut node in decoded {
         backfill_required_geometry(&mut node);
         let key = node
@@ -1742,6 +1754,7 @@ pub(crate) fn backfill_required_geometry(node: &mut Value) {
     let Some(obj) = node.as_object_mut() else {
         return;
     };
+    hug_unsized_axes(obj);
     let needs_local_size = matches!(
         obj.get("type").and_then(Value::as_str),
         Some(
@@ -1753,7 +1766,6 @@ pub(crate) fn backfill_required_geometry(node: &mut Value) {
                 | "model3d"
                 | "ai_artifact"
                 | "embed"
-                | "instance"
         )
     );
     if needs_local_size && !obj.get("local_size").is_some_and(|v| !v.is_null()) {
@@ -1762,14 +1774,21 @@ pub(crate) fn backfill_required_geometry(node: &mut Value) {
             .and_then(Value::as_array)
             .and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?]))
             .filter(|[w, h]| *w >= 1.0 && *h >= 1.0);
-        let size = natural.unwrap_or_else(|| {
-            if obj.get("type").and_then(Value::as_str) == Some("text") {
-                estimate_text_box(obj)
-            } else {
-                [200.0, 100.0]
+        let stated = stated_sides(obj);
+        let size = if obj.get("type").and_then(Value::as_str) == Some("text") {
+            if let [Some(_), None] = stated {
+                // Text given a width wraps in it and grows down.
+                obj.entry("auto_resize").or_insert(json!("height"));
             }
-        });
-        obj.insert("local_size".to_owned(), json!(size));
+            estimate_text_box(obj, stated[0])
+        } else {
+            match (natural, stated) {
+                (Some([width, height]), [Some(side), None]) => [side, side * height / width],
+                (Some([width, height]), [None, Some(side)]) => [side * width / height, side],
+                (natural, _) => natural.unwrap_or([200.0, 100.0]),
+            }
+        };
+        obj.insert("local_size".to_owned(), json!(with_stated(size, stated)));
     }
     // A source may leave an image's pixel size out (spec 0015 R4): the node's
     // own size stands in until a host reads the file's.
@@ -1790,11 +1809,107 @@ pub(crate) fn backfill_required_geometry(node: &mut Value) {
     }
 }
 
+/// A lone `width` or `height`, which `fanta-fnx` folds into no size.
+fn stated_sides(obj: &Map<String, Value>) -> [Option<f64>; 2] {
+    ["width", "height"].map(|key| {
+        obj.get(key)
+            .and_then(Value::as_f64)
+            .filter(|length| length.is_finite())
+    })
+}
+
+fn with_stated(size: [f64; 2], stated: [Option<f64>; 2]) -> [f64; 2] {
+    [stated[0].unwrap_or(size[0]), stated[1].unwrap_or(size[1])]
+}
+
+/// The box of an instance whose source gives no size and whose component has
+/// none, or is not there.
+const UNSIZED_INSTANCE: [f64; 2] = [200.0, 100.0];
+
+#[cfg(feature = "native")]
+pub(crate) fn unsized_instance(node: &Value) -> Value {
+    json!(with_stated(
+        UNSIZED_INSTANCE,
+        node.as_object().map(stated_sides).unwrap_or_default()
+    ))
+}
+
+/// Give every instance written without a size its component's, on each side
+/// the source leaves out.
+fn size_unsized_instances(
+    nodes: &mut Map<String, Value>,
+    defs: &Map<String, Value>,
+    sets: &Value,
+) {
+    let sized = |node: &Value| {
+        ["clip_size", "local_size"]
+            .into_iter()
+            .find_map(|key| node.get(key).filter(|size| !size.is_null()).cloned())
+    };
+    let sizes: Vec<(String, Value)> = nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.get("type").and_then(Value::as_str) == Some("instance") && sized(node).is_none()
+        })
+        .map(|(id, node)| {
+            let component = node.get("component").and_then(Value::as_str);
+            let size = component
+                .and_then(|id| {
+                    defs.get(id)
+                        .or_else(|| defs.get(sets.get(id)?.get("default_variant")?.as_str()?))
+                })
+                .and_then(|def| nodes.get(def.get("root")?.as_str()?))
+                .and_then(sized)
+                .and_then(|size| serde_json::from_value(size).ok())
+                .unwrap_or(UNSIZED_INSTANCE);
+            let stated = node.as_object().map(stated_sides).unwrap_or_default();
+            (id.clone(), json!(with_stated(size, stated)))
+        })
+        .collect();
+    for (id, size) in sizes {
+        if let Some(node) = nodes.get_mut(&id).and_then(Value::as_object_mut) {
+            node.insert("local_size".to_owned(), size);
+        }
+    }
+}
+
+/// An auto-layout frame written without a size fits its content on each axis
+/// the source says nothing about: fixed at no size, it would be zero pixels.
+fn hug_unsized_axes(obj: &mut Map<String, Value>) {
+    let states = |key: &str| obj.get(key).is_some_and(|value| !value.is_null());
+    if obj.get("type").and_then(Value::as_str) != Some("group")
+        || states("clip_size")
+        || states("local_size")
+    {
+        return;
+    }
+    let stated = stated_sides(obj);
+    let Some(layout) = obj.get_mut("auto_layout").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let axes = if layout.get("mode").and_then(Value::as_str) == Some("vertical") {
+        ["counter_sizing", "primary_sizing"]
+    } else {
+        ["primary_sizing", "counter_sizing"]
+    };
+    for (axis, stated) in axes.into_iter().zip(stated) {
+        if stated.is_none() && layout.get(axis).is_none_or(Value::is_null) {
+            layout.insert(axis.to_owned(), json!("hug"));
+        }
+    }
+    if stated.iter().any(Option::is_some) {
+        obj.insert(
+            "clip_size".to_owned(),
+            json!(with_stated([0.0; 2], stated)),
+        );
+    }
+}
+
 /// A crude but stable text-box estimate from the node's own style + content:
 /// wide enough for the longest line at ~0.6em per character, tall enough for
 /// every line at the style's line height. Only used when the source omitted
 /// the size entirely; the canvas layout takes over once the node is edited.
-fn estimate_text_box(obj: &Map<String, Value>) -> [f64; 2] {
+fn estimate_text_box(obj: &Map<String, Value>, width: Option<f64>) -> [f64; 2] {
     let size_px = obj
         .get("style")
         .and_then(|s| s.get("size_px"))
@@ -1808,15 +1923,18 @@ fn estimate_text_box(obj: &Map<String, Value>) -> [f64; 2] {
         .filter(|l| l.is_finite() && *l > 0.0)
         .unwrap_or(1.2);
     let content = obj.get("content").and_then(Value::as_str).unwrap_or("");
-    let lines = content.lines().count().max(1) as f64;
-    let longest = content
-        .lines()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max(1) as f64;
+    let widths = || {
+        content
+            .lines()
+            .map(|line| (line.chars().count() as f64 * size_px * 0.6).max(size_px))
+    };
+    let lines: f64 = match width.filter(|width| *width > 0.0) {
+        Some(width) => widths().map(|line| (line / width).ceil()).sum(),
+        None => content.lines().count() as f64,
+    };
+    let lines = lines.max(1.0);
     [
-        (longest * size_px * 0.6).max(size_px),
+        widths().fold(size_px, f64::max),
         lines * size_px * line_height,
     ]
 }
@@ -1828,13 +1946,14 @@ pub(super) fn reconcile_fnx_sidecar(
 ) -> Result<fanta_fnx::FnxSidecar> {
     let root = fanta_fnx::parse_doc(source)
         .map_err(|error| FormatError::InvalidProjectTree(error.to_string()))?;
-    reconcile_fnx_sidecar_from_tree(source, &root, sidecar)
+    reconcile_fnx_sidecar_from_tree(source, &root, sidecar, &mut BTreeSet::new())
 }
 
 fn reconcile_fnx_sidecar_from_tree(
     source: &str,
     root: &fanta_fnx::FnxElement,
     sidecar: &fanta_fnx::FnxSidecar,
+    minted: &mut BTreeSet<NodeId>,
 ) -> Result<fanta_fnx::FnxSidecar> {
     let mut identity_generator: Option<([u8; 32], u64, HashSet<String>)> = None;
     fanta_fnx::reconcile_sidecar_from_tree(root, sidecar, || {
@@ -1863,8 +1982,10 @@ fn reconcile_fnx_sidecar_from_tree(
             let digest = id_hasher.finalize();
             let mut bytes = [0u8; 16];
             bytes.copy_from_slice(&digest[..16]);
-            let id = NodeId::from_u128(u128::from_be_bytes(bytes)).0.to_string();
+            let node_id = NodeId::from_u128(u128::from_be_bytes(bytes));
+            let id = node_id.0.to_string();
             if used_ids.insert(id.clone()) {
+                minted.insert(node_id);
                 break id;
             }
         }
@@ -1893,7 +2014,7 @@ pub(crate) fn persisted_fnx_sidecar(
 ) -> Result<fanta_fnx::FnxSidecar> {
     let root = fanta_fnx::parse_doc(source)
         .map_err(|error| FormatError::InvalidProjectTree(error.to_string()))?;
-    persisted_fnx_sidecar_from_tree(source, &root, bytes, None)
+    persisted_fnx_sidecar_from_tree(source, &root, bytes, None, &mut BTreeSet::new())
 }
 
 fn persisted_fnx_sidecar_from_tree(
@@ -1901,6 +2022,7 @@ fn persisted_fnx_sidecar_from_tree(
     root: &fanta_fnx::FnxElement,
     bytes: Option<&[u8]>,
     mut identity_current: Option<&mut bool>,
+    minted: &mut BTreeSet<NodeId>,
 ) -> Result<fanta_fnx::FnxSidecar> {
     let persisted = bytes
         .ok_or_else(|| FormatError::InvalidProjectTree("missing identity sidecar".into()))
@@ -1930,7 +2052,7 @@ fn persisted_fnx_sidecar_from_tree(
             if matches {
                 return Ok(sidecar.clone());
             }
-            reconcile_fnx_sidecar_from_tree(source, root, sidecar)
+            reconcile_fnx_sidecar_from_tree(source, root, sidecar, minted)
                 .map_err(|error| error.to_string())
         });
     match result {
@@ -1968,6 +2090,7 @@ fn persisted_fnx_sidecar_from_tree(
                     root_parent,
                     ids: Vec::new(),
                 },
+                minted,
             )
         }
     }
@@ -2907,8 +3030,13 @@ mod tests {
         })?;
         let bytes = serde_json::to_vec(&sidecar)?;
         let mut current = false;
-        let actual =
-            persisted_fnx_sidecar_from_tree(&source, &parsed, Some(&bytes), Some(&mut current))?;
+        let actual = persisted_fnx_sidecar_from_tree(
+            &source,
+            &parsed,
+            Some(&bytes),
+            Some(&mut current),
+            &mut BTreeSet::new(),
+        )?;
         assert!(current);
         assert_eq!(actual, sidecar);
         assert_eq!(actual, expected);
@@ -2922,6 +3050,7 @@ mod tests {
                 &fanta_fnx::parse_doc(&legacy)?,
                 Some(&bytes),
                 Some(&mut current),
+                &mut BTreeSet::new(),
             )?,
             sidecar
         );
@@ -2948,6 +3077,7 @@ mod tests {
             &fanta_fnx::parse_doc(&duplicate)?,
             Some(&serde_json::to_vec(&duplicate_sidecar)?),
             Some(&mut current),
+            &mut BTreeSet::new(),
         )
         .expect_err("duplicate explicit ids must not take the exact-match path");
         assert!(!current);
@@ -2969,7 +3099,8 @@ mod tests {
             || NodeId::new().0.to_string(),
         )?;
         let parsed = fanta_fnx::parse_doc(source)?;
-        let actual = reconcile_fnx_sidecar_from_tree(source, &parsed, &sidecar)?;
+        let mut minted = BTreeSet::new();
+        let actual = reconcile_fnx_sidecar_from_tree(source, &parsed, &sidecar, &mut minted)?;
         let expected = fanta_fnx::reconcile_sidecar_from_tree(&parsed, &sidecar, || {
             "5C7N6VFCCQAMM0V3VJGS4B5JB8".into()
         })?;
@@ -2980,7 +3111,12 @@ mod tests {
             "5C7N6VFCCQAMM0V3VJGS4B5JB8"
         );
         assert_eq!(
-            reconcile_fnx_sidecar_from_tree(source, &parsed, &sidecar)?,
+            minted,
+            BTreeSet::from([id_from_key("5C7N6VFCCQAMM0V3VJGS4B5JB8")?]),
+            "only the new element counts as never saved"
+        );
+        assert_eq!(
+            reconcile_fnx_sidecar_from_tree(source, &parsed, &sidecar, &mut BTreeSet::new())?,
             actual
         );
         Ok(())

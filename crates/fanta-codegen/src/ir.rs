@@ -18,10 +18,12 @@ use fanta_doc::{
 };
 use fanta_format::{WebRenderSource, css_blend_mode, css_color, number, slugify};
 
+use crate::tailwind;
 use crate::theme::{Theme, TokenGroup, line_height, unique};
 use crate::{
     APPROXIMATED, ASSET_MISSING, CONTRAST, Finding, INSTANCE_INLINED, INTERACTION_UNSUPPORTED,
-    PROPERTY_UNSUPPORTED, RASTERIZED, TARGET_SIZE, Target, VARIANT_SWITCH, first_free, story_id,
+    PROPERTY_UNSUPPORTED, RASTERIZED, TARGET_SIZE, TEXT_EMPTY, Target, VARIANT_SWITCH, first_free,
+    story_id,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -208,6 +210,9 @@ pub(crate) struct CodeNode {
     /// The boolean property that shows the node.
     pub visible_prop: Option<String>,
     pub slot: Option<Slot>,
+    /// The text property whose classes join the node's own, so an instance
+    /// can repaint it.
+    pub class_prop: Option<String>,
     pub mode_classes: Vec<String>,
     pub action: Option<NodeAction>,
     /// Rendered as a button: `<button>` on the web, `Pressable` on native.
@@ -465,6 +470,7 @@ impl CodeNode {
             hidden: false,
             visible_prop: None,
             slot: None,
+            class_prop: None,
             mode_classes: Vec::new(),
             action: None,
             button: false,
@@ -514,6 +520,7 @@ impl CodeNode {
             && self.background_image.is_some() == other.background_image.is_some()
             && self.visible_prop == other.visible_prop
             && self.slot == other.slot
+            && self.class_prop == other.class_prop
             && self.action == other.action
             && self.button == other.button
             && self.children.len() == other.children.len()
@@ -604,6 +611,7 @@ struct Wiring {
     text: Option<String>,
     visible: Option<String>,
     slot: Option<Slot>,
+    class: Option<String>,
 }
 
 enum PropRef {
@@ -791,6 +799,7 @@ impl Builder<'_> {
             }
         }
         groups.sort_by_key(|(primary, ..)| *primary);
+        let repainted = repainted_layers(doc);
 
         for (_, set_id, members) in groups {
             let set = set_id.and_then(|id| library.sets.get(&id));
@@ -932,6 +941,9 @@ impl Builder<'_> {
                             (PropKind::Bool(_), BoundProp::Visible) => {
                                 entry.visible = Some(code_name.clone())
                             }
+                            (PropKind::Slot, BoundProp::Component) => {
+                                entry.slot = Some(Slot::Replace(code_name.clone()))
+                            }
                             _ => self.findings.push(Finding::new(
                                 Some(*target),
                                 PROPERTY_UNSUPPORTED,
@@ -942,7 +954,14 @@ impl Builder<'_> {
                             )),
                         }
                     }
-                    if kind == PropKind::Slot {
+                    // A swap that no variant binds to a layer replaces the one
+                    // that shows its default. One that others bind has no layer
+                    // here: a button without its icon.
+                    let bound = defs
+                        .iter()
+                        .flat_map(|def| &def.props)
+                        .any(|other| other.id == prop.id && !other.bindings.is_empty());
+                    if kind == PropKind::Slot && !bound {
                         let swapped = match &prop.default {
                             VarValue::String { value } => ComponentId::from_str(value).ok(),
                             _ => None,
@@ -969,6 +988,33 @@ impl Builder<'_> {
                             )),
                         }
                     }
+                }
+            }
+            // A layer that some instance repaints takes the color as classes.
+            for def in &defs {
+                for id in doc.scene.descendants_of(def.root) {
+                    let Some(node) = doc.scene.get(id) else {
+                        continue;
+                    };
+                    if id == def.root || !repainted.contains(&id) || repaint(node).is_none() {
+                        continue;
+                    }
+                    let design_prop_name = format!("{} class name", node.name);
+                    let index = match by_design_name.get(&design_prop_name) {
+                        Some(index) => *index,
+                        None => {
+                            props.push(CodeProp {
+                                name: identifier(
+                                    &camel_case(&design_prop_name, "layerClassName"),
+                                    &mut taken,
+                                ),
+                                kind: PropKind::Text(String::new()),
+                            });
+                            by_design_name.insert(design_prop_name, props.len() - 1);
+                            props.len() - 1
+                        }
+                    };
+                    wiring.entry(id).or_default().class = Some(props[index].name.clone());
                 }
             }
             // Template placeholders become slots named after the layer.
@@ -1669,6 +1715,7 @@ impl Builder<'_> {
         if let Some(wiring) = &wiring {
             code.visible_prop = wiring.visible.clone();
             code.slot = wiring.slot.clone();
+            code.class_prop = wiring.class.clone();
         }
         // A property shows or hides the node, whatever the master's flag.
         if code.visible_prop.is_some() {
@@ -2781,6 +2828,16 @@ impl Builder<'_> {
                     Some(ResolvedVarValue::String { value } | ResolvedVarValue::Enum { value }),
                 ) => {
                     if value != *default {
+                        if value.is_empty() {
+                            self.findings.push(Finding::new(
+                                Some(node.id),
+                                TEXT_EMPTY,
+                                format!(
+                                    "{} of this {} is empty, so a box sized by that text collapses. Give it a text, or hide the layer with a `visible` override",
+                                    prop.name, entry.name
+                                ),
+                            ));
+                        }
                         set_prop(&mut props, &prop.name, PropValue::Text(value));
                     }
                 }
@@ -2798,11 +2855,33 @@ impl Builder<'_> {
             }
         }
         let mut inline = false;
+        let master_root = self
+            .doc
+            .components
+            .def(entry.members[member])
+            .and_then(|def| self.doc.scene.get(def.root));
         for override_ in &instance.overrides {
-            let wiring = override_
-                .target_path
-                .last()
-                .and_then(|target| entry.wiring.get(target));
+            let target = override_.target_path.last();
+            let wiring = target.and_then(|target| entry.wiring.get(target));
+            if let Some(color) = one_color(&override_.value) {
+                match target {
+                    // The instance's own classes land on the component's root.
+                    None => {
+                        if let Some(property) = master_root.and_then(repaint) {
+                            code.declare(property, Value::Literal(css_color(color)));
+                            continue;
+                        }
+                    }
+                    Some(target) => {
+                        if let Some(prop) = wiring.and_then(|wiring| wiring.class.as_ref())
+                            && let Some(class) = repaint_class(self.doc, *target, color)
+                        {
+                            set_prop(&mut props, prop, PropValue::Text(class));
+                            continue;
+                        }
+                    }
+                }
+            }
             match (&override_.value, wiring) {
                 (
                     OverrideValue::Text { value },
@@ -2833,6 +2912,18 @@ impl Builder<'_> {
                 _ => inline = true,
             }
         }
+        // The slots of this member, with the color each gives its icon.
+        let slots: Vec<(String, Color)> = self
+            .doc
+            .components
+            .def(entry.members[member])
+            .into_iter()
+            .flat_map(|def| self.doc.scene.descendants_of(def.root))
+            .filter_map(|id| match &entry.wiring.get(&id)?.slot {
+                Some(Slot::Replace(prop)) => Some((prop.clone(), slot_color(self.doc, id)?)),
+                _ => None,
+            })
+            .collect();
         let interactive = entry.interactive;
         let component_name = entry.name.clone();
         let root_size = self
@@ -2866,9 +2957,18 @@ impl Builder<'_> {
                         .iter()
                         .position(|member| *member == component)
                         .unwrap_or(entry.default_member);
+                    let mut filled = entry.variant_props(member);
+                    if let Some((_, color)) = slots.iter().find(|(slot, _)| *slot == prop)
+                        && let Some(layer) = sole_vector(self.doc, component)
+                        && let Some(class_prop) =
+                            entry.wiring.get(&layer).and_then(|wiring| wiring.class.as_ref())
+                        && let Some(class) = repaint_class(self.doc, layer, *color)
+                    {
+                        set_prop(&mut filled, class_prop, PropValue::Text(class));
+                    }
                     let slot = InstanceUse {
                         component: *other,
-                        props: entry.variant_props(member),
+                        props: filled,
                     };
                     set_prop(&mut props, &prop, PropValue::Slot(Box::new(slot)));
                 }
@@ -3969,6 +4069,124 @@ fn has_click(node: &CanvasNode) -> bool {
     node.reactions
         .iter()
         .any(|reaction| matches!(reaction.trigger, Trigger::Click))
+}
+
+/// The layers inside components that an instance somewhere gives one solid
+/// color, itself or through the slot it fills.
+fn repainted_layers(doc: &Doc) -> BTreeSet<NodeId> {
+    let mut layers = BTreeSet::new();
+    for id in doc
+        .scene
+        .roots()
+        .iter()
+        .flat_map(|root| doc.scene.descendants_of(*root))
+    {
+        let Some(NodeData::Instance(instance)) = doc.scene.get(id).map(|node| &node.data) else {
+            continue;
+        };
+        layers.extend(
+            instance
+                .overrides
+                .iter()
+                .filter(|override_| one_color(&override_.value).is_some())
+                .filter_map(|override_| override_.target_path.last().copied()),
+        );
+        let definition = resolved_component(&doc.components, instance)
+            .and_then(|resolved| doc.components.def(resolved.resolved_component));
+        let chosen = definition
+            .into_iter()
+            .flat_map(|definition| &definition.props)
+            .filter(|prop| prop.kind == ComponentPropKind::InstanceSwap)
+            .filter_map(|prop| match instance.prop_values.get(&prop.id)? {
+                VarValue::String { value } => Some((prop, ComponentId::from_str(value).ok()?)),
+                _ => None,
+            })
+            .flat_map(|(prop, component)| {
+                prop.bindings
+                    .iter()
+                    .map(move |binding| (&binding.path, component))
+            });
+        let swapped = instance
+            .overrides
+            .iter()
+            .filter_map(|override_| match &override_.value {
+                OverrideValue::SwapInstance { component } => {
+                    Some((&override_.target_path, *component))
+                }
+                _ => None,
+            });
+        for (path, component) in chosen.chain(swapped) {
+            if path
+                .last()
+                .is_some_and(|slot| slot_color(doc, *slot).is_some())
+            {
+                layers.extend(sole_vector(doc, component));
+            }
+        }
+    }
+    layers
+}
+
+fn one_color(value: &OverrideValue) -> Option<Color> {
+    match value {
+        OverrideValue::Fills { fills } => match fills.as_slice() {
+            [Fill::Solid { color, .. }] => Some(*color),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The color a component gives the icon in its slot. The canvas gives it to the
+/// one shape of whatever icon takes the slot, too.
+fn slot_color(doc: &Doc, slot: NodeId) -> Option<Color> {
+    let NodeData::Instance(instance) = &doc.scene.get(slot)?.data else {
+        return None;
+    };
+    instance
+        .overrides
+        .iter()
+        .filter(|override_| override_.target_path.len() <= 1)
+        .find_map(|override_| one_color(&override_.value))
+}
+
+fn sole_vector(doc: &Doc, component: ComponentId) -> Option<NodeId> {
+    let root = doc.components.def(component)?.root;
+    let mut vectors = doc.scene.descendants_of(root).filter(|id| {
+        doc.scene
+            .get(*id)
+            .is_some_and(|node| matches!(node.data, NodeData::Vector(_)))
+    });
+    let only = vectors.next()?;
+    vectors.next().is_none().then_some(only)
+}
+
+/// The classes that repaint `layer` in `color`.
+fn repaint_class(doc: &Doc, layer: NodeId, color: Color) -> Option<String> {
+    tailwind::declaration_class(&Declaration {
+        property: repaint(doc.scene.get(layer)?)?,
+        value: Value::Literal(css_color(color)),
+    })
+}
+
+/// The class property that holds all of a node's fill, when one class can
+/// replace it.
+fn repaint(node: &CanvasNode) -> Option<Property> {
+    let one_color = |fills: &[Fill]| matches!(fills, [] | [Fill::Solid { .. }]);
+    match &node.data {
+        NodeData::Text(text) => text.style_runs.is_empty().then_some(Property::Color),
+        NodeData::Group(group) => {
+            one_color(group.background.as_slice()).then_some(Property::BackgroundColor)
+        }
+        NodeData::Vector(vector) if vector.path.is_rect() => {
+            one_color(&vector.fills).then_some(Property::BackgroundColor)
+        }
+        // Only a lone fill is drawn in the element's text color.
+        NodeData::Vector(vector) => (vector.strokes.is_empty()
+            && matches!(vector.fills.as_slice(), [Fill::Solid { .. }]))
+        .then_some(Property::Color),
+        _ => None,
+    }
 }
 
 fn set_prop(props: &mut Vec<(String, PropValue)>, name: &str, value: PropValue) {

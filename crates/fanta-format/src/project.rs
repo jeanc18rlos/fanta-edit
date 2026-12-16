@@ -62,6 +62,7 @@ pub mod session;
 // `.fant` snapshots ride on the zip container, which stays native-only.
 #[cfg(feature = "native")]
 mod snapshot;
+mod styles;
 // Source edits persist through `tempfile`, the one non-native dependency.
 #[cfg(feature = "native")]
 mod source_edit;
@@ -108,6 +109,7 @@ pub use session::{
 #[cfg(feature = "native")]
 pub use snapshot::{export_fant_snapshot, import_fant_snapshot};
 pub use read::read_project_files;
+pub use tree_source::{in_parallel, list_folders};
 pub use web::{
     WebDesignReport, WebProjection, WebRaster, WebReport, WebRenderSource, css_blend_mode,
     css_color, emit_web_project_tree, number, web_project_files,

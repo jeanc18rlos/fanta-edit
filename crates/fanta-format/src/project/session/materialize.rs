@@ -417,6 +417,11 @@ fn insert_nodes(scene: &mut Scene, nodes: &[Value]) -> Result<(), SessionError> 
             return Err(SessionError::NeedsFullReader(format!("node {id}")));
         }
         crate::project::read::backfill_required_geometry(&mut value);
+        if value.get("type").and_then(Value::as_str) == Some("instance")
+            && value.get("local_size").is_none_or(Value::is_null)
+        {
+            value["local_size"] = crate::project::read::unsized_instance(&value);
+        }
         let node: CanvasNode = serde_json::from_value(value)
             .map_err(|e| assemble(format!("node deserialize: {e}")))?;
         parsed.push(node);

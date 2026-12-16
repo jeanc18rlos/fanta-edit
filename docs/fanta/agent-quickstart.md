@@ -48,7 +48,7 @@ end-to-end use has passed on a particular installer.
 | `get_editor_state` | Project root, page/component source paths, active page and selection |
 | `get_guidelines` | Design guidance and the current project's design specification |
 | `batch_get` | Read selected IDs or paginated page children; narrow large results |
-| `get_design_system` | Read components, typed variables, modes and bindings |
+| `get_design_system` | Read components, typed variables, modes and bindings; `search` finds components by name, set or page, with the properties an instance can set |
 | `read_fnx_source` | List design source files or read a bounded, line-based slice |
 | `validate_fnx_source` | Validate a complete FNX or managed JSON candidate without writing |
 | `check_project` | List everything wrong with the project's files on disk, as `fanta-check --json` does; writes nothing |

@@ -11,6 +11,7 @@
 
 use super::types::{SourceDiagnostic, SourceSeverity};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Keys the decoder injects structurally on every node value. They are not
 /// authored attributes and never count as unknown.
@@ -44,9 +45,7 @@ pub(crate) fn unknown_attribute_diagnostics(nodes: &[Value]) -> Vec<SourceDiagno
             if STRUCTURAL_KEYS.contains(&key.as_str()) || known.contains(key) {
                 continue;
             }
-            let suggestion = nearest(known.iter().map(String::as_str), key)
-                .map(|candidate| format!("; did you mean `{candidate}`?"))
-                .unwrap_or_default();
+            let suggestion = suggestion(tag, key, known);
             let subject = match &node_name {
                 Some(name) => format!("<{tag}> \"{name}\""),
                 None => format!("<{tag}>"),
@@ -67,6 +66,78 @@ pub(crate) fn unknown_attribute_diagnostics(nodes: &[Value]) -> Vec<SourceDiagno
         }
     }
     diagnostics
+}
+
+/// The unknown attributes of one parsed file, once per attribute and tag.
+pub(crate) fn unknown_attributes(
+    name: &str,
+    text: &str,
+    root: &fanta_fnx::FnxElement,
+) -> Vec<SourceDiagnostic> {
+    let mut found: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let mut pending = vec![root];
+    while let Some(element) = pending.pop() {
+        if let Some(known) = fanta_fnx::type_for_tag(&element.tag).and_then(fanta_doc::known_fields)
+        {
+            for key in element.attrs.keys() {
+                // One side of a size stays in the tree; only a path has none.
+                let side = element.tag != "Vector" && ["width", "height"].contains(&key.as_str());
+                if !STRUCTURAL_KEYS.contains(&key.as_str()) && !known.contains(key) && !side {
+                    *found.entry((&element.tag, key)).or_default() += 1;
+                }
+            }
+        }
+        pending.extend(&element.children);
+    }
+    found
+        .into_iter()
+        .filter_map(|((tag, key), count)| {
+            let known = fanta_fnx::type_for_tag(tag).and_then(fanta_doc::known_fields)?;
+            let subject = if tag == "Vector" {
+                "a shape"
+            } else {
+                &format!("<{tag}>")
+            };
+            let times = if count > 1 {
+                format!(" ({count} times)")
+            } else {
+                String::new()
+            };
+            let finding = SourceDiagnostic::warning(
+                UNKNOWN_ATTRIBUTE,
+                format!(
+                    "{name}: `{key}` on {subject} does nothing{times}{}",
+                    suggestion(tag, key, known)
+                ),
+            )
+            .in_file(name);
+            Some(match text.find(&format!(" {key}=")) {
+                Some(offset) => finding.at_offset(text, offset + 1),
+                None => finding,
+            })
+        })
+        .collect()
+}
+
+/// What to write instead: a near spelling, or the name another language's
+/// attribute has here.
+fn suggestion(tag: &str, key: &str, known: &BTreeSet<String>) -> String {
+    let renamed = match (key, tag) {
+        ("direction", "Frame") => Some("layout"),
+        ("size", "Text") => Some("font_size"),
+        ("weight", "Text") => Some("font_weight"),
+        ("background" | "color", "Vector") => Some("fill"),
+        ("shadow" | "box_shadow", _) => Some("effects"),
+        ("radius" | "border_radius" | "rounded", _) => Some("corner_radius"),
+        _ => None,
+    };
+    let plain = fanta_fnx::plain_attributes(tag).map(|name| -> &str { name });
+    renamed
+        .or_else(|| nearest(known.iter().map(String::as_str).chain(plain), key))
+        // `gap` with `layout="free"` is spelled right.
+        .filter(|candidate| *candidate != key)
+        .map(|candidate| format!("; did you mean `{candidate}`?"))
+        .unwrap_or_default()
 }
 
 /// The known field closest to `target` within edit distance 2, ties broken

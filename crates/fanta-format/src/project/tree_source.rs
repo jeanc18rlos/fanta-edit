@@ -168,6 +168,44 @@ fn not_found(path: &Path) -> std::io::Error {
     )
 }
 
+/// What each of `folders` holds, read like [`in_parallel`] reads files. Walk
+/// a tree with it one level at a time.
+pub fn list_folders(folders: &[PathBuf]) -> Vec<std::io::Result<Vec<std::fs::DirEntry>>> {
+    in_parallel(folders, |folder| std::fs::read_dir(folder)?.collect())
+}
+
+/// `make` of every item, in order, on as many threads as the machine runs at
+/// once. Opening a file waits on the disk and on a virus scanner, so reading
+/// a project of thousands of small files this way takes a fraction of the time.
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], make: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    // WebAssembly has no threads and reports no parallelism.
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    if workers == 1 || items.len() < 64 {
+        return items.iter().map(make).collect();
+    }
+    let make = &make;
+    std::thread::scope(|scope| {
+        let chunks: Vec<_> = items
+            .chunks(items.len().div_ceil(workers))
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || chunk.iter().map(make).collect::<Vec<_>>())
+                    .map_err(|_| chunk)
+            })
+            .collect();
+        chunks
+            .into_iter()
+            .flat_map(|chunk| match chunk {
+                Ok(worker) => worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                // No thread to be had: do its share here.
+                Err(chunk) => chunk.iter().map(make).collect(),
+            })
+            .collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

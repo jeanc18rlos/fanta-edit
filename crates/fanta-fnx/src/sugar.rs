@@ -86,9 +86,8 @@ pub(crate) fn desugar_transform(el: &mut FnxElement) -> Result<(), FnxError> {
 /// "missing field `local_size`".
 ///
 /// An explicit `clip_size`/`local_size` wins; the sugar only fills the gap.
-/// `width`/`height` are always consumed so they don't linger as unknown
-/// attributes. Print never emits `width`/`height`, so machine-written sources
-/// are unaffected.
+/// Both are consumed so they don't linger as unknown attributes; one alone
+/// stays, for the project reader to work the other out.
 pub(crate) fn desugar_size(el: &mut FnxElement) {
     // A Frame's box is its clip size; most other tags size via `local_size`.
     // A Vector's `local_size` is its SVG-viewport CLIP, not its geometry —

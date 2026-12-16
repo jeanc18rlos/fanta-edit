@@ -358,6 +358,7 @@ pub fn track_key(property: MotionProperty) -> String {
             BoundProp::TextStyle => "text_style".to_owned(),
             BoundProp::ClipWidth => "clip_width".to_owned(),
             BoundProp::ClipHeight => "clip_height".to_owned(),
+            BoundProp::Component => "component".to_owned(),
         },
     }
 }

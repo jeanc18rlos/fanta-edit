@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use fanta_codegen::{
     APPROXIMATED, CONTRAST, FontFace, Generation, INSTANCE_INLINED, INTERACTION_UNSUPPORTED,
     NATIVE_STORIES_FILE, Options, PROPERTY_UNSUPPORTED, RASTERIZED, STORIES_FILE, TARGET_SIZE,
-    Target, VARIANT_SWITCH, generate,
+    TEXT_EMPTY, Target, VARIANT_SWITCH, generate,
 };
 use fanta_doc::{
     Action, AssetId, AutoLayout, AxisSizing, BitmapNode, BlendMode, BoundProp, Bounds, CanvasNode,
@@ -1490,6 +1490,41 @@ fn findings_name_the_nodes() {
         .expect("a contrast finding");
     assert!(contrast.message.contains("4.5:1"), "{contrast:?}");
     assert_eq!(generation.manifest.findings, generation.findings);
+}
+
+#[test]
+fn a_text_set_to_nothing_is_a_finding() {
+    let mut doc = design_system();
+    let instances: Vec<NodeId> = doc
+        .scene
+        .roots()
+        .iter()
+        .flat_map(|root| doc.scene.descendants_of(*root))
+        .collect();
+    let mut emptied = Vec::new();
+    for id in instances {
+        if let Some(node) = doc.scene.get_mut(id)
+            && let NodeData::Instance(instance) = &mut node.data
+        {
+            for value in instance.prop_values.values_mut() {
+                if let VarValue::String { value } = value {
+                    value.clear();
+                    emptied.push(id.to_string());
+                }
+            }
+        }
+    }
+    let findings = generate(&doc, &assets(), &options(), None)
+        .expect("generate")
+        .findings;
+    assert!(
+        findings.iter().any(|finding| finding.code == TEXT_EMPTY
+            && finding
+                .node
+                .as_ref()
+                .is_some_and(|node| emptied.contains(node))),
+        "{emptied:?}: {findings:#?}"
+    );
 }
 
 struct StubRender;
@@ -3107,6 +3142,171 @@ fn a_swapped_variant_keeps_its_axes_and_button_text_its_alignment() {
     assert_eq!(row.matches("text-left").count(), 1, "{row}");
     let native = file(&generation, "native/src/components/molecules/Row/Row.tsx");
     assert!(!native.contains("text-left"), "{native}");
+}
+
+/// Text, an on/off layer, one of two icon slots and a repainted icon, all of
+/// it on one instance, and the instance is still the component.
+#[test]
+fn an_instance_set_through_properties_stays_a_component() {
+    let mut design = Design::new();
+    let components = design.page("Components", GroupNode::default());
+    let mut glyph = |name: &str, id: u128| {
+        let root = design.frame(
+            Some(components),
+            name,
+            GroupNode {
+                clip_size: Some([18.0, 18.0]),
+                ..GroupNode::default()
+            },
+            |_| {},
+        );
+        let shape = design.add(
+            Some(root),
+            "Vector",
+            NodeData::Vector(VectorNode {
+                path: PathData::ellipse(0.0, 0.0, 18.0, 18.0),
+                fills: std::iter::once(Fill::solid(Color::BLACK)).collect(),
+                ..VectorNode::default()
+            }),
+            |_| {},
+        );
+        let component = ComponentId::from_u128(id);
+        design.define(ComponentDef::new(component, root, name));
+        (component, shape)
+    };
+    let (placeholder, placeholder_shape) = glyph("Placeholder", 7100);
+    let (add, add_shape) = glyph("Add", 7101);
+    let root = design.frame(
+        Some(components),
+        "Action",
+        GroupNode {
+            clip_size: Some([120.0, 32.0]),
+            auto_layout: Some(row([8.0; 4], 8.0)),
+            ..GroupNode::default()
+        },
+        |_| {},
+    );
+    let leading = design.instance(root, "Leading", placeholder, [18.0, 18.0], |_, _| {});
+    let label = design.text(
+        root,
+        "Label",
+        text(
+            "Action",
+            [40.0, 24.0],
+            style(16.0, 500, Color::BLACK),
+            TextAutoResize::WidthAndHeight,
+        ),
+        |_| {},
+    );
+    let repaint = |layer: Option<NodeId>, color: &str| Override {
+        target_path: layer.into_iter().collect(),
+        target_prop: BoundProp::FillColor { index: 0 },
+        value: OverrideValue::Fills {
+            fills: std::iter::once(Fill::solid(hex(color))).collect(),
+        },
+    };
+    let trailing = design.instance(
+        root,
+        "Trailing",
+        placeholder,
+        [18.0, 18.0],
+        |_, instance| {
+            instance
+                .overrides
+                .push(repaint(Some(placeholder_shape), "#D0D0D0"));
+        },
+    );
+    let property = |id: u128, name: &str, kind, default, layer, prop| ComponentPropDef {
+        id: ComponentPropId::from_u128(id),
+        name: name.into(),
+        kind,
+        formatter: ComponentPropFormatter::Auto,
+        default,
+        bindings: vec![PropBindingTarget {
+            path: std::iter::once(layer).collect(),
+            prop,
+        }],
+    };
+    let string = |value: &str| VarValue::String {
+        value: value.into(),
+    };
+    let mut action = ComponentDef::new(ComponentId::from_u128(7102), root, "Action");
+    action.props = vec![
+        text_prop(7200, "Label", "Action", label),
+        property(
+            7201,
+            "Leading ?",
+            ComponentPropKind::Bool,
+            VarValue::Boolean { value: true },
+            leading,
+            BoundProp::Visible,
+        ),
+        property(
+            7202,
+            "Trailing",
+            ComponentPropKind::InstanceSwap,
+            string(&placeholder.to_string()),
+            trailing,
+            BoundProp::Component,
+        ),
+    ];
+    let action_id = action.id;
+    design.define(action);
+    let app = design.page("App", GroupNode::default());
+    let home = design.frame(Some(app), "Home", screen_frame(), |_| {});
+    design.instance(home, "Share", action_id, [120.0, 32.0], |_, instance| {
+        instance.prop_values = BTreeMap::from([
+            (ComponentPropId::from_u128(7200), string("Share")),
+            (
+                ComponentPropId::from_u128(7201),
+                VarValue::Boolean { value: false },
+            ),
+            (
+                ComponentPropId::from_u128(7202),
+                string(&add.to_string()),
+            ),
+        ]);
+    });
+    design.instance(home, "Add layer", add, [18.0, 18.0], |_, instance| {
+        instance.overrides.push(repaint(Some(add_shape), "#EBEBEB"));
+        instance.overrides.push(repaint(None, "#1D1D1D"));
+    });
+    let generation = generate(&design.doc, &BTreeMap::new(), &options(), None).expect("generate");
+
+    assert!(
+        generation
+            .findings
+            .iter()
+            .all(|finding| finding.code != INSTANCE_INLINED),
+        "{:#?}",
+        generation.findings
+    );
+    for package in ["web", "native"] {
+        let home = file(&generation, &format!("{package}/src/screens/Home/Home.tsx"));
+        for expected in [
+            "leading={false}",
+            "label=\"Share\"",
+            // The slot's color, which the canvas gives any icon that takes it.
+            "trailing={<Add vectorClassName=\"text-[#D0D0D0]\" />}",
+            "vectorClassName=\"text-[#EBEBEB]\"",
+            "bg-[#1D1D1D]",
+        ] {
+            assert!(home.contains(expected), "{expected} in {home}");
+        }
+        let action = file(
+            &generation,
+            &format!("{package}/src/components/molecules/Action/Action.tsx"),
+        );
+        assert_eq!(action.matches("{trailing ?? (").count(), 1, "{action}");
+        let add = file(
+            &generation,
+            &format!("{package}/src/components/atoms/Add/Add.tsx"),
+        );
+        assert!(
+            add.contains("text-[#000000] overflow-visible\", vectorClassName)}"),
+            "{add}"
+        );
+    }
 }
 
 /// R13 checks text against the solid paint behind it: not on a gradient,

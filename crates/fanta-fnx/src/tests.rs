@@ -194,7 +194,7 @@ fn embedded_objects_print_identically_across_insertion_orders() {
         original_metadata,
         "printing must not reorder the caller's opaque metadata"
     );
-    assert!(source.contains(r##"background={{"color": fnxColor("#2563EB"), "kind": "solid"}}"##));
+    assert!(source.contains(r##"background="#2563EB""##));
     assert!(source.contains(r#"meta={{"a": {"a": "literal reference", "z": 21.762165069580078}, "z": [{"a": "$Colors/Accent", "z": 9}, null, 3, false]}}"#));
     assert!(source.contains(r#"component="COMP0000000000000000000000""#));
 
@@ -236,11 +236,11 @@ fn printed_source_looks_like_react() {
     assert!(text.contains("<Instance"));
     // Nesting: the inner frame's instance child closes inside it.
     assert!(text.contains("</Frame>"));
-    // Color sugar: the root background {r:37,g:99,b:235,a:255} renders as a
-    // compact TSX-valid helper call, not a verbose JSON object.
+    // The root background {r:37,g:99,b:235,a:255} renders as a plain
+    // attribute, not a verbose JSON object.
     assert!(
-        text.contains("fnxColor(\"#2563EB\")"),
-        "color should render through fnxColor: {text}"
+        text.contains("background=\"#2563EB\""),
+        "a solid background should render as its color: {text}"
     );
     assert!(text.contains("id=\"ROOT0000000000000000000000\""));
     assert_eq!(tree.sidecar.len(), nodes.len());
@@ -249,7 +249,9 @@ fn printed_source_looks_like_react() {
 
 #[test]
 fn generated_color_sugar_is_valid_tsx_and_legacy_colors_still_parse() {
-    let nodes = sample();
+    let mut nodes = sample();
+    // Nested in JSON no plain attribute replaces.
+    nodes[0]["meta"] = json!({ "color": { "r": 37, "g": 99, "b": 235, "a": 255 } });
     let tree = tree_from_nodes(&nodes).unwrap();
     let text = print_doc("Card", &tree.root);
     assert!(text.contains("fnxColor(\"#2563EB\")"));
@@ -2245,7 +2247,8 @@ fn bound_props_mirror_matches_fanta_doc() {
             | BoundProp::TextStyle
             | BoundProp::ClipWidth
             | BoundProp::ClipHeight
-            | BoundProp::ImageFill { .. } => {}
+            | BoundProp::ImageFill { .. }
+            | BoundProp::Component => {}
         }
     }
 
@@ -2262,6 +2265,7 @@ fn bound_props_mirror_matches_fanta_doc() {
         BoundProp::ClipWidth,
         BoundProp::ClipHeight,
         BoundProp::ImageFill { index: 0 },
+        BoundProp::Component,
     ];
     assert_eq!(variants.len(), crate::refs::BOUND_PROPS.len());
     let mut sorted = variants;
@@ -2383,7 +2387,8 @@ fn seventeen_digit_floats_survive_the_text_boundary() {
     for spelling in [
         "x={21.762165069580078}",
         "y={1234.5678901234567}",
-        "clip_size={[935.6572265625001, 0.30000000000000004]}",
+        "width={935.6572265625001}",
+        "height={0.30000000000000004}",
     ] {
         assert!(
             printed.contains(spelling),

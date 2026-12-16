@@ -119,10 +119,17 @@ show one complete component or section before moving to the next:
 
 ### FNX pitfalls (each of these has burned an agent before)
 
-- **Colors are `fnxColor("#RRGGBB[AA]")` calls, never bare hex.** A bare
-  `"#FF0000"` attribute value fails to parse; always wrap:
-  `fill={fnxColor("#2563EB")}` style, and inside JSON payloads use the same
-  call syntax wherever the canonical source shows it.
+- **Layout and style are plain attributes, not JSON structs**:
+  `<Frame layout="column" gap={16} padding={24} background="$Theme/surface">`,
+  `<Text content="Team" font_size={24} font_weight={600} color="#111827" />`,
+  `fill="#2563EB"`, `border="1 $Theme/line"`, `width="fill"`. `AGENTS.md` in the
+  project lists them all.
+- **Shared styles go in `page.fss`** beside `page.fnx` (`master.fss` for a
+  component), imported with `import "./page.fss";`. A rule styles every layer
+  of its name: `.member-row { layout: row; gap: 12; }` is for layers named
+  "Member row". An attribute on a layer wins over its rule.
+- **Inside a JSON payload a color is a `fnxColor("#RRGGBB[AA]")` call**, never
+  bare hex.
 - **Gradient fills are NESTED.** A fill of kind `gradient` wraps a `gradient`
   object that has its own `kind`:
   `{"kind": "gradient", "gradient": {"kind": "linear", "start": [0,0],

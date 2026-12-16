@@ -789,6 +789,26 @@ impl ArtifactSession {
     /// with its `fnx` import pointed at the project root from the artifact's
     /// folder (a variant is a folder deeper than a page), sidecar and header.
     pub fn project_to_files(&self) -> Result<Vec<(String, Vec<u8>)>, SessionError> {
+        let (fnx_name, _, _) = file_names(self.kind);
+        let mut files = Vec::new();
+        for (name, bytes) in self.project_to_joined_files()? {
+            if name != fnx_name {
+                files.push((name, bytes));
+                continue;
+            }
+            let (source, styles) = crate::project::styles::separated(fnx_name, bytes)?;
+            files.push((name, source));
+            if let Some((name, styles)) = crate::project::styles::styles_name(fnx_name).zip(styles)
+            {
+                files.push((name.to_owned(), styles));
+            }
+        }
+        Ok(files)
+    }
+
+    /// [`Self::project_to_files`] with the stylesheet still joined to the
+    /// source, as the project writer takes it.
+    pub(super) fn project_to_joined_files(&self) -> Result<Vec<(String, Vec<u8>)>, SessionError> {
         let depth = self.meta.design_dir.components().count();
         let (fnx_name, _, _) = file_names(self.kind);
         let mut files = self.project_to_files_unplaced()?;
@@ -2302,12 +2322,9 @@ pub fn load_artifact_session(
     let disk_hash = hash_pairs(&files);
     let fn_name = meta.slug.replace('-', "_");
     let (ir, node_map) = load_ir_and_map(meta.kind, &files, &fn_name, &ref_table)?;
-    let source_text = file_bytes(&files, file_names(meta.kind).0)
-        .ok_or_else(|| SessionError::other("artifact source disappeared while opening"))?;
-    let source_text = std::str::from_utf8(&source_text)
-        .map_err(|error| SessionError::other(error.to_string()))?;
+    let source_text = design_text(&files, file_names(meta.kind).0)?;
     let mut source =
-        FnxSourceMirror::from_source_with(source_text, ir.sidecar(), Arc::clone(&ref_table))?;
+        FnxSourceMirror::from_source_with(&source_text, ir.sidecar(), Arc::clone(&ref_table))?;
     let missing_ids = source.insert_missing_ids(ir.sidecar())?;
     let persisted_sidecar: Option<FnxSidecar> = file_bytes(&files, file_names(meta.kind).1)
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -2410,9 +2427,8 @@ fn load_ir_and_map(
     refs: &RefTable,
 ) -> Result<(ArtifactIr, NodeMapEdition), SessionError> {
     let (fnx_name, ids_name, header_name) = file_names(kind);
-    let source = file_bytes(files, fnx_name)
-        .ok_or_else(|| SessionError::other(format!("missing {fnx_name}")))?;
-    let source = std::str::from_utf8(&source).map_err(|e| SessionError::other(e.to_string()))?;
+    let source = design_text(files, fnx_name)?;
+    let source = source.as_str();
     let sidecar_bytes = file_bytes(files, ids_name);
     let sidecar = crate::project::read::persisted_fnx_sidecar(source, sidecar_bytes.as_deref())?;
     let header: Value = file_bytes(files, header_name)
@@ -2476,6 +2492,16 @@ pub fn write_artifact_files(
         let path = design_dir.join(name);
         atomic_write(&path, bytes)?;
         written.push(name.clone());
+        if let Some(styles) = crate::project::styles::styles_name(name)
+            && !files.iter().any(|(name, _)| name == styles)
+        {
+            match fs::remove_file(design_dir.join(styles)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
     }
     Ok(written)
 }
@@ -2517,6 +2543,24 @@ fn file_names(kind: ArtifactKind) -> (&'static str, &'static str, &'static str) 
         ArtifactKind::Graphics => ("graphics.fnx", "graphics.ids.json", "graphics.json"),
         _ => ("source.fnx", "source.ids.json", "header.json"),
     }
+}
+
+/// The design source in a file set, with the stylesheet it imports.
+pub(super) fn design_text(
+    files: &[(String, Vec<u8>)],
+    fnx_name: &str,
+) -> Result<String, SessionError> {
+    let text = |name: &str| {
+        let bytes = file_bytes(files, name)
+            .ok_or_else(|| std::io::Error::other(format!("missing {name}")))?;
+        String::from_utf8(bytes).map_err(std::io::Error::other)
+    };
+    let source = text(fnx_name).map_err(|error| SessionError::other(error.to_string()))?;
+    Ok(crate::project::styles::joined(
+        Path::new(fnx_name),
+        source,
+        |path| text(path.to_string_lossy().as_ref()),
+    )?)
 }
 
 fn file_bytes(files: &[(String, Vec<u8>)], name: &str) -> Option<Vec<u8>> {

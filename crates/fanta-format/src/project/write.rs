@@ -47,8 +47,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use super::layout::{
     ACTIVE_MODES_JSON, ASSET_LIBRARY_JSON, ASSETS_DIR, COMPONENTS_DIR, DEF_JSON, DOC_DIR,
-    FANTA_JSON, FLOW_START_JSON, FLOWS_JSON, LOOSE_DIR, MASTER_FNX, MASTER_IDS, METADATA_JSON,
-    MOTION_JSON, NODES_DIR, PAGE_FNX, PAGE_IDS, PAGE_JSON, PAGES_DIR, PRESENTATION_JSON,
+    FANTA_JSON, FLOW_START_JSON, FLOWS_JSON, LOOSE_DIR, MASTER_FNX, MASTER_FSS, MASTER_IDS,
+    METADATA_JSON,
+    MOTION_JSON, NODES_DIR, PAGE_FNX, PAGE_FSS, PAGE_IDS, PAGE_JSON, PAGES_DIR, PRESENTATION_JSON,
     PROJECT_VERSION, ProjectManifest, SET_JSON, SETS_JSON, STYLES_JSON, VARIABLES_JSON,
     WORKSPACE_FNX, id_from_key, json_bytes, json_key, slugify, sorted_entries,
 };
@@ -164,6 +165,8 @@ pub(crate) type ProjectedFiles = BTreeMap<PathBuf, Arc<Vec<u8>>>;
 pub struct ProjectWriteCache {
     doc_id: Option<DocId>,
     designs: BTreeMap<PathBuf, CachedDesign>,
+    /// The project written to, whose stylesheets a reprinted design keeps.
+    root: Option<PathBuf>,
 }
 
 struct CachedDesign {
@@ -421,6 +424,7 @@ fn write_project_tree_impl(
         validate_expected_disk_paths(expected_disk)?;
     }
     let doc = with_absent_links_stored(dir, doc, assets);
+    cache.root = Some(dir.to_path_buf());
     let mut files = project_files_cached_with_sources(&doc, cache, sources)?;
     let managed = managed_assets(&doc, assets);
     files.insert(
@@ -1333,8 +1337,11 @@ fn design_fingerprint(
     fn_name: &str,
     nodes: &[NodeId],
     refs_digest: &[u8; 32],
+    styles: &str,
 ) -> Result<[u8; 32]> {
     let mut hasher = Sha256::new();
+    hasher.update((styles.len() as u64).to_le_bytes());
+    hasher.update(styles.as_bytes());
     hasher.update(fnx_name.as_bytes());
     hasher.update([0]);
     hasher.update(fn_name.as_bytes());
@@ -1371,15 +1378,24 @@ fn project_design_cached(
     sources: &BTreeMap<PathBuf, (Vec<u8>, Vec<u8>)>,
 ) -> Result<()> {
     if let Some((source, sidecar)) = sources.get(design_dir) {
-        files.insert(
-            design_dir.join(fnx_name),
-            Arc::new(placed_source(design_dir, source)),
-        );
+        files.extend(source_files(
+            design_dir,
+            fnx_name,
+            placed_source(design_dir, source),
+        )?);
         files.insert(design_dir.join(ids_name), Arc::new(sidecar.clone()));
         cache.designs.remove(design_dir);
         return Ok(());
     }
-    let fingerprint = design_fingerprint(doc, fnx_name, fn_name, nodes, refs_digest)?;
+    let styles = cache
+        .root
+        .as_ref()
+        .zip(super::styles::styles_name(fnx_name))
+        .and_then(|(root, name)| {
+            fs::read_to_string(root.join(design_dir).join(name)).ok()
+        })
+        .unwrap_or_default();
+    let fingerprint = design_fingerprint(doc, fnx_name, fn_name, nodes, refs_digest, &styles)?;
     if let Some(cached) = cache.designs.get(design_dir)
         && cached.fingerprint == fingerprint
     {
@@ -1400,7 +1416,8 @@ fn project_design_cached(
         write_linked_paths(&mut value, linked);
         values.push(value);
     }
-    let produced = project_fnx_design(design_dir, fnx_name, ids_name, &values, fn_name, refs)?;
+    let produced =
+        project_fnx_design(design_dir, fnx_name, ids_name, &values, fn_name, refs, &styles)?;
     for (relative, bytes) in &produced {
         files.insert(relative.clone(), bytes.clone());
     }
@@ -1426,6 +1443,20 @@ pub(crate) fn placed_source(design_dir: &Path, source: &[u8]) -> Vec<u8> {
     }
 }
 
+/// A design's source, styles joined to it or not, as the files it is kept in.
+fn source_files(
+    design_dir: &Path,
+    fnx_name: &str,
+    source: Vec<u8>,
+) -> Result<Vec<(PathBuf, Arc<Vec<u8>>)>> {
+    let (source, styles) = super::styles::separated(fnx_name, source)?;
+    let mut files = vec![(design_dir.join(fnx_name), Arc::new(source))];
+    if let Some((name, styles)) = super::styles::styles_name(fnx_name).zip(styles) {
+        files.push((design_dir.join(name), Arc::new(styles)));
+    }
+    Ok(files)
+}
+
 /// Project one design's `.fnx` source + `.ids` sidecar into `design_dir`. If
 /// the bucket can't be encoded as a single-rooted `.fnx` tree (e.g. a
 /// multi-root bucket from corrupt data, or a node whose `type` has no JSX tag
@@ -1438,21 +1469,28 @@ fn project_fnx_design(
     nodes: &[Value],
     fn_name: &str,
     refs: &fanta_fnx::RefTable,
+    styles: &str,
 ) -> Result<Vec<(PathBuf, Arc<Vec<u8>>)>> {
     match fanta_fnx::encode_subtree_with(nodes, fn_name, refs) {
-        Ok((text, sidecar)) => Ok(vec![
-            (
-                design_dir.join(fnx_name),
-                Arc::new(
-                    fanta_fnx::with_module_depth(text, design_dir.components().count())
-                        .into_bytes(),
-                ),
-            ),
-            (
+        Ok((text, sidecar)) => {
+            let text = fanta_fnx::with_module_depth(text, design_dir.components().count());
+            let styled = match super::styles::styles_name(fnx_name) {
+                // A stylesheet that does not parse is not worth keeping.
+                Some(name) => fanta_fnx::derive_styles(&text, styles, name)
+                    .or_else(|_| fanta_fnx::derive_styles(&text, "", name))
+                    .map_err(|error| {
+                        FormatError::InvalidProjectTree(format!("{fnx_name}: {error}"))
+                    })?,
+                None => None,
+            };
+            let mut files =
+                source_files(design_dir, fnx_name, styled.unwrap_or(text).into_bytes())?;
+            files.push((
                 design_dir.join(ids_name),
                 Arc::new(json_bytes(&serde_json::to_value(&sidecar)?)?),
-            ),
-        ]),
+            ));
+            Ok(files)
+        }
         Err(e) => {
             tracing::warn!(
                 target: "fanta::format",
@@ -1830,10 +1868,16 @@ fn is_generated_artifact(relative: &Path) -> bool {
         ]
         .contains(name),
         [COMPONENTS_DIR, SETS_JSON] | [ASSETS_DIR, ASSET_INDEX_FILE] => true,
-        [PAGES_DIR, _, name] => [PAGE_JSON, PAGE_FNX, PAGE_IDS].contains(name),
-        [COMPONENTS_DIR, _, name] => [DEF_JSON, MASTER_FNX, MASTER_IDS, SET_JSON].contains(name),
+        [PAGES_DIR, _, name] => [PAGE_JSON, PAGE_FNX, PAGE_FSS, PAGE_IDS].contains(name),
+        [COMPONENTS_DIR, _, name] => {
+            [DEF_JSON, MASTER_FNX, MASTER_FSS, MASTER_IDS, SET_JSON].contains(name)
+        }
         // A variant folder is named after the variant, so it can be `nodes`.
-        [COMPONENTS_DIR, _, _, name] if [DEF_JSON, MASTER_FNX, MASTER_IDS].contains(name) => true,
+        [COMPONENTS_DIR, _, _, name]
+            if [DEF_JSON, MASTER_FNX, MASTER_FSS, MASTER_IDS].contains(name) =>
+        {
+            true
+        }
         [PAGES_DIR | COMPONENTS_DIR, _, NODES_DIR, name] => {
             Path::new(name)
                 .extension()
@@ -3689,6 +3733,7 @@ mod tests {
             &nodes,
             "Multi",
             &fanta_fnx::RefTable::default(),
+            "",
         )
         .unwrap()
         .into_iter()

@@ -47,10 +47,6 @@ pub struct MapReport {
     /// `componentPropAssignments` (the typed, schema-keyed view of an instance's
     /// chosen prop values — distinct from the override list).
     pub instances_with_prop_values: usize,
-    /// Number of component-property **defaults** applied to a bound descendant
-    /// because the instance left that prop unset (so the descendant shows the
-    /// prop default rather than the master's authored placeholder).
-    pub prop_defaults_applied: usize,
     /// Number of instances of a component **set** whose variant selection (its
     /// variant `prop_values`) picked a specific member def — i.e. variant
     /// selection actually ran (vs. falling back to the set's default variant).

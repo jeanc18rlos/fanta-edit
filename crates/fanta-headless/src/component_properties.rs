@@ -1,6 +1,8 @@
+use anyhow::{Context as _, bail};
 use fanta_doc::{
     BoundProp, CanvasNode, ComponentId, ComponentPropDef, ComponentPropFormatter, ComponentPropId,
-    ComponentPropKind, Doc, NodeData, NodeId, Operation, PropBindingTarget, VarValue,
+    ComponentPropKind, Doc, NodeData, NodeId, Operation, PropBindingTarget, ResolvedVarValue,
+    VarValue,
 };
 
 /// The property kinds offered by the component-master authoring menu.
@@ -57,7 +59,9 @@ pub struct ComponentBindingCandidate {
     pub label: String,
 }
 
-/// Build the schema replacement needed to append one component property.
+/// Build the schema replacement needed to append one component property. A
+/// variant set gets it on every member, under one id, so an instance keeps its
+/// value when it switches variant.
 ///
 /// Variant properties are authored across every member of their component set
 /// with one shared property id. The resolver uses that shared id to select a
@@ -67,32 +71,94 @@ pub fn create_component_property_operations(
     component: ComponentId,
     requested_kind: CreateComponentPropertyKind,
 ) -> Vec<Operation> {
-    let Some(definition) = doc.components.def(component) else {
-        return Vec::new();
-    };
-
-    if requested_kind == CreateComponentPropertyKind::Variant {
-        return create_variant_property_operations(doc, component);
-    }
-
+    let members = masters_of(doc, component);
     let Some(kind) = requested_kind.component_kind() else {
-        return Vec::new();
+        return members.first().map_or_else(Vec::new, |member| {
+            create_variant_property_operations(doc, *member)
+        });
     };
-    let old = definition.props.clone();
-    let mut new = old.clone();
-    new.push(ComponentPropDef {
-        id: ComponentPropId::new(),
-        name: unique_property_name(&old, requested_kind.label()),
-        default: kind.default_value(),
-        kind,
-        formatter: ComponentPropFormatter::default(),
-        bindings: Vec::new(),
-    });
-    vec![Operation::SetComponentProps {
+    let id = ComponentPropId::new();
+    members
+        .into_iter()
+        .filter_map(|component| {
+            let old = doc.components.def(component)?.props.clone();
+            let mut new = old.clone();
+            new.push(ComponentPropDef {
+                id,
+                name: unique_property_name(&old, requested_kind.label()),
+                default: kind.default_value(),
+                kind: kind.clone(),
+                formatter: ComponentPropFormatter::default(),
+                bindings: Vec::new(),
+            });
+            Some(Operation::SetComponentProps {
+                component,
+                old,
+                new,
+            })
+        })
+        .collect()
+}
+
+/// The members of a variant set, or the one component itself.
+pub fn masters_of(doc: &Doc, component: ComponentId) -> Vec<ComponentId> {
+    match doc.components.sets.get(&component) {
+        Some(set) => set.members.clone(),
+        None => vec![component],
+    }
+}
+
+/// Bind a property to the layer of this name in one master, at the field its
+/// kind drives. `None` when the master has no such layer.
+pub fn bind_component_property_to_layer(
+    doc: &Doc,
+    component: ComponentId,
+    property: ComponentPropId,
+    layer: &str,
+) -> anyhow::Result<Option<Vec<Operation>>> {
+    let definition = doc
+        .components
+        .def(component)
+        .context("component master is missing")?;
+    let kind = &definition
+        .props
+        .iter()
+        .find(|current| current.id == property)
+        .context("component property is missing")?
+        .kind;
+    let target = match kind {
+        ComponentPropKind::Text => BoundProp::TextContent,
+        ComponentPropKind::Bool => BoundProp::Visible,
+        ComponentPropKind::InstanceSwap => BoundProp::Component,
+        _ => {
+            bail!("`layer` works for text, boolean and instance_swap; use bind_component_property")
+        }
+    };
+    let mut layers = doc
+        .scene
+        .descendants_of(definition.root)
+        .filter(|id| *id != definition.root)
+        .filter_map(|id| doc.scene.get(id))
+        .filter(|node| node.name == layer);
+    let Some(node) = layers.next() else {
+        return Ok(None);
+    };
+    if layers.next().is_some() {
+        bail!("`{}` has several layers named `{layer}`", definition.name);
+    }
+    if !target.applies_to(node) {
+        bail!(
+            "layer `{layer}` of `{}` has nothing this property can set",
+            definition.name
+        );
+    }
+    Ok(Some(set_component_property_binding_operations(
+        doc,
         component,
-        old,
-        new,
-    }]
+        node.id,
+        target,
+        Some(property),
+    )))
 }
 
 /// Whether the selected component has another set axis that can be exposed as
@@ -233,6 +299,7 @@ pub fn component_binding_candidates(node: &CanvasNode) -> Vec<ComponentBindingCa
     let scalar_candidates = [
         (BoundProp::CornerRadius, "Corner radius"),
         (BoundProp::TextContent, "Text"),
+        (BoundProp::Component, "Component"),
         (BoundProp::ClipWidth, "Width"),
         (BoundProp::ClipHeight, "Height"),
     ];
@@ -264,7 +331,8 @@ pub fn component_property_accepts_binding(kind: &ComponentPropKind, target: Boun
             target,
             BoundProp::FillColor { .. } | BoundProp::StrokeColor { .. }
         ),
-        ComponentPropKind::InstanceSwap | ComponentPropKind::Variant { .. } => false,
+        ComponentPropKind::InstanceSwap => matches!(target, BoundProp::Component),
+        ComponentPropKind::Variant { .. } => false,
     }
 }
 
@@ -319,6 +387,14 @@ pub fn set_component_property_binding_operations(
             .iter_mut()
             .find(|definition| definition.id == property_id)
     {
+        // A property starts empty. The label or icon it takes over keeps its
+        // words or its component, or every instance would lose them.
+        if definition.bindings.is_empty()
+            && definition.default == definition.kind.default_value()
+            && let Some(ResolvedVarValue::String { value }) = target_prop.read_resolved(node)
+        {
+            definition.default = VarValue::String { value };
+        }
         definition.bindings.push(target);
     }
     if new == old {
@@ -363,6 +439,32 @@ mod tests {
             Some(Operation::SetComponentProps { new, .. }) => new,
             _ => panic!("expected a component schema replacement"),
         }
+    }
+
+    #[test]
+    fn a_label_that_becomes_a_property_keeps_its_words() {
+        let (mut doc, component, _, text) = master_with_text();
+        for operation in
+            create_component_property_operations(&doc, component, CreateComponentPropertyKind::Text)
+        {
+            doc.apply(operation).expect("create the property");
+        }
+        let property = doc.components.defs[&component].props[0].id;
+
+        let operations = set_component_property_binding_operations(
+            &doc,
+            component,
+            text,
+            BoundProp::TextContent,
+            Some(property),
+        );
+
+        assert_eq!(
+            replacement(&operations)[0].default,
+            VarValue::String {
+                value: "Label".into(),
+            }
+        );
     }
 
     #[test]

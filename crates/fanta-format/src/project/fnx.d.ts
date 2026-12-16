@@ -277,6 +277,10 @@ declare global {
     subpath_rules?: readonly ("non-zero" | "even-odd")[];
   }
 
+  /** `"#RRGGBB"`, `"#RRGGBBAA"` or a token, `"$Collection/Name"`. */
+  type FnxPlainColor = `#${string}` | `$${string}`;
+  type FnxAlign = "start" | "center" | "end" | "stretch" | "baseline";
+
   interface FnxNodeProps {
     [attribute: string]: unknown;
     children?: JSX.Element | readonly JSX.Element[];
@@ -291,12 +295,27 @@ declare global {
     x?: number;
     y?: number;
     /**
-     * Size sugar, accepted on load: folds into `clip_size` on a Frame and
-     * `local_size` on every other element (an explicit canonical field wins).
-     * The editor always writes the canonical fields back.
+     * The size: `clip_size` on a Frame and `local_size` on every other element
+     * (an explicit one wins). `"fill"` takes the parent's free space, or its
+     * whole cross side; `"hug"` fits the content.
      */
-    width?: number;
-    height?: number;
+    width?: number | "fill" | "hug";
+    height?: number | "fill" | "hug";
+    /** Share of the free space along the parent's `layout`. */
+    grow?: number;
+    align_self?: FnxAlign;
+    /** Out of the parent's `layout`, at its own `x` and `y`. */
+    absolute?: boolean;
+    /** The color of a shape, or `"none"`. A Frame has `background`. */
+    fill?: FnxPlainColor | "none";
+    /** Width and color inside the box: `"1 #E5E7EB"`, `"1 $Theme/line"`. */
+    border?: string;
+    border_top?: string;
+    border_right?: string;
+    border_bottom?: string;
+    border_left?: string;
+    /** Width and color centered on the line: `"2 #111827 round"`. */
+    stroke?: string;
     transform?: FnxTransform;
     /**
      * Bit-packed node flags (locked = 1<<0, hidden = 1<<1, isolated blend =
@@ -311,7 +330,8 @@ declare global {
     layout_child?: FnxLayoutChild;
     /** What a template's users may change here; absent ⇒ nothing is denied. */
     editing?: FnxEditingRules;
-    corner_radius?: number;
+    /** A number, or a token: `"$radius/md"`. */
+    corner_radius?: number | string;
     corner_radii?: readonly [number, number, number, number];
     /** iOS-squircle amount, 0..=1. */
     corner_smoothing?: number;
@@ -335,17 +355,31 @@ declare global {
   }
 
   interface FnxFrameProps extends FnxNodeProps {
-    background?: FnxFill;
+    background?: FnxPlainColor | FnxFill;
+    /** The flow of the children; the next attributes need it. */
+    layout?: "row" | "column" | "grid" | "free";
+    gap?: number;
+    /** Every side, `[vertical, horizontal]` or `[top, right, bottom, left]`. */
+    padding?: number | readonly [number, number] | readonly [number, number, number, number];
+    justify?: "start" | "center" | "end" | "between" | "evenly";
+    align?: FnxAlign;
+    wrap?: boolean;
+    /** The axes whose `width` or `height` follow the content. */
+    hug?: "width" | "height" | "both";
+    min_width?: number;
+    min_height?: number;
+    max_width?: number;
+    max_height?: number;
     background_fills?: readonly FnxFill[];
     clip_size?: FnxSize;
-    clip_content?: boolean;
     /** Deprecated coarse toggle; prefer `scroll_direction`. */
     scrollable?: boolean;
     /** Prototype overflow axes (Figma scroll direction). */
     scroll_direction?: "none" | "horizontal" | "vertical" | "both";
     /** Authored initial scroll offset `[x, y]`. */
     scroll_offset?: readonly [number, number];
-    auto_layout?: FnxAutoLayout;
+    /** What the plain layout attributes leave out. */
+    auto_layout?: Partial<FnxAutoLayout>;
     grid?: FnxGridLayout;
     explicit_modes?: Readonly<Record<string, string>>;
   }
@@ -370,7 +404,18 @@ declare global {
 
   interface FnxTextProps extends FnxNodeProps {
     content?: string;
-    style?: FnxTextStyle;
+    color?: FnxPlainColor;
+    font_size?: number;
+    font_weight?: number;
+    font_family?: string;
+    font_italic?: boolean;
+    /** A multiple of the font size. */
+    line_height?: number;
+    letter_spacing?: number;
+    /** A token for the whole text style: `"$Type/Heading"`. */
+    typography?: string;
+    /** What the attributes above leave out. */
+    style?: Partial<FnxTextStyle>;
     style_runs?: readonly FnxTextStyleRun[];
     align?: "left" | "center" | "right" | "justify";
     vertical_align?: "top" | "center" | "bottom";

@@ -178,6 +178,8 @@ pub const APPROXIMATED: &str = "style.approximated";
 pub const VARIANT_SWITCH: &str = "variant.switch";
 /// An instance with overrides no component property expresses, emitted inline.
 pub const INSTANCE_INLINED: &str = "instance.inlined";
+/// An instance whose text is set to nothing, which leaves no height behind it.
+pub const TEXT_EMPTY: &str = "text.empty";
 /// A component property the generated component does not expose.
 pub const PROPERTY_UNSUPPORTED: &str = "property.unsupported";
 /// A prototype interaction the generated code does not perform.

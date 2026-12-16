@@ -84,9 +84,11 @@ fn render_frame(options: &FrameOptions, generation: u64) -> Result<Value> {
 
     let doc = project.document().doc();
     let roots = pages::editor_page_roots(doc);
+    // Component masters follow the pages, thousands of them in a large kit.
     let page_list: Vec<Value> = roots
         .iter()
         .enumerate()
+        .take(doc.pages().len().max(1))
         .map(|(page_index, root)| {
             let (name, hidden) = pages::page_label(doc, *root, page_index);
             json!({ "index": page_index, "name": name, "hidden": hidden })
@@ -107,37 +109,48 @@ fn render_frame(options: &FrameOptions, generation: u64) -> Result<Value> {
 /// The newest file mtime under `root` in nanoseconds, ignoring
 /// [`SKIPPED_DIRECTORIES`] and the frame file itself (in case it is written
 /// inside the project, which would otherwise re-trigger forever).
-fn latest_change(root: &Path, out: &Path) -> u128 {
+pub(crate) fn latest_change(root: &Path, out: &Path) -> (u128, usize) {
     let staged = out.with_extension("png.tmp");
     let mut latest = 0;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(directory) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path == out || path == staged {
-                continue;
-            }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                let name = entry.file_name();
-                if !SKIPPED_DIRECTORIES.iter().any(|skip| name == *skip) {
-                    stack.push(path);
+    let mut files = 0;
+    let mut pending = vec![root.to_path_buf()];
+    while !pending.is_empty() {
+        let listed = fanta_format::in_parallel(&pending, |directory| {
+            let mut latest = 0;
+            let mut files = 0;
+            let mut folders = Vec::new();
+            for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path == out || path == staged {
+                    continue;
                 }
-            } else if let Ok(metadata) = entry.metadata() {
-                if let Ok(since) = metadata.modified().map(|time| time.duration_since(UNIX_EPOCH)) {
-                    if let Ok(since) = since {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    let name = entry.file_name();
+                    if !SKIPPED_DIRECTORIES.iter().any(|skip| name == *skip) {
+                        folders.push(path);
+                    }
+                } else if let Ok(metadata) = entry.metadata() {
+                    files += 1;
+                    if let Ok(modified) = metadata.modified()
+                        && let Ok(since) = modified.duration_since(UNIX_EPOCH)
+                    {
                         latest = latest.max(since.as_nanos());
                     }
                 }
             }
+            (latest, files, folders)
+        });
+        pending.clear();
+        for (changed, held, folders) in listed {
+            latest = latest.max(changed);
+            files += held;
+            pending.extend(folders);
         }
     }
-    latest
+    (latest, files)
 }
 
 #[cfg(test)]

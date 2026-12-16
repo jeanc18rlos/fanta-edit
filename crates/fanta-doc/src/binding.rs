@@ -65,6 +65,12 @@ pub enum BoundProp {
     /// [`VariableType::Image`]: crate::value::VariableType::Image
     /// [`VarValue::Image`]: crate::value::VarValue::Image
     ImageFill { index: u16 },
+    /// The component a nested instance shows, held as a component id string.
+    /// Only a [`ComponentPropKind::InstanceSwap`] property binds it; instances
+    /// only.
+    ///
+    /// [`ComponentPropKind::InstanceSwap`]: crate::component::ComponentPropKind::InstanceSwap
+    Component,
 }
 
 impl BoundProp {
@@ -80,16 +86,17 @@ impl BoundProp {
             | Self::ClipWidth
             | Self::ClipHeight => VariableType::Float,
             Self::Visible => VariableType::Boolean,
-            Self::TextContent => VariableType::String,
+            Self::TextContent | Self::Component => VariableType::String,
             Self::TextStyle => VariableType::Typography,
             Self::ImageFill { .. } => VariableType::Image,
         }
     }
 
     /// Whether a variable of `variable_type` may be bound here. Text content
-    /// also takes an enum, whose option name is shown as the text.
+    /// also takes an enum, whose option name is shown as the text. No variable
+    /// chooses a component.
     pub fn accepts_variable_type(self, variable_type: VariableType) -> bool {
-        self.variable_type() == variable_type
+        (self.variable_type() == variable_type && self != Self::Component)
             || matches!(
                 (self, variable_type),
                 (Self::TextContent, VariableType::Enum)
@@ -130,6 +137,7 @@ impl BoundProp {
                 matches!(&node.data, NodeData::Group(g) if g.clip_size.is_some())
             }
             Self::ImageFill { index } => node_fill(node, *index).is_some(),
+            Self::Component => matches!(node.data, NodeData::Instance(_)),
         }
     }
 
@@ -191,6 +199,10 @@ impl BoundProp {
                 .and_then(Fill::image_asset)
                 .map(|asset| json!(asset))
                 .unwrap_or(serde_json::Value::Null),
+            Self::Component => match &node.data {
+                NodeData::Instance(instance) => json!(instance.component),
+                _ => serde_json::Value::Null,
+            },
         }
     }
 
@@ -256,6 +268,12 @@ impl BoundProp {
                     value: fill.image_asset(),
                 })
             }
+            Self::Component => match &node.data {
+                NodeData::Instance(instance) => Some(ResolvedVarValue::String {
+                    value: instance.component.to_string(),
+                }),
+                _ => None,
+            },
         }
     }
 
@@ -351,6 +369,15 @@ impl BoundProp {
             (Self::ImageFill { index }, ResolvedVarValue::Image { value: Some(asset) }) => {
                 if let Some(fill) = node_fill_mut(node, *index) {
                     fill.set_image_asset(asset);
+                    return true;
+                }
+                false
+            }
+            (Self::Component, ResolvedVarValue::String { value }) => {
+                if let NodeData::Instance(instance) = &mut node.data
+                    && let Ok(component) = value.parse()
+                {
+                    instance.component = component;
                     return true;
                 }
                 false

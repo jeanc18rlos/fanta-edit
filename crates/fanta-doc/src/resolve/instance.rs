@@ -321,9 +321,17 @@ fn expand_instance_before_bindings(
         // The explicit edit must win for exactly the channels it claims (text
         // content, first-fill color) or an edit to instance text is silently
         // reverted on every re-expansion — while the derived entry keeps
-        // supplying the resolved layout (transform, size, font metrics).
+        // supplying the resolved layout (transform, size, font metrics). A text
+        // property claims its layer's content the same way.
         let claims = OverrideClaims {
-            content: has_override(&instance.overrides, &d.path, &BoundProp::TextContent),
+            content: has_override(&instance.overrides, &d.path, &BoundProp::TextContent)
+                || def
+                    .props
+                    .iter()
+                    .flat_map(|prop| &prop.bindings)
+                    .any(|binding| {
+                        binding.prop == BoundProp::TextContent && binding.path == d.path
+                    }),
             fill: has_override(
                 &instance.overrides,
                 &d.path,
@@ -343,8 +351,8 @@ fn expand_instance_before_bindings(
     out
 }
 
-/// Which channels of a derived entry an explicit [`Override`] on the same
-/// def-path has claimed — those writes are skipped so the edit survives.
+/// Which channels of a derived entry an explicit [`Override`] or a component
+/// property on the same def-path has claimed — those writes are skipped so the edit survives.
 #[derive(Clone, Copy, Default)]
 struct OverrideClaims {
     content: bool,

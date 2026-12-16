@@ -147,6 +147,9 @@ pub fn parse_doc_with(src: &str, refs: &RefTable) -> Result<FnxElement, FnxError
     // Fold `width`/`height` sugar into `clip_size`/`local_size` — accepted on
     // parse only, for hand- and agent-authored sources.
     crate::sugar::desugar_size(&mut root);
+    // Fold the plain attributes (`gap`, `font_size`, `fill="$Theme/bg"`) into
+    // the document's structs; their tokens become bindings for the next pass.
+    crate::plain::desugar_plain(&mut root)?;
     // Resolve name-based references LAST, so its errors address the final tag
     // shapes and no earlier pass ever observes a name.
     crate::refs::desugar_refs(&mut root, refs)?;

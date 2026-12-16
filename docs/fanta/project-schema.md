@@ -17,6 +17,7 @@ CSS, HTML and a browser viewer) are an export written outside the project
 | `fnx.d.ts`, `.prettierrc.json`, `.prettierignore` | FNX types for editor tooling, and formatter settings that keep formatters away from `.fnx` | Yes |
 | `.fanta/` | Fanta's private state: `history.git` holds the snapshots taken around saves. Ignores itself for git | No — never edit, and never run `git` against it; delete it to drop the snapshots |
 | `pages/<slug>/page.json` | Page ID, name, and order | Change name/order with care; keep the ID |
+| `pages/<slug>/page.fss`, `components/<slug>/master.fss` | The styles of a design's layers, one rule per layer name, beside its FNX source. Absent when it has none | Yes — as the `.fnx` |
 | `pages/<slug>/page.fnx` | One page's node tree | Yes — see [the hand-edit contract](#fnx-source-and-the-hand-edit-contract) |
 | `pages/<slug>/page.ids.json` | Id and sibling-order sidecar | No — the editor keeps it in sync, and the load rebuilds a missing or damaged one from the ids in the source |
 | `components/<slug>/def.json` | Component identity and definition | Keep IDs and root consistent |
@@ -43,9 +44,11 @@ FNX is a restricted, static JSX-like language, typed by `fnx.d.ts`. An
 element is a scene node; its attributes are literal properties, and nested
 elements are its children, in render order. The `id` attribute is the stable
 node identity and stays with the same node when its properties or position
-change. Colors are `fnxColor("#RRGGBB")`, components are named by
-`<Instance component="Button" />`, and variable bindings take
-`$Collection/Name` paths.
+change. Layout and style are plain attributes, such as `layout="row"`,
+`padding={16}` and `background="$Theme/surface"`; a color is `"#RRGGBB"` or a
+`$Collection/Name` token, and `fnxColor("#RRGGBB")` inside a JSON value.
+Components are named by `<Instance component="Button" />`. The JSON attributes
+the plain ones stand for (`auto_layout`, `fills`, `style`) also load.
 
 These hand edits survive the load and the next save (spec 0015 R12), in the
 current layout and in the older one whose elements carry their ids inline
@@ -105,7 +108,9 @@ added, and an existing code never changes meaning.
 | `manifest.file_missing` | A design's `page.fnx`, `master.fnx` or, in a web-storage project, `nodes.json` is gone (error), or a web-storage design's SVG or stylesheet is gone (warning) |
 | `parse.conflict_marker` | Unresolved merge-conflict markers in a project file |
 | `parse.css` | A stylesheet has unbalanced braces |
-| `parse.fnx` | A design's FNX source (`page.fnx`, `master.fnx`) does not parse; its design is left out of the opened project and a save leaves the file as it is |
+| `parse.fnx` | A design's FNX source (`page.fnx`, `master.fnx`) does not parse, or imports a stylesheet that is not there; its design is left out of the opened project and a save leaves the file as it is |
+| `parse.fss` | A design's stylesheet (`page.fss`, `master.fss`) does not parse; its design is left out in the same way |
+| `styles.unused` | A rule of a stylesheet names no layer, or the source does not import the stylesheet |
 | `parse.json` | A project JSON file is not valid JSON |
 | `parse.svg` | A web-storage design's SVG is not well-formed; its design is left out and a save leaves the file as it is |
 | `record.missing` | In a web-storage project, an element or rule names a node that has no record in `nodes.json` |

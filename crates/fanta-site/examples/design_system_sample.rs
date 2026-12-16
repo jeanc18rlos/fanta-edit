@@ -184,7 +184,7 @@ impl Sample {
     /// values are in, as the renderer lays the expansion out.
     fn instance_size(&self, instance: &InstanceNode) -> Option<[f64; 2]> {
         let mut nodes = fanta_doc::expand_instance(&self.doc.scene, &self.doc.components, instance);
-        fanta_doc::solve_expanded(&mut nodes, &mut fanta_render::measure_text_node);
+        fanta_doc::solve_expanded(&mut nodes, [false; 2], &mut fanta_render::measure_text_node);
         let root = nodes.iter().find(|node| node.def_path.is_empty())?;
         match &root.node.data {
             NodeData::Group(group) => group.clip_size.or(group.local_size),

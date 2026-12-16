@@ -11130,7 +11130,7 @@ mod tests {
             item.workspace_session = Some(session);
         });
         let original = std::fs::read_to_string(&source).expect("source");
-        let edited = original.replacen("\"spacing\": 8.0", "\"spacing\": 16.0", 1);
+        let edited = original.replacen("gap={8}", "gap={16}", 1);
         assert_ne!(edited, original, "one source spacing change");
         std::fs::write(&source, edited).expect("external FNX edit");
         item.update(cx, |item, cx| {

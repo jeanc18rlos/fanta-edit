@@ -52,7 +52,8 @@ pub fn validate_project_source_edit_with_diagnostics(
 ) -> Result<(ProjectSourceEdit, Vec<SourceDiagnostic>)> {
     let (project_root, source_path) = checked_source_path(project_root, source_path)?;
     let sidecar_path = sidecar_path(&source_path)?;
-    let sidecar = read_fnx_sidecar(&source_path, source, &sidecar_path)?;
+    let styled = styled(&source_path, source)?;
+    let sidecar = read_fnx_sidecar(&source_path, &styled, &sidecar_path)?;
     let source_override = FnxSourceOverride {
         path: &source_path,
         source,
@@ -64,7 +65,7 @@ pub fn validate_project_source_edit_with_diagnostics(
         Some(&source_override),
         Some(&mut findings),
     )?;
-    let mut diagnostics = edited_source_diagnostics(&document, source, &sidecar);
+    let mut diagnostics = edited_source_diagnostics(&document, &styled, &sidecar);
     diagnostics.extend(findings);
     Ok((
         ProjectSourceEdit {
@@ -75,6 +76,13 @@ pub fn validate_project_source_edit_with_diagnostics(
         },
         diagnostics,
     ))
+}
+
+/// An edited source with the stylesheet on disk it imports.
+fn styled(source_path: &Path, source: &str) -> Result<String> {
+    super::styles::joined(source_path, source.to_owned(), |path| {
+        fs::read_to_string(path)
+    })
 }
 
 /// Typo/unknown-attribute warnings for one validated buffer. The regenerated
@@ -116,7 +124,10 @@ pub fn apply_project_source_edit_with_diagnostics(
     let original = fs::read(&checked_source_path)?;
     let checked_sidecar_path = sidecar_path(&checked_source_path)?;
     let original_sidecar = read_optional(&checked_sidecar_path)?;
-    let sidecar = persisted_fnx_sidecar(source, original_sidecar.as_deref())?;
+    let sidecar = persisted_fnx_sidecar(
+        &styled(&checked_source_path, source)?,
+        original_sidecar.as_deref(),
+    )?;
     let persisted_sidecar = original_sidecar
         .as_ref()
         .and_then(|bytes| serde_json::from_slice::<fanta_fnx::FnxSidecar>(bytes).ok());
@@ -276,7 +287,8 @@ pub fn validate_project_json_edit_with_diagnostics(
             "master.fnx"
         };
         let fnx_path = source_path.with_file_name(fnx_name);
-        super::read::reconcile_fnx_sidecar(&fnx_path, &fs::read_to_string(&fnx_path)?, &sidecar)?;
+        let source = styled(&fnx_path, &fs::read_to_string(&fnx_path)?)?;
+        super::read::reconcile_fnx_sidecar(&fnx_path, &source, &sidecar)?;
     }
     let source_override = JsonSourceOverride {
         path: &source_path,

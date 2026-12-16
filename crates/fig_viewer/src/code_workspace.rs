@@ -4019,6 +4019,7 @@ mod tests {
             ..Default::default()
         }));
         frame.parent = Some(page);
+        frame.name = "Row".into();
         let parent = frame.id;
         document.scene.insert(frame).expect("frame");
         let mut second = None;
@@ -4160,7 +4161,7 @@ mod tests {
                 .expect("FNX")
                 .update(cx, |editor, cx| {
                     editor.set_text(
-                        original.replacen("\"spacing\": 8.0", "\"spacing\": 16.0", 1),
+                        original.replacen("name=\"Row\"", "name=\"Row\" gap={16}", 1),
                         window,
                         cx,
                     );
@@ -4926,7 +4927,7 @@ mod tests {
                 .expect("FNX")
                 .update(cx, |editor, cx| {
                     editor.set_text(
-                        original.replacen("\"spacing\": 8.0", "\"spacing\": 16.0", 1),
+                        original.replacen("name=\"Row\"", "name=\"Row\" gap={16}", 1),
                         window,
                         cx,
                     );
@@ -5086,7 +5087,7 @@ mod tests {
                     .expect("FNX")
                     .update(cx, |editor, cx| {
                         editor.set_text(
-                            original.replacen("\"spacing\": 8.0", "\"spacing\": 16.0", 1),
+                            original.replacen("name=\"Row\"", "name=\"Row\" gap={16}", 1),
                             window,
                             cx,
                         );

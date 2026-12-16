@@ -1045,11 +1045,16 @@ impl Emitter<'_> {
             }
             Element::Box => {}
         }
-        if root && self.root_class_prop {
+        let passed = if root && self.root_class_prop {
+            Some("className")
+        } else {
+            node.class_prop.as_deref()
+        };
+        if let Some(passed) = passed {
             classes = Some(ClassValue::Expression(match classes {
-                None => "className".to_owned(),
-                Some(ClassValue::Literal(literal)) => format!("cn({}, className)", quote(&literal)),
-                Some(ClassValue::Expression(expression)) => format!("cn({expression}, className)"),
+                None => passed.to_owned(),
+                Some(ClassValue::Literal(literal)) => format!("cn({}, {passed})", quote(&literal)),
+                Some(ClassValue::Expression(expression)) => format!("cn({expression}, {passed})"),
             }));
         }
         match classes {

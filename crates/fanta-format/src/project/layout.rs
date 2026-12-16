@@ -69,6 +69,9 @@ pub(crate) const PAGE_FNX: &str = "page.fnx";
 pub(crate) const PAGE_IDS: &str = "page.ids.json";
 /// v2 per-component master source + its id/index sidecar.
 pub(crate) const MASTER_FNX: &str = "master.fnx";
+/// The styles the layers of a page or a component master share, by layer name.
+pub(crate) const PAGE_FSS: &str = "page.fss";
+pub(crate) const MASTER_FSS: &str = "master.fss";
 pub(crate) const MASTER_IDS: &str = "master.ids.json";
 /// Page header file: `{ id, name?, order }`. The `id` (added in layout v3,
 /// display form `n_…`) is the page's identity of record; v2 trees encoded it
@@ -159,8 +162,8 @@ pub(crate) const AGENTS_MD: &str = r##"# Working on this Fanta design project
 
 This directory is a Fanta *design project*: a Figma-class design stored as
 editable source files. Each page and each component master is one FNX file
-(`page.fnx`, `master.fnx`), and everything else is JSON. **The design is the
-source of truth.** Editing these files edits the design. When this project is
+(`page.fnx`, `master.fnx`) with its styles beside it (`page.fss`, `master.fss`),
+and everything else is JSON. **The design is the source of truth.** Editing these files edits the design. When this project is
 open in the editor, saving your edits to these files updates the canvas about
 300 ms later, and edits made on the canvas save back to these same files. So
 working here as a text agent *is* the design-to-canvas loop — no export step.
@@ -174,6 +177,28 @@ Use the live canvas tools to inspect progress, check screenshots, and perform
 operations that require editor state. Try available tools before claiming
 missing access. Read *Driving the open canvas over MCP* below and call
 `get_guidelines` before designing.
+
+## Write little FNX, once
+
+1. **Write plain attributes, and leave out everything that has its default value.** No JSON for layout, colors, text or borders, and no `id`, `opacity` or `blend_mode`. Inside a layout, leave out `x` and `y`. Fanta works out the size of text and fills in the rest. This is a complete screen:
+
+   ```jsx
+   <Frame name="Team" layout="column" gap={16} padding={[96, 24, 24, 24]} width={390} height={844} background="#FFFFFF">
+     <Text content="Your team" font_size={24} font_weight={600} color="#111827" />
+     <Frame layout="row" gap={8} align="center" width="fill" border_bottom="1 #E5E7EB">
+       <Rect width={40} height={40} corner_radius={20} fill="#E5E7EB" />
+       <Text content="Ana Ruiz" color="#374151" />
+     </Frame>
+   </Frame>
+   ```
+
+   Where the project has tokens, use them in the same places: `background="$Theme/surface"`, `border="1 $Theme/line"`, `color="$Theme/text"`, `typography="$Type/Body"`, `corner_radius="$radius/md"`. *Plain attributes* below has them all.
+2. **Use `layout` for rows, columns and grids**, not a position on every layer. A frame with a `layout` fits its content on each axis you give no size for. That holds when you copy a picture too: measure the gaps and the padding, not where each layer starts. Give positions only to what really floats.
+3. **Put styles in `page.fss`**, by layer name, and repeat only names: see *Styles in a stylesheet* below. The example above then keeps its names, words and structure, and nothing else.
+4. **Write the whole page in one go**, both files, then check it. Don't write a script that writes FNX, and don't build a page one canvas command at a time.
+5. **Components:** write the masters as ordinary frames on the page, all in that one file, with a variant named by its values (`Variant=Primary, State=Hover`). Then one `batch_design` call turns them into components: `create_component` for each frame and `combine_variants` for each set. `batch_get` with `depth` 1 gives their ids. In the same call give the set its properties: `{"op": "create_component_property", "component": "Button", "kind": "text", "name": "Label", "layer": "Label"}` binds it to the layer named `Label` in every variant, and the words there become the default. So name that layer the same in all of them.
+6. **A large kit:** never search its files. `get_design_system` with `search` finds components by the words in their name, their set and their page, such as `"darkest button accent"`. It lists each set once with its axes, its properties and, once 24 or fewer match, its variants. `|` finds several at once: `"icons brush | icons crop | icons hand"`. Leave an instance's size out: it takes its component's and grows with its text. Give only `width` to change only that.
+7. **Set an instance through its properties**, not by overriding layers: `prop_values={{"<id of Label>": {"kind": "string", "value": "Share"}, "<id of Icon ?>": {"kind": "boolean", "value": false}}}`. It is shorter and the instance stays that component in the code. To recolor an icon, override the fill of its one layer. `"target_path": []` is the component's own outer frame.
 
 ## Safe FNX edits
 
@@ -189,12 +214,11 @@ inside padded, min-constrained aligned frames; card paragraphs should auto-heigh
 at their assigned width. Do not compensate for container errors with manual
 child-coordinate nudges. Verify wrapping and alignment at representative sizes.
 
-FNX is JSX with JSON attribute values. Every object key inside `{{...}}` must
-be double quoted, including nested objects: `style={{"size_px": 16, "weight": 400}}`.
-Do not use JavaScript object syntax with unquoted keys. Read the existing source
-and `fnx.d.ts` before editing. Save only complete documents with balanced tags
-and complete JSON values. Build large designs through small, complete frame or
-component edits; do not stream a whole large page in one tool response.
+FNX is JSX. A value that is not plain text or a number is JSON, with every
+object key double quoted, nested ones too: `style={{"underline": true}}`.
+JavaScript objects with unquoted keys do not parse. Read the existing source
+before editing. Save only complete documents with balanced tags and complete
+JSON values.
 Parser diagnostics are repair instructions: correct the candidate and retry,
 without force-saving an incomplete draft. Native and ACP file tools validate
 managed FNX before saving; external file agents can call `validate_fnx_source`
@@ -220,10 +244,12 @@ doc/
 pages/<page-slug>/
   page.json                      # { "id": "n_…", "name": ..., "order": N }
   page.fnx                       # the page's node tree as readable source  <- edit this
+  page.fss                       # the styles its layers share, by name     <- edit this
   page.ids.json                  # id/order sidecar kept in sync            — do not hand-edit
 components/<component-slug>/     # a component without variants
   def.json                       # component definition (id, root, name)  — do not hand-edit
   master.fnx                     # the component master's tree as source    <- edit this
+  master.fss                     # its styles                               <- edit this
   master.ids.json                # id/order sidecar kept in sync            — do not hand-edit
 components/<set-slug>/           # a component WITH variants: one folder
   set.json                       # its axes, values and default variant    — do not hand-edit
@@ -282,15 +308,14 @@ element:
   `name="Header"`; everything else renders inside braces, e.g. `opacity={1.0}`,
   `x={280.0}`, `corner_radius={2.0}`. Nesting is by hierarchy: an element's
   children are its child nodes, in render (z) order.
-- **Colors** render through `fnxColor("#RRGGBB")`, or an eight-digit hex when
-  not fully opaque (e.g. `fnxColor("#FFFFFF1A")`).
+- **Colors** are `"#RRGGBB"` in a plain attribute (below) and
+  `fnxColor("#RRGGBB")` inside JSON, or eight digits when not fully opaque.
 - **Components by name**: `<Instance component="Button" />` references the
   component named "Button" (a bare 26-character id is also always accepted).
   If two components share a name, the id form is required — the app prints
   ids for ambiguous names.
-- **Design tokens by path**: variable bindings accept `$Collection/Name`
-  paths and a readable map form:
-  `bindings={{"fill_color": "$Theme/bg", "text_style": "$Type/Heading"}}`.
+- **Design tokens by path**: `"$Collection/Name"` in a plain attribute, or in
+  `bindings` for a property without one: `bindings={{"opacity": "$Theme/dim"}}`.
   The tokens themselves are defined in `doc/variables.json`.
 - A typo in an attribute name, component name, or token path is reported with
   a `line:column` error and a suggestion.
@@ -298,19 +323,85 @@ element:
 A short real snippet:
 
 ```jsx
-<Frame id="00000000000000000000000001" background={{"kind": "solid", "color": fnxColor("#444444")}} blend_mode="normal"
-       corner_radius={2.0} name="Header" opacity={1.0} x={-734.0} y={-491.0}>
-  <Text id="00000000000000000000000002" align="left" content="Little Lemon" name="Title" opacity={1.0}
-        style={{"font_family": "Inter", "size_px": 64.0, "weight": 700, "color": fnxColor("#1E1E1E")}}
-        x={275.0} y={146.0} />
+<Frame id="00000000000000000000000001" name="Header" layout="row" gap={16} padding={[24, 48]} align="center"
+       background="$Theme/surface" border_bottom="1 $Theme/line" corner_radius={2.0} width={1280} height={96} x={-734.0} y={-491.0}>
+  <Text id="00000000000000000000000002" name="Title" content="Little Lemon" font_size={64} font_weight={700} color="#1E1E1E" />
 </Frame>
 ```
 
-Common attributes: `name`, `x`/`y` (position, see below), `opacity`,
-`blend_mode`, `background`/`fills`/`strokes` (paints, with colors as hex),
-`corner_radius`, `clip_size`, `content` and `style` (Text), `path` (Vector),
-`auto_layout` (auto-layout frames), `asset` (media), `meta` (source metadata
-like `figma_type`/`figma_id`). Component instances carry `component` (the
+### Plain attributes
+
+Write layout and style with these, one value each, not with the JSON structs:
+
+| On | Attribute | Values |
+| --- | --- | --- |
+| `Frame` | `layout` | `"row"`, `"column"`, `"grid"` (tracks in `grid`), `"free"` |
+| | `gap`, `padding` | `{8}`; padding also `{[vertical, horizontal]}` or `{[top, right, bottom, left]}` |
+| | `justify` | `"start"`, `"center"`, `"end"`, `"between"`, `"evenly"` along the flow |
+| | `align` | `"start"`, `"center"`, `"end"`, `"stretch"`, `"baseline"` across it |
+| | `wrap`, `min_width`, `max_width`, `min_height`, `max_height` | `{true}`; a number |
+| Every element | `width`, `height` | a number, `"fill"` (the parent's free space or its whole cross side) or `"hug"` |
+| | `grow`, `align_self`, `absolute` | `{1}`, an `align` value, `{true}` |
+| `Frame` | `background` | a color |
+| Shapes | `fill` | a color or `"none"` |
+| `Text` | `color`, `font_size`, `font_weight`, `font_family`, `line_height`, `letter_spacing`, `typography` | `typography` is a token such as `"$Type/Heading"` |
+| Boxes | `border`, `border_top`, `border_right`, `border_bottom`, `border_left` | `"1 #E5E7EB"`: width and color, inside the box |
+| Shapes | `stroke` | `"2 #111827"`, `"2 #111827 round"`: centered on the line |
+
+A color is `"#RRGGBB"`, `"#RRGGBBAA"` or a token, `"$Collection/Name"`, which
+also binds it. `corner_radius` takes a token too. A frame needs `layout` for the
+others to mean anything; one without a `width` or `height` fits its content
+there. The saved file uses the same spelling, with the size it worked out:
+`width={58} height={32} hug="width"` hugs along its width. `"$Theme/surface
+#FFFFFF"` is a token and the color last resolved from it.
+
+What these cannot say goes in the JSON attribute, alone or beside them:
+gradients and several fills (`background`, `fills`), several strokes, `effects`,
+`style={{"underline": true}}`, `auto_layout={{"reverse_z": true}}`. Inside JSON a
+color is `fnxColor("#RRGGBB")`.
+
+### Styles in a stylesheet
+
+Keep styles out of the layers: put them in the `page.fss` beside `page.fnx` (a
+component's is `master.fss`). A rule names a layer, in lower case with dashes,
+and styles every layer of that name:
+
+```tsx
+import "./page.fss";
+…
+<Frame name="Team" x={960} width={390} height={844}>
+  <Frame name="Member row">
+    <Rect name="Avatar" />
+    <Text name="Member name" content="Ana Ruiz" />
+  </Frame>
+  <Frame name="Member row">
+    <Rect name="Avatar" fill="#FDE68A" />
+    <Text name="Member name" content="Bo Chen" />
+  </Frame>
+</Frame>
+```
+
+```css
+.team { layout: column; gap: 16; padding: 96 24 24; background: $Theme/surface; }
+.member-row { layout: row; gap: 12; align: center; width: fill; border-bottom: 1 $Theme/line; }
+.avatar { width: 40; height: 40; border-radius: 20; fill: #E5E7EB; }
+.member-name, .member-role { font-size: 14; color: $Theme/text; }
+```
+
+- The properties are the plain attributes above with dashes, `border-radius` for
+  `corner_radius` and `text-align` for the `align` of a `Text`. Lengths have no
+  unit, colors and tokens have no quotes.
+- An attribute on a layer wins over its rule, so write only what differs.
+- Give layers that look alike the same name, and join names that share a rule
+  with a comma. There are no states or nested selectors.
+- Position (`x`, `y`), text, images, `prop_values` and JSON attributes stay in
+  the FNX.
+- The canvas follows the same rules: changing one layer writes an attribute on
+  it, and changing every layer of a name changes the rule.
+
+Other attributes: `name`, `x`/`y` (position, see below), `opacity`,
+`blend_mode`, `content` (Text), `path` (Vector), `asset` (media), `meta` (source
+metadata like `figma_type`/`figma_id`). Component instances carry `component` (the
 master's name or id), `overrides` (per-instance changes such as swapped text
 or colors), `prop_values`, and `derived`/`local_size` (solver-computed
 geometry).
@@ -319,23 +410,57 @@ geometry).
 
 `x`/`y` are the node's translation in pixels relative to its parent (they are
 the pure-translation part of the node's transform). Change them to move a node;
-change `clip_size` / `local_size` to resize. You may also write `width={…}`
-`height={…}`: on load they fold into `clip_size` on a `Frame` and into
-`local_size` on every other sized tag, and an explicit `clip_size`/`local_size`
-already on the element wins over the sugar. The one exception is `Vector`, whose
-`local_size` is the SVG-viewport *clip* rather than the shape's geometry —
-`width`/`height` on a `<Vector>` are ignored, so resize a vector by editing its
-`path`, or author it as `<Rect>`/`<Ellipse>` sugar where `width`/`height` do
-generate the path. Every save reprints the file: `width`/`height` stay on
-`<Rect>` and `<Ellipse>` sugar, and on other tags they come back as the
-`clip_size` or `local_size` they folded into.
+change `width` and `height` to resize. They stand for the document's `clip_size`
+on a `Frame` and `local_size` on every other sized tag, and one of those already
+on the element wins. The exception is `Vector`, whose `local_size` is the
+SVG-viewport *clip* rather than the shape's geometry: `width`/`height` on a
+`<Vector>` are ignored, so resize a vector by editing its `path`, or write it as
+`<Rect>` or `<Ellipse>`, whose `width`/`height` make the path.
 
-Leaving the size off entirely is tolerated, not encouraged: a `Text`, media or
-`Instance` element with neither `local_size` nor `width`/`height` is backfilled
-on read — media from its intrinsic `natural_size`, text from an estimate of its
-style and content, anything else with a 200 x 100 placeholder box — instead of
-failing the whole design. Expect the next save to write that guess back as a
-real `local_size`.
+Leave out what follows from the rest. A `Text` without a size is as big as its
+words, and with only a `width` it wraps in it and grows down. An `Instance`
+takes each side you leave out from its component, an image from its own pixels.
+Other media get a 200 x 100 box. The next save writes the size it worked out.
+
+An auto-layout `Frame` fits its content on each axis it gives no size for, so
+leave `width` and `height` out of rows and columns that should hug. Give one of
+the two to fix only that axis.
+
+A **new** element, one you write without an `id`, is laid out for you when the
+project opens: inside an auto-layout frame its position comes from the layout,
+and an `Instance` takes the size of its component with its own text in it. Leave
+out `x`, `y` and an instance's `local_size` there instead of working them out.
+To make an instance as wide as a vertical frame, give it
+`width="fill"`.
+
+### Text inside a component
+
+Set what a component exposes, such as its label, an icon or a layer it can hide,
+with `prop_values`, keyed by the property ids in its `def.json` or from
+`get_design_system`:
+
+```jsx
+<Instance component="Button" prop_values={{"<id of Label>": {"kind": "string", "value": "Share"}, "<id of Icon ?>": {"kind": "boolean", "value": false}}} />
+```
+
+An instance set this way stays that component in exported code. To change a layer
+the component does not expose, such as text in a component nested inside it, use
+`overrides`. `target_path` lists the ids from the outer
+component's `master.fnx` inwards: each nested `Instance`, then the layer. This
+changes the label of a button inside a search bar, and hides its icon:
+
+```jsx
+<Instance component="SearchBar" name="Search" overrides={[
+  {"target_path": ["<id of the Button instance in SearchBar>", "<id of the Text in Button>"], "target_prop": {"prop": "text_content"}, "value": {"kind": "text", "value": "Find"}},
+  {"target_path": ["<id of the Icon in SearchBar>"], "target_prop": {"prop": "visible"}, "value": {"kind": "visible", "value": false}}
+]} />
+```
+
+`"target_path": []` is the component's own outer frame, not its id.
+
+Replace every default text that does not suit its new place, example text in
+fields included. Never set a text to `""` to get rid of it: an empty text has no
+height, so a box sized by it collapses to its padding. Hide the layer instead.
 
 A node with rotation, scale, or skew shows a raw
 `transform={[a, b, c, d, tx, ty]}` array instead of `x`/`y` — leave that
@@ -361,10 +486,9 @@ survives the load and the next save:
   remove the `id` from the copy.
 - **Remove a node** — delete its element.
 - **Rename a layer** — change its `name="…"`.
-- **Edit text** — change a `Text` element's `content="…"`, or an instance's
-  `text_content` override.
-- **Recolor** — change a hex color inside `fills` / `background` / `strokes` /
-  Text `style.color`. Colors use the TSX-valid `fnxColor("#RRGGBB")` helper.
+- **Edit text** — change a `Text` element's `content="…"`; in an instance, see
+  *Text inside a component* above.
+- **Recolor** — change the color of `background`, `fill`, `color` or `border`.
 - **Move / resize** — change `x` / `y` (and size-related attributes).
 - **Reorder** — change an element's position among its siblings.
 
@@ -408,7 +532,7 @@ font provides is `font.substituted`, which names the font used instead.
   manifest metadata. A JSON file parsing successfully does not prove its
   typed values and references are valid; run `check_project` (or
   `fanta-check <project>`) after editing.
-- For **auto-layout** frames (those with an `auto_layout={…}` attribute), the
+- For **auto-layout** frames (those with a `layout`), the
   app solves child positions from the layout rules — set the auto-layout
   properties and let the solver place children rather than fighting it with
   manual `x`/`y`.
@@ -582,8 +706,11 @@ tagged by `"op"`:
 - `set_viewport` — optional `center` (`[x, y]`) and `zoom`.
 
 **`get_design_system`** — optional `collection` (exact id or unique name),
-`offset`, `limit` (up to 200), `include_bindings`. Inspect existing component
-properties, variant sets, collections, modes and typed variable values first.
+`search`, `offset`, `limit` (up to 200), `include_bindings`. Inspect existing
+component properties, variant sets, collections, modes and typed variable values
+first. In a large kit use `search` (`"darkest button accent"`: words of the name,
+set or page) instead of reading files: it lists each variant set once, with its
+axes, the variants that match and the properties an instance can set.
 
 **`prepare_design_asset`** — `{ kind: "image" | "svg", prompt, preferred_model? }`.
 Opens the image or SVG generation composer with that prompt as a draft for the
@@ -612,7 +739,10 @@ grows a set (new axes and values extend it; existing variants take `Default`
 on a new axis and are renamed to match), `remove_variant` (`id`) takes one
 out, `arrange_variants` (`set`) puts every variant back in the set's frame and
 re-grids it, and `rename_component` (`component`, `name`) renames a component
-or set. Other component ops: `create_component_property` (`component`, `kind`, optional `name`),
+or set. `create_component_property` (`component`, `kind`, `name`, `layer`) gives a
+component or a whole set a property and binds it to the layer of that name in
+every variant: `{"op": "create_component_property", "component": "Button",
+"kind": "text", "name": "Label", "layer": "Label"}`. Other component ops:
 `bind_component_property` (`component`, descendant `id`, `target` field,
 optional exposed `property`) and `set_instance_property` (`id`, `property`,
 primitive `value`). Variant sets can be instanced by id; Variant property
@@ -891,8 +1021,8 @@ pub(super) fn fresh_project_editor_support() -> [(&'static str, &'static [u8]); 
 /// Seed editor support files that are missing from an existing project.
 ///
 /// This validates the project manifest, then creates only the project-local
-/// FNX declarations and default Prettier configuration. Existing support
-/// files, custom Prettier configurations, the manifest, and all design files
+/// FNX declarations and default Prettier configuration. Support files someone
+/// edited, custom Prettier configurations, the manifest, and all design files
 /// are left untouched.
 #[cfg(feature = "native")]
 pub fn ensure_project_editor_support(dir: &Path) -> Result<()> {
@@ -957,10 +1087,16 @@ fn seed_agents_md(dir: &Path) -> Result<()> {
         "e2776a06cc244df4497fe647fe67a2bf1fa7e8847fad1ca03deb9215b732feef",
         "ca64d6dd9ae515900b9decd873946b056748f2d92b036c03da83eda48121c91d",
         "0d17e896cf1a36e84bde9b99ba19cc8a2019411125d65d7ace18cc1cfcb599ac",
+        "48f1fec5c51a5c1422f5dfc4e7f69b54c9ae96db929fba1e1a1326d723e9837e",
     ];
-    let should_write = match fs::read(&path) {
+    seed_or_upgrade(&path, AGENTS_MD, &previous_seeds)
+}
+
+#[cfg(feature = "native")]
+fn seed_or_upgrade(path: &Path, current: &str, previous_seeds: &[&str]) -> Result<()> {
+    let should_write = match fs::read(path) {
         Ok(contents) => {
-            // Git on Windows checks the guide out with CRLF line endings.
+            // Git on Windows checks the file out with CRLF line endings.
             let contents = String::from_utf8_lossy(&contents).replace("\r\n", "\n");
             previous_seeds.contains(&format!("{:x}", Sha256::digest(contents)).as_str())
         }
@@ -968,18 +1104,28 @@ fn seed_agents_md(dir: &Path) -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     if should_write {
-        super::write::write_with_parents(&path, AGENTS_MD.as_bytes())?;
+        super::write::write_with_parents(path, current.as_bytes())?;
     }
     Ok(())
 }
 
 #[cfg(feature = "native")]
 fn seed_fnx_types(dir: &Path) -> Result<()> {
-    let path = dir.join(FNX_TYPES_NAME);
-    if !path.exists() {
-        super::write::write_with_parents(&path, FNX_TYPES.as_bytes())?;
-    }
-    Ok(())
+    // An older seed calls `background="#FFFFFF"` a type error.
+    let previous_seeds = [
+        "15d99768af8247edfe5588e1d2003e74beabb0349c812488adfcfce2ef9c1504",
+        "0b72f55e43a2015f5f52d2b73aa0f4086e6b247b573c7c804e509f673a54e67f",
+        "a27086f2d7da1502ca40b63682a2e9e0fee04726e53cb712643612766698ee50",
+        "090ad05aeb94c7f2d286acc70de899dd11b08cae6a93b8dbc2680d24a8882a00",
+        "f8aedb9e6330b2d881f773e5117a0fb71cbcdadd2ff98b88d0de9e7139088641",
+        "662bd1d06daf68d12b6c2bdc93d3c907c6f3f87969b04edb87b4257cde53dd8a",
+        "b1b8ce183096e633c3f89daed89a9023cc92d928a4189e5ad582f86d7e402146",
+        "89ea992d6853d0689adcf1b539d7af1fabaf1fbdced8ad72c0685b288b29d058",
+        "85f6941db05622c1d17c704a9fe5976313702e441fedf1c85866751e1fcc73b1",
+        "7dd4246606760e4c07abed01f8d19c5eb83211b97813bcfc5331005b0634eac8",
+        "20805870161e0297bb3450ae521ad56723bd5a2d492ffe7954db0448d4fb4dd5",
+    ];
+    seed_or_upgrade(&dir.join(FNX_TYPES_NAME), FNX_TYPES, &previous_seeds)
 }
 
 /// The engine's printer is the one canonical formatter for `.fnx`: it emits
@@ -1389,6 +1535,11 @@ mod tests {
     }
 
     #[test]
+    fn the_guide_without_nested_text_is_upgraded() {
+        assert_seed_is_upgraded(include_str!("../../tests/guides/before-nested-text.md"));
+    }
+
+    #[test]
     fn the_guide_that_sent_agents_to_the_snapshot_store_is_upgraded() {
         let previous = include_str!("../../tests/guides/snapshot-store-repair.md");
         assert!(previous.contains("--git-dir"));
@@ -1415,6 +1566,15 @@ mod tests {
         assert_eq!(
             fs::read_to_string(project.path().join(FNX_TYPES_NAME)).unwrap(),
             FNX_TYPES
+        );
+
+        let previous = include_str!("../../tests/guides/before-plain-attributes.d.ts");
+        fs::write(project.path().join(FNX_TYPES_NAME), previous).unwrap();
+        scaffold_project_tree(project.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(project.path().join(FNX_TYPES_NAME)).unwrap(),
+            FNX_TYPES,
+            "the previous types' hash is missing from `previous_seeds`"
         );
 
         let custom = format!("{FNX_TYPES}\ninterface ProjectTokens {{ brand: FnxColor }}\n");

@@ -1874,6 +1874,8 @@ fn links_to_equal_bytes_keep_their_paths_and_the_stored_asset_its_file() {
             "{name}: {source}"
         );
     }
+    // Its size is in the stylesheet now.
+    let photo = photo.replace(" height={40.0}", "").replace(" width={40.0}", "");
     assert_eq!(line_named(&source, "Photo"), photo);
     assert_eq!(files_in(&root.join("assets")), store);
     let (_, _, session) = fanta_format::WorkspaceSession::open_project_document(&root).unwrap();

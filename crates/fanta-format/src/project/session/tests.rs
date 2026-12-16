@@ -212,8 +212,9 @@ fn incremental_component_save_accepts_master_revisions_without_opening_other_sou
         .flat_map(|(_, metadata)| {
             fanta_fnx::artifact_file_names(metadata.kind)
                 .iter()
-                .map(move |name| {
-                    let path = metadata.design_dir.join(name);
+                .map(move |name| metadata.design_dir.join(name))
+                .filter(move |path| project_root.join(path).is_file())
+                .map(move |path| {
                     let bytes = std::fs::read(project_root.join(&path)).expect("untouched file");
                     (path, bytes)
                 })
@@ -3290,7 +3291,9 @@ fn shared_reference_table_survives_open_close_and_source_reload() {
         original.replacen("Placement", "External placement", 1)
     );
     std::fs::write(&source, &changed).expect("external source edit");
-    let events = workspace.notify_fs_event(FsEvent::Modified { path: source });
+    let events = workspace.notify_fs_event(FsEvent::Modified {
+        path: source.clone(),
+    });
     assert!(
         events
             .iter()
@@ -3299,7 +3302,7 @@ fn shared_reference_table_survives_open_close_and_source_reload() {
     );
     let artifact = workspace.artifact(&page).expect("reloaded page");
     assert!(Arc::ptr_eq(&shared, &artifact.ref_table));
-    assert_eq!(artifact.source_text(), changed);
+    assert_eq!(artifact.source_text(), styled_source(&source));
     assert_eq!(artifact.root(), fixture.page);
     assert!(artifact.doc().scene.descendants_of(fixture.page).any(|id| {
         artifact
@@ -4130,8 +4133,7 @@ fn pending_layout_saved_zero_geometry_does_not_request_relayout() {
         }
     }
     let source_path = crate::locate_page_source(directory.path(), page).expect("source");
-    let source = std::fs::read_to_string(&source_path).expect("complete FNX");
-    let mut tree = fanta_fnx::parse_doc(&source).expect("source tree");
+    let mut tree = fanta_fnx::parse_doc(&styled_source(&source_path)).expect("source tree");
     use_size_sugar(&mut tree);
     std::fs::write(&source_path, fanta_fnx::print_doc("Page", &tree)).expect("author size sugar");
     let (sugared, _) = crate::read_project_tree(directory.path()).expect("read size sugar");
@@ -4140,6 +4142,13 @@ fn pending_layout_saved_zero_geometry_does_not_request_relayout() {
         serde_json::to_value(&document.scene).expect("before sugar"),
         serde_json::to_value(&sugared.scene).expect("after sugar")
     );
+}
+
+/// A design's source with its stylesheet joined to it.
+fn styled_source(path: &std::path::Path) -> String {
+    let source = std::fs::read_to_string(path).expect("source");
+    crate::project::styles::joined(path, source, |path| std::fs::read_to_string(path))
+        .expect("styles")
 }
 
 #[test]
@@ -4169,8 +4178,7 @@ fn pending_layout_unsized_page_root_preserves_complete_child_geometry() {
         .first()
         .expect("flow child");
     let source_path = crate::locate_page_source(directory.path(), page).expect("source path");
-    let mut tree = fanta_fnx::parse_doc(&std::fs::read_to_string(&source_path).expect("source"))
-        .expect("source tree");
+    let mut tree = fanta_fnx::parse_doc(&styled_source(&source_path)).expect("source tree");
     tree.children
         .first_mut()
         .expect("flow child element")
@@ -6307,6 +6315,7 @@ fn structural_source_type_conversion_case(kind: &str, shared_adoption: bool) {
         for (file, bytes) in &before_files {
             if directory.path().join(file) != path
                 && directory.path().join(file) != path.with_file_name("page.ids.json")
+                && directory.path().join(file) != path.with_file_name("page.fss")
             {
                 assert_eq!(
                     after_files.get(file),

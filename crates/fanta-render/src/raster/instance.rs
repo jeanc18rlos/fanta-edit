@@ -157,6 +157,7 @@ pub(crate) fn expand_instance_memoized(
         override_hash: ctx.instance_cache.override_hash(instance_id, stamp, inst),
         mode_generation: ctx.inputs.mode_generation,
         mode_pins: hash_mode_pins(ctx.scene, mode_anchor),
+        filled: fanta_doc::filled_axes(ctx.scene, instance_id),
     };
     if let Some(budget) = &mut ctx.metrics.sampling_budget
         && let Some(component) = resolved_component
@@ -188,6 +189,7 @@ pub(crate) fn expand_instance_memoized(
         if inst.derived.is_empty()
             && !fanta_doc::solve_expanded_cancellable(
                 &mut nodes,
+                key.filled,
                 &mut measure_text_node,
                 should_cancel,
             )
@@ -205,6 +207,7 @@ pub(crate) fn expand_instance_memoized(
             ctx.scene,
             ctx.inputs.components,
             inst,
+            key.filled,
             &expansion_context,
         ))
     };
@@ -217,14 +220,16 @@ pub(crate) fn prepare_instance(
     scene: &Scene,
     components: &fanta_doc::ComponentLibrary,
     instance: &InstanceNode,
+    filled: [bool; 2],
     context: &fanta_doc::InstanceExpansionContext<'_>,
 ) -> PreparedInstance {
     let expanded = fanta_doc::expand_instance_with_context(scene, components, instance, context);
-    prepare_instance_nodes(instance, expanded)
+    prepare_instance_nodes(instance, filled, expanded)
 }
 
 pub(crate) fn prepare_instance_nodes(
     instance: &InstanceNode,
+    filled: [bool; 2],
     mut expanded: Vec<ExpandedNode>,
 ) -> PreparedInstance {
     // Figma's `derivedSymbolData` is already a resolved per-instance subtree, so
@@ -234,7 +239,7 @@ pub(crate) fn prepare_instance_nodes(
     // master), so we must NOT re-solve it — doing so would resize its vectors to
     // the master box and distort them.
     if instance.derived.is_empty() {
-        fanta_doc::solve_expanded(&mut expanded, &mut measure_text_node);
+        fanta_doc::solve_expanded(&mut expanded, filled, &mut measure_text_node);
     }
     PreparedInstance::new(expanded)
 }

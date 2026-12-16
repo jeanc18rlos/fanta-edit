@@ -80,7 +80,8 @@ pub use project::{
     ProjectManifest, ProjectWriteCache, PropertyConflict, ScopedDesign, WebDesignReport,
     WebProjection, WebRaster, WebReport, WebRenderSource, WriteReport,
     asset_id_for_bytes, canonicalize_legacy_source, css_blend_mode, css_color,
-    emit_web_project_tree, is_project_managed_path, is_web_storage_file, merge_artifact,
+    emit_web_project_tree, in_parallel, is_project_managed_path, is_web_storage_file, list_folders,
+    merge_artifact,
     merge_docs, number, read_project_files, slugify, web_project_files,
 };
 #[cfg(feature = "native")]

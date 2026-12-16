@@ -158,10 +158,60 @@ impl LayoutTree for ExpandedTree<'_> {
     }
 }
 
+/// The axes, width then height, on which auto layout gives the placed instance
+/// `id` its size: it grows or stretches to fill its parent.
+///
+/// shortcut: an instance nested in a component is a transient clone outside the
+/// scene, so it keeps its component's own sizing; carry the enclosing expansion
+/// here when a nested instance has to fill.
+pub fn filled_axes(scene: &crate::Scene, id: NodeId) -> [bool; 2] {
+    let Some(node) = scene.get(id) else {
+        return [false; 2];
+    };
+    let Some(layout) = node
+        .parent
+        .and_then(|parent| scene.get(parent)?.data.as_group()?.auto_layout)
+        .filter(|layout| layout.mode != LayoutMode::Grid)
+    else {
+        return [false; 2];
+    };
+    let child = node.layout_child.filter(|_| layout.child_layout);
+    if child.is_some_and(|child| child.absolute) {
+        return [false; 2];
+    }
+    let grows = child.is_some_and(|child| child.grow > 0.0);
+    let stretches = child
+        .and_then(|child| child.align_self)
+        .unwrap_or(layout.counter_align)
+        == CounterAlign::Stretch;
+    if layout.mode == LayoutMode::Horizontal {
+        [grows, stretches]
+    } else {
+        [stretches, grows]
+    }
+}
+
+/// On an axis its parent sizes, a component keeps the size of its instance
+/// instead of hugging its own contents.
+fn fix_filled_root(nodes: &mut [crate::resolve::ExpandedNode], filled: [bool; 2]) {
+    if let Some(root) = nodes.iter_mut().find(|entry| entry.def_path.is_empty())
+        && let NodeData::Group(group) = &mut root.node.data
+        && let Some(layout) = &mut group.auto_layout
+    {
+        fix_axes(layout, filled);
+    }
+}
+
 /// Solve auto-layout over a whole instance expansion, from its root. A
 /// convenience for the consumers: wrap the `Vec`, solve from the root id, leave
-/// the laid-out clones in place. No-op if the expansion has no root.
-pub fn solve_expanded(nodes: &mut [crate::resolve::ExpandedNode], measure: &mut Measure) {
+/// the laid-out clones in place. No-op if the expansion has no root. `filled`
+/// are the instance's [`filled_axes`].
+pub fn solve_expanded(
+    nodes: &mut [crate::resolve::ExpandedNode],
+    filled: [bool; 2],
+    measure: &mut Measure,
+) {
+    fix_filled_root(nodes, filled);
     let mut tree = ExpandedTree::new(nodes);
     if let Some(root) = tree.root_id() {
         solve_auto_layout(&mut tree, root, measure);
@@ -172,6 +222,7 @@ pub fn solve_expanded(nodes: &mut [crate::resolve::ExpandedNode], measure: &mut 
 /// callers must discard them instead of publishing or caching an incomplete tree.
 pub fn solve_expanded_cancellable(
     nodes: &mut [crate::resolve::ExpandedNode],
+    filled: [bool; 2],
     measure: &mut Measure,
     should_cancel: &dyn Fn() -> bool,
 ) -> bool {
@@ -181,6 +232,7 @@ pub fn solve_expanded_cancellable(
         cancelled.set(stop);
         stop
     };
+    fix_filled_root(nodes, filled);
     let mut tree = ExpandedTree::with_cancellation(nodes, Some(&cancellation));
     if cancellation() {
         return false;
@@ -474,16 +526,21 @@ fn reflow_after_resize<T: LayoutTree>(
     let Some(mut al) = auto_layout_of(tree, id) else {
         return;
     };
-    // A grid's primary axis is its width, as for a horizontal stack.
-    let horizontal = al.mode != LayoutMode::Vertical;
-    if changed[usize::from(!horizontal)] {
-        al.primary_sizing = AxisSizing::Fixed;
-    }
-    if changed[usize::from(horizontal)] {
-        al.counter_sizing = AxisSizing::Fixed;
-    }
+    fix_axes(&mut al, changed);
     let children = tree.children(id);
     layout_auto(tree, id, &al, &children, measure);
+}
+
+/// Keep the current size on each of `axes`, width then height.
+fn fix_axes(al: &mut AutoLayout, axes: [bool; 2]) {
+    // A grid's primary axis is its width, as for a horizontal stack.
+    let horizontal = al.mode != LayoutMode::Vertical;
+    if axes[usize::from(!horizontal)] {
+        al.primary_sizing = AxisSizing::Fixed;
+    }
+    if axes[usize::from(horizontal)] {
+        al.counter_sizing = AxisSizing::Fixed;
+    }
 }
 
 /// Auto-width labels hug unwrapped glyphs; auto-height paragraphs keep their

@@ -52,6 +52,10 @@ pub(crate) const PARSE_CSS: &str = "parse.css";
 pub(crate) const PARSE_JSON: &str = "parse.json";
 /// A design's FNX source that does not parse.
 pub(crate) const PARSE_FNX: &str = "parse.fnx";
+/// A design's stylesheet that does not parse.
+pub(crate) const PARSE_FSS: &str = "parse.fss";
+/// A rule, or a whole stylesheet, that no layer takes its styles from.
+pub(crate) const STYLES_UNUSED: &str = "styles.unused";
 /// Auto-layout geometry omitted from the source could not be solved on load.
 pub const LOAD_OMITTED_GEOMETRY: &str = "load.omitted_geometry";
 /// Text renders in another font than the family it names, or a file in the
@@ -75,6 +79,7 @@ pub const DIAGNOSTIC_CODES: &[&str] = &[
     PARSE_CONFLICT_MARKER,
     PARSE_CSS,
     PARSE_FNX,
+    PARSE_FSS,
     PARSE_JSON,
     PARSE_SVG,
     RECORD_MISSING,
@@ -86,6 +91,7 @@ pub const DIAGNOSTIC_CODES: &[&str] = &[
     REF_MISSING_COMPONENT,
     REF_MISSING_TOKEN,
     SNAPSHOT_UNAVAILABLE,
+    STYLES_UNUSED,
     UNKNOWN_ATTRIBUTE,
 ];
 

@@ -80,6 +80,7 @@ fn baked_property_label(property: MotionProperty) -> &'static str {
             BoundProp::ImageFill { .. } => "image",
             BoundProp::Opacity => "opacity",
             BoundProp::Visible => "visibility",
+            BoundProp::Component => "component",
         },
         MotionProperty::PositionX | MotionProperty::PositionY => "position",
         MotionProperty::Rotation => "rotation",

@@ -145,6 +145,9 @@ pub enum VariableBindingProperty {
         #[serde(default)]
         index: u16,
     },
+    /// The component a nested instance shows; takes an `instance_swap`
+    /// component property, never a variable.
+    Component,
 }
 
 /// The flow direction of an auto-layout frame; `none` turns auto layout off
@@ -903,12 +906,16 @@ pub enum DesignOp {
         component: String,
         name: String,
     },
-    /// Expose a component property. Variant exposes the next unexposed set axis.
+    /// Expose a property of a component, or of every variant of a set. With
+    /// `layer`, it sets the text, visibility or component of the layer of that
+    /// name. Variant exposes the next unexposed set axis.
     CreateComponentProperty {
         component: String,
         kind: DesignComponentPropertyKind,
         #[serde(default)]
         name: Option<String>,
+        #[serde(default)]
+        layer: Option<String>,
     },
     /// Bind an exposed component property to a descendant's applicable field. Omit property to unbind.
     BindComponentProperty {
@@ -1025,6 +1032,13 @@ pub struct DesignSystemQuery {
     /// Exact collection id or unique collection name; omit for all collections.
     #[serde(default)]
     pub collection: Option<String>,
+    /// List only the components and variant sets that have all of these words,
+    /// in any case, in their name, their set's name or their page's name:
+    /// "darkest button accent", or of one of several alternatives: "brush | crop
+    /// | move". Each comes with its axes and the properties an instance can set. Find a part of a large kit with this instead of
+    /// paging or searching its files. Variables are left out.
+    #[serde(default)]
+    pub search: Option<String>,
     /// Starting offset for components, variant sets and filtered variables.
     #[serde(default)]
     pub offset: Option<usize>,
@@ -1157,7 +1171,7 @@ fn activity_active() -> bool {
 /// Design guidelines for agents driving the canvas — served by the MCP
 /// `get_guidelines` tool and condensed into the built-in agent's system
 /// prompt. Kept next to the op vocabulary so the two stay in step.
-pub const DESIGN_GUIDELINES: &str = r#"# Designing in Fanta
+pub const DESIGN_GUIDELINES: &str = r##"# Designing in Fanta
 
 Fanta is an agent-native design tool: the design is FNX source files plus
 JSON, and a live canvas at once. These guidelines apply whether you drive the
@@ -1170,7 +1184,9 @@ mode use canvas operations; source file mutation is unavailable.
 
 ## Safe source edits
 - Each page is one `page.fnx` and each component master one `master.fnx`, with an `.ids.json` id sidecar the editor keeps in sync; everything else is JSON. The web files (SVG, CSS, HTML) are an export written outside the project, never source.
-- FNX attributes contain strict JSON: double quote every object key, including nested keys (`style={{"size_px": 16, "weight": 400}}`). Read existing source and types first.
+- Write layout and style in FNX as plain attributes: `<Frame layout="column" gap={16} padding={24} background="$Theme/surface">`, `<Text content="Team" font_size={24} font_weight={600} color="#111827" />`, `width="fill"`, `border="1 $Theme/line"`. The project guide lists them.
+- Better, keep them out of the layers: `page.fss` beside `page.fnx` (`master.fss` for a component), imported with `import "./page.fss";`, styles layers by name: `.member-row { layout: row; gap: 12; border-bottom: 1 $Theme/line; }` applies to every layer named "Member row". An attribute on a layer wins over its rule.
+- What they cannot say is strict JSON: double quote every object key, including nested keys (`style={{"underline": true}}`). Read existing source and types first.
 - Add a node by writing a new element without an `id` in the design's `page.fnx` or `master.fnx`: the load gives it an id and the next save writes it. Keep every existing element's `id`.
 - Link an image, video or sound by its path in the project (`asset="images/photo.png"`); fonts are files in the project's `fonts/` folder.
 - Save complete documents with balanced tags and complete JSON values. Build large designs through small, complete frame/component edits so tool output limits cannot truncate the page.
@@ -1215,6 +1231,10 @@ mode use canvas operations; source file mutation is unavailable.
   `bind_variable` (`image_fill` takes an image variable), then
   reuse component instances. Source equivalents are `doc/variables.json`,
   `doc/active_modes.json` and component master FNX; preserve ids.
+- In a large kit, find components with `get_design_system` `search` (words of
+  the name, set or page) instead of reading files. It returns the properties an
+  instance can set. Set those (set_instance_property, or `prop_values` in FNX)
+  rather than overriding layers: the instance then stays a component in code.
 - Reusable component APIs include combine_variants, create_component_property,
   bind_component_property and set_instance_property. A component with
   variants is ONE variant set: name each master after its values
@@ -1303,7 +1323,7 @@ mode use canvas operations; source file mutation is unavailable.
 - Don't delete or rewrite what you have not read; page trees are large,
   `child_count` means there is more below, and `more_children` means there is
   more beside what you were given.
-"#;
+"##;
 
 // ---- MCP tool arguments -----------------------------------------------------
 //
@@ -1472,7 +1492,7 @@ pub fn narrowing_hint(listing: bool) -> &'static str {
 /// used in report_agent_activity so the user can follow each streamed step.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct BatchDesignArgs {
-    /// The ops to apply, in order.
+    #[schemars(schema_with = "design_ops_schema")]
     pub ops: Vec<DesignOp>,
     /// Undo-history label for the batch (e.g. "Add login card").
     #[serde(default)]
@@ -1481,6 +1501,116 @@ pub struct BatchDesignArgs {
     /// from report_agent_activity; action and location update per operation.
     #[serde(default)]
     pub activity: Option<AgentActivity>,
+}
+
+/// The ops as signatures. An agent pays for a tool's schema on every turn, and
+/// the JSON Schema of all the ops is more than twice as long; what it would
+/// refuse, parsing the ops refuses.
+fn design_ops_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut settings = schemars::generate::SchemaSettings::draft07();
+    settings.inline_subschemas = true;
+    let schema = settings.into_generator().into_root_schema_for::<DesignOp>();
+    let variants = schema
+        .get("oneOf")
+        .and_then(serde_json::Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut names = Vec::new();
+    let mut description =
+        "The ops to apply, in order. Each is an object: its `op` and these fields.".to_owned();
+    for variant in variants {
+        let name = &variant["properties"]["op"]["const"];
+        names.push(name.clone());
+        description.push_str(&format!(
+            "\n{} {}",
+            name.as_str().unwrap_or_default(),
+            type_signature(variant)
+        ));
+        if let Some(about) = variant["description"].as_str() {
+            description.push_str(&format!(" // {}", one_line(about)));
+        }
+    }
+    schemars::json_schema!({
+        "type": "array",
+        "description": description,
+        "items": {
+            "type": "object",
+            "properties": { "op": { "enum": names } },
+            "required": ["op"],
+        },
+    })
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A JSON Schema written the way TypeScript writes a type, without the `op`
+/// that tells the variants of [`DesignOp`] apart.
+fn type_signature(schema: &serde_json::Value) -> String {
+    use serde_json::Value;
+    let union = |parts: &mut dyn Iterator<Item = String>| {
+        let mut seen: Vec<String> = Vec::new();
+        for part in parts.filter(|part| part != "null") {
+            if !seen.contains(&part) {
+                seen.push(part);
+            }
+        }
+        seen.join("|")
+    };
+    if let Some(value) = schema.get("const") {
+        return value.to_string();
+    }
+    if let Some(values) = schema["enum"].as_array() {
+        return union(&mut values.iter().map(Value::to_string));
+    }
+    if let Some(parts) = schema["oneOf"].as_array().or(schema["anyOf"].as_array()) {
+        return union(&mut parts.iter().map(type_signature));
+    }
+    let types = match &schema["type"] {
+        Value::Array(types) => types.iter().filter_map(Value::as_str).collect(),
+        Value::String(name) => vec![name.as_str()],
+        _ => vec!["any"],
+    };
+    union(&mut types.into_iter().map(|name| match name {
+        "array" => {
+            let item = type_signature(&schema["items"]);
+            match (schema["minItems"].as_u64(), schema["maxItems"].as_u64()) {
+                (Some(least), Some(most)) if least == most => {
+                    format!("[{}]", vec![item; most as usize].join(", "))
+                }
+                _ if item.contains('|') => format!("({item})[]"),
+                _ => format!("{item}[]"),
+            }
+        }
+        "object" => {
+            let required = schema["required"].as_array();
+            let fields: Vec<String> = schema["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(name, _)| *name != "op")
+                .map(|(name, field)| {
+                    let optional = !required
+                        .is_some_and(|required| required.iter().any(|field| field == name));
+                    let about = field["description"]
+                        .as_str()
+                        .map(|about| format!(" /* {} */", one_line(about)))
+                        .unwrap_or_default();
+                    format!(
+                        "{name}{}: {}{about}",
+                        if optional { "?" } else { "" },
+                        type_signature(field)
+                    )
+                })
+                .collect();
+            if fields.is_empty() {
+                "object".to_owned()
+            } else {
+                format!("{{{}}}", fields.join(", "))
+            }
+        }
+        name => name.to_owned(),
+    }))
 }
 
 /// Render a PNG screenshot of the open design canvas: the active page by
@@ -1724,6 +1854,45 @@ mod tests {
                     .is_some_and(|description| !description.trim().is_empty())
             );
         }
+    }
+
+    #[test]
+    fn the_batch_schema_names_every_op_and_field_in_signatures() {
+        let schema = serde_json::to_value(schemars::schema_for!(BatchDesignArgs))
+            .expect("the schema serializes");
+        let ops = &schema["properties"]["ops"];
+        let text = ops["description"].as_str().expect("the signatures");
+        let full = serde_json::to_value(schemars::schema_for!(DesignOp)).expect("the ops");
+        let variants = full["oneOf"].as_array().expect("one schema per op");
+        assert_eq!(
+            ops["items"]["properties"]["op"]["enum"]
+                .as_array()
+                .map(Vec::len),
+            Some(variants.len())
+        );
+        for variant in variants {
+            let name = variant["properties"]["op"]["const"]
+                .as_str()
+                .expect("a name");
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&format!("{name} {{")))
+                .unwrap_or_else(|| panic!("{name} has no signature"));
+            for field in variant["properties"].as_object().expect("fields").keys() {
+                assert!(
+                    field == "op" || line.contains(field.as_str()),
+                    "{field}: {line}"
+                );
+            }
+        }
+        for expected in [
+            "create_node {node_type: \"rectangle\"|\"ellipse\"|\"text\"|\"frame\"",
+            ", parent?: string /* Id of the parent frame/group.",
+            "[number, number, number, number]",
+        ] {
+            assert!(text.contains(expected), "{expected} in {text}");
+        }
+        assert!(text.len() < 20_000, "{} characters", text.len());
     }
 
     /// Child pagination is additive: a caller that sends neither field asks

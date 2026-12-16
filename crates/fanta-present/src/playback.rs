@@ -1049,7 +1049,11 @@ impl PlaybackSession {
         );
         rank_occurrence_siblings(expanded.iter_mut().map(|entry| &mut entry.node));
         if instance.derived.is_empty() {
-            fanta_doc::solve_expanded(&mut expanded, &mut fanta_render::measure_text_node);
+            fanta_doc::solve_expanded(
+                &mut expanded,
+                fanta_doc::filled_axes(&self.doc.scene, identity),
+                &mut fanta_render::measure_text_node,
+            );
         }
         let Some(wrapper_occurrence) = occurrences.get(&identity).cloned() else {
             return;

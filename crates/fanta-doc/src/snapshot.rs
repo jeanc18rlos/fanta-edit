@@ -348,7 +348,7 @@ fn visit_scene_node(
         // Figma-derived instances already carry baked per-descendant layout; the
         // renderer only solves component masters that have no derived data.
         if inst.derived.is_empty() {
-            crate::layout::solve_expanded(&mut expanded, measure);
+            crate::layout::solve_expanded(&mut expanded, crate::filled_axes(scene, id), measure);
         }
         if let Some(component) = component {
             visit_expanded_root(
@@ -485,7 +485,7 @@ fn visit_expanded(
         let mut inner_expanded =
             expand_instance_with_context(scene, &doc.components, inner, &expansion_context);
         if inner.derived.is_empty() {
-            crate::layout::solve_expanded(&mut inner_expanded, measure);
+            crate::layout::solve_expanded(&mut inner_expanded, [false; 2], measure);
         }
         if let Some(inner_component) = inner_component {
             visit_expanded_root(

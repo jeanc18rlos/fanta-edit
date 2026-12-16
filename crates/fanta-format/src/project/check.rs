@@ -15,15 +15,17 @@ use serde_json::Value;
 
 use super::diagnostic::{
     DESIGN_UNAVAILABLE, ID_DUPLICATE, LOAD_FAILED, MANIFEST_FILE_MISSING, PARSE_CONFLICT_MARKER, PARSE_CSS,
-    PARSE_FNX, PARSE_JSON, PARSE_SVG, RECORD_NO_ELEMENT, REF_MISSING_ASSET, REF_MISSING_COMPONENT,
+    PARSE_FNX, PARSE_FSS, PARSE_JSON, PARSE_SVG, STYLES_UNUSED, RECORD_NO_ELEMENT, REF_MISSING_ASSET, REF_MISSING_COMPONENT,
     SourceDiagnostic, SourceSeverity,
 };
 use super::layout::{
-    ASSETS_DIR, COMPONENTS_DIR, DEF_JSON, DOC_DIR, FANTA_JSON, MASTER_FNX, PAGE_FNX, PAGES_DIR,
+    ASSETS_DIR, COMPONENTS_DIR, DEF_JSON, DOC_DIR, FANTA_JSON, MASTER_FNX, MASTER_FSS, PAGE_FNX,
+    PAGE_FSS, PAGES_DIR,
     ProjectManifest, STORAGE_WEB, json_key,
 };
 use super::read::{read_project_tree_with_source_identities, without_project_path};
-use super::tree_source::TreeSource;
+use super::session::diagnostics::unknown_attributes;
+use super::tree_source::{TreeSource, in_parallel, list_folders};
 use super::web::{DESIGN_CSS, asset_hrefs, web_project_files};
 use super::web_read::{first_attributes, holds_fnx_source};
 
@@ -44,17 +46,25 @@ pub fn check_project(dir: &Path) -> Result<Vec<SourceDiagnostic>> {
     let web = web_storage(dir);
     // Design SVG and FNX text by name, to say where a node's element is.
     let mut sources = BTreeMap::new();
-    for (name, path) in &files {
+    let checked = in_parallel(&files, |(name, path)| {
+        let mut found = Vec::new();
         // Assets and anything else that is not text have nothing to parse.
-        let Ok(text) = fs::read_to_string(path) else {
-            continue;
-        };
-        check_file(name, &text, &mut findings);
+        let text = fs::read_to_string(path).ok()?;
+        check_design_file(name, path, &text, &mut found);
         if name == ASSET_INDEX {
-            check_asset_index(dir, &text, &mut findings);
+            check_asset_index(dir, &text, &mut found);
         }
-        if name.ends_with(".svg") || name.ends_with(".fnx") {
-            sources.insert(name.clone(), text);
+        let source = name.ends_with(".svg") || name.ends_with(".fnx");
+        Some((found, source.then_some(text)))
+    });
+    for ((name, _), (found, source)) in files
+        .iter()
+        .zip(checked)
+        .filter_map(|(file, checked)| Some((file, checked?)))
+    {
+        findings.extend(found);
+        if let Some(source) = source {
+            sources.insert(name.clone(), source);
         }
     }
     check_design_records(dir, &files, web, &mut findings);
@@ -120,8 +130,8 @@ pub fn findings_json(findings: &[SourceDiagnostic]) -> Result<String> {
 /// with the findings that say why (spec 0009 R11). The collecting load leaves
 /// these designs out; it uses this pass so the editor and `fanta-check` agree
 /// on what "does not parse" means.
-// shortcut: reads every design file a second time on open; fold into the
-// loader's own parse if open time on large projects shows it.
+// shortcut: reads every design file a second time on open, on every core; fold
+// into the loader's own parse if that still shows in the time a project opens.
 pub(crate) fn unparsable_designs(dir: &Path) -> Result<(BTreeSet<PathBuf>, Vec<SourceDiagnostic>)> {
     let mut unavailable = BTreeSet::new();
     let mut findings = Vec::new();
@@ -144,15 +154,16 @@ pub(crate) fn unparsable_designs(dir: &Path) -> Result<(BTreeSet<PathBuf>, Vec<S
             findings.push(design_unavailable(&design_name));
         }
     }
-    for (name, path) in files {
-        if !(name.starts_with(PAGES_DIR) || name.starts_with(COMPONENTS_DIR)) {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
+    let checked = in_parallel(&files, |(name, path)| {
         let mut found = Vec::new();
-        check_file(&name, &text, &mut found);
+        if (name.starts_with(PAGES_DIR) || name.starts_with(COMPONENTS_DIR))
+            && let Ok(text) = fs::read_to_string(path)
+        {
+            check_design_file(name, path, &text, &mut found);
+        }
+        found
+    });
+    for ((name, path), mut found) in files.into_iter().zip(checked) {
         // The loader refuses FNX source that repeats an explicit id; it reads
         // past a repeated SVG id.
         found.retain(|finding| {
@@ -168,7 +179,7 @@ pub(crate) fn unparsable_designs(dir: &Path) -> Result<(BTreeSet<PathBuf>, Vec<S
         // and CSS only in web storage. A source the loader finds is read
         // whatever the storage, and FNX source is read alone.
         let needed = || match file {
-            "page.json" | "def.json" | PAGE_FNX | MASTER_FNX => true,
+            "page.json" | "def.json" | PAGE_FNX | MASTER_FNX | PAGE_FSS | MASTER_FSS => true,
             "nodes.json" => !holds_fnx_source(&TreeSource::Dir, design),
             "page.svg" | "page.css" | "master.svg" | "master.css" => {
                 web && !holds_fnx_source(&TreeSource::Dir, design)
@@ -216,23 +227,27 @@ fn source_files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
             found.insert(name.to_owned(), path);
         }
     }
-    for root in [DOC_DIR, PAGES_DIR, COMPONENTS_DIR, ASSETS_DIR] {
-        let mut pending = vec![dir.join(root)];
-        while let Some(folder) = pending.pop() {
-            let entries = match fs::read_dir(&folder) {
+    let mut pending = [DOC_DIR, PAGES_DIR, COMPONENTS_DIR, ASSETS_DIR]
+        .map(|root| dir.join(root))
+        .to_vec();
+    while !pending.is_empty() {
+        let mut folders = Vec::new();
+        for entries in list_folders(&pending) {
+            let entries = match entries {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };
             for entry in entries {
-                let path = entry?.path();
-                if path.is_dir() {
-                    pending.push(path);
+                let path = entry.path();
+                let kind = entry.file_type()?;
+                if kind.is_dir() || (kind.is_symlink() && path.is_dir()) {
+                    folders.push(path);
                     continue;
                 }
                 let checked = matches!(
                     path.extension().and_then(|extension| extension.to_str()),
-                    Some("json" | "svg" | "css" | "fnx")
+                    Some("json" | "svg" | "css" | "fnx" | "fss")
                 ) && path.file_name().is_some_and(|file| file != "map.json");
                 if checked && let Ok(relative) = path.strip_prefix(dir) {
                     let name = relative.to_string_lossy().replace('\\', "/");
@@ -240,8 +255,71 @@ fn source_files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
                 }
             }
         }
+        pending = folders;
     }
     Ok(found.into_iter().collect())
+}
+
+/// [`check_file`], with a source's stylesheet joined to it as the loader does.
+/// The stylesheet's own problems are its own findings.
+fn check_design_file(
+    name: &str,
+    path: &Path,
+    text: &str,
+    findings: &mut Vec<SourceDiagnostic>,
+) {
+    if !name.ends_with(".fnx") || conflict_marker(text).is_some() {
+        return check_file(name, text, findings);
+    }
+    let read = |path: &Path| fs::read_to_string(path);
+    match super::styles::joined(path, text.to_owned(), read) {
+        Ok(joined) => {
+            check_file(name, &joined, findings);
+            let styles_path = path.with_extension("fss");
+            if let Some((file, styles)) = styles_path
+                .file_name()
+                .and_then(|file| file.to_str())
+                .zip(fs::read_to_string(&styles_path).ok())
+            {
+                let styles_name = name.replace(".fnx", ".fss");
+                if !fanta_fnx::imports_styles(text, file) {
+                    findings.push(
+                        SourceDiagnostic::warning(
+                            STYLES_UNUSED,
+                            format!(
+                                "{styles_name}: no layer has its styles, because {name} does not import it: add `import \"./{file}\";`"
+                            ),
+                        )
+                        .in_file(&styles_name),
+                    );
+                } else if let Ok(unused) = fanta_fnx::unused_classes(text, &styles) {
+                    findings.extend(unused.into_iter().map(|(class, offset)| {
+                        SourceDiagnostic::warning(
+                            STYLES_UNUSED,
+                            format!("{styles_name}: no layer is named for `.{class}`"),
+                        )
+                        .in_file(&styles_name)
+                        .at_offset(&styles, offset)
+                    }));
+                }
+            }
+        }
+        // The stylesheet is there and does not parse: its own finding says so.
+        Err(_) if path.with_extension("fss").is_file() => {
+            if let Err(error) = fanta_fnx::parse_doc(text)
+                && error.position().is_some()
+            {
+                check_file(name, text, findings);
+            }
+        }
+        Err(_) => findings.push(
+            SourceDiagnostic::error(
+                PARSE_FNX,
+                format!("{name}: it imports a stylesheet that is not in its folder"),
+            )
+            .in_file(name),
+        ),
+    }
 }
 
 fn check_file(name: &str, text: &str, findings: &mut Vec<SourceDiagnostic>) {
@@ -268,6 +346,18 @@ fn check_file(name: &str, text: &str, findings: &mut Vec<SourceDiagnostic>) {
         check_svg(name, text, findings);
     } else if name.ends_with(".fnx") {
         check_fnx(name, text, findings);
+    } else if name.ends_with(".fss") {
+        if let Err(error) = fanta_fnx::check_styles(text) {
+            let finding = SourceDiagnostic::error(
+                PARSE_FSS,
+                format!("{name}: its design is not loaded until this is repaired: {error}"),
+            )
+            .in_file(name);
+            findings.push(match error.position() {
+                Some((line, column)) => finding.at(line, column),
+                None => finding,
+            });
+        }
     } else if name.ends_with(".css")
         && let Some((offset, problem)) = css_problem(text)
     {
@@ -367,6 +457,7 @@ fn check_fnx(name: &str, text: &str, findings: &mut Vec<SourceDiagnostic>) {
         pending.extend(&element.children);
     }
     duplicate_ids(name, text, seen, findings);
+    findings.extend(unknown_attributes(name, text, &root));
 }
 
 /// An `id.duplicate` error for each id counted more than once, at its second
@@ -464,6 +555,7 @@ fn check_design_records(
     web: bool,
     findings: &mut Vec<SourceDiagnostic>,
 ) {
+    let names: BTreeSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
     for (name, _) in files {
         let (folder, source) = if let Some(folder) = name.strip_suffix("/page.json") {
             (folder, PAGE_FNX)
@@ -475,7 +567,8 @@ fn check_design_records(
         let nodes_json = format!("{folder}/{NODES_JSON}");
         // Either storage reads an FNX source, `nodes.json` or, in the oldest
         // layout, a `nodes` folder, whichever the design has.
-        let held = files.iter().any(|(other, _)| *other == nodes_json)
+        let held = names.contains(nodes_json.as_str())
+            || names.contains(format!("{folder}/{source}").as_str())
             || fs::read_dir(dir.join(folder)).is_ok_and(|entries| {
                 entries.flatten().any(|entry| {
                     let path = entry.path();
@@ -794,6 +887,37 @@ mod tests {
             vec![(ID_DUPLICATE, Some(3))]
         );
         assert_eq!(codes("a.fnx", "<Frame id=\"a\">\n  <Text />\n</Frame>\n"), vec![]);
+    }
+
+    #[test]
+    fn attributes_that_do_nothing_are_warned_about_once_with_the_right_name() {
+        let mut findings = Vec::new();
+        check_fnx(
+            "page.fnx",
+            r##"export default function P() {
+  return (
+    <Frame name="P" layout="row" direction="column" paddin={8}>
+      <Text content="a" size={14} />
+      <Text content="b" size={14} />
+      <Rect width={10} height={10} background="#111827" meta={{"size": 1}} />
+    </Frame>
+  );
+}
+"##,
+            &mut findings,
+        );
+        let messages: Vec<_> = findings.iter().map(|finding| finding.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "page.fnx: `direction` on <Frame> does nothing; did you mean `layout`?",
+                "page.fnx: `paddin` on <Frame> does nothing; did you mean `padding`?",
+                "page.fnx: `size` on <Text> does nothing (2 times); did you mean `font_size`?",
+                "page.fnx: `background` on a shape does nothing; did you mean `fill`?",
+            ]
+        );
+        assert!(findings.iter().all(|finding| finding.severity == SourceSeverity::Warning));
+        assert_eq!(findings[2].line, Some(4));
     }
 
     #[test]

@@ -26,12 +26,10 @@ fn fidelity_spectrum_mask_count() {
     );
 }
 
-/// Fixture-gated: the Spectrum file's component masters expose instance-settable
-/// properties (`componentPropDefs`), and instances assign them. Before the prop
-/// schema was imported, `component_props`/`instances_with_prop_values` were both
-/// 0 (the schema was dropped). This guards the import: ≥1 prop parsed and a
-/// substantial number of instances carry typed `prop_values`. Skips cleanly
-/// without the fixture.
+/// Fixture-gated: the Spectrum file's variant sets and the properties its
+/// instances can set (`componentPropDefs`). A count above zero is not enough to
+/// guard them: 13 components without a set kept theirs while the 8,039 variants
+/// lost both. Skips cleanly without the fixture.
 #[test]
 fn fidelity_component_prop_schema_imported() {
     let Ok(path) = std::env::var("FANTA_FIG_FIXTURE") else {
@@ -40,18 +38,38 @@ fn fidelity_component_prop_schema_imported() {
     };
     let bytes = std::fs::read(&path).expect("read fixture .fig");
     let fig = read_fig(&bytes).expect("real .fig must parse");
-    let (_doc, report, _assets) = fig_to_doc(&fig).expect("map .fig to doc");
-    assert!(
-        report.component_props > 0,
-        "the Spectrum fixture exposes component properties (got {})",
-        report.component_props
+    let (doc, report, _assets) = fig_to_doc(&fig).expect("map .fig to doc");
+    assert_eq!(report.component_sets, 462, "Spectrum variant sets");
+    assert_eq!(
+        doc.components
+            .sets
+            .values()
+            .map(|set| set.members.len())
+            .sum::<usize>(),
+        8_039,
+        "Spectrum variants"
     );
+    assert_eq!(report.component_props, 19_464, "properties on all variants");
     assert!(
-        report.instances_with_prop_values > 100,
-        "many instances should carry typed prop_values from their assignments \
-         (got {})",
+        report.instances_with_prop_values > 6_000,
+        "the instances' own choices (got {})",
         report.instances_with_prop_values
     );
+
+    let button = doc
+        .components
+        .sets
+        .values()
+        .find(|set| set.name == "Button - Desktop - Darkest")
+        .and_then(|set| doc.components.def(set.default_variant))
+        .expect("the darkest button");
+    let mut shown: Vec<_> = button
+        .props
+        .iter()
+        .map(|prop| (prop.name.as_str(), prop.bindings.len()))
+        .collect();
+    shown.sort_unstable();
+    assert_eq!(shown, [("Icon", 1), ("Label", 1)]);
 }
 
 /// Frame-border fidelity counters: how many FRAME/SECTION-style groups gained a

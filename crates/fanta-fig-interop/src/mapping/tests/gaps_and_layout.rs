@@ -587,6 +587,34 @@ fn imports_horizontal_auto_layout_frame_with_padding_align_sizing() {
     assert_eq!(report.auto_layout_primary_hug, 0);
 }
 
+/// Figma leaves a default out of the file, and the default hugs along the flow
+/// and is fixed across it: Spectrum's buttons state neither, and grow with
+/// their label.
+#[test]
+fn auto_layout_sizing_left_out_of_the_file_hugs_along_the_flow() {
+    use fanta_doc::node::AxisSizing;
+    let fig = doc_from(vec![o(
+        "NodeChange",
+        vec![
+            ("guid", guid(0, 1)),
+            ("type", KiwiValue::Enum("FRAME".into())),
+            ("name", KiwiValue::String("Button".to_owned())),
+            ("size", vector(58.0, 32.0)),
+            ("stackMode", KiwiValue::Enum("HORIZONTAL".into())),
+        ],
+    )]);
+    let (doc, report, _) = fig_to_doc(&fig).unwrap();
+    let layout = group_named(&doc, "Button").auto_layout.expect("AutoLayout");
+    assert_eq!(layout.primary_sizing, AxisSizing::Hug);
+    assert_eq!(layout.counter_sizing, AxisSizing::Fixed);
+    assert_eq!(report.auto_layout_primary_hug, 1);
+    assert_eq!(
+        group_named(&doc, "Button").clip_size,
+        Some([58.0, 32.0]),
+        "the stored size stands until something changes"
+    );
+}
+
 #[test]
 fn nan_counter_spacing_imports_as_auto_gap() {
     // Figma encodes a wrap frame's "Auto" counter gap as a literal NaN

@@ -321,15 +321,7 @@ pub fn geometry_operations(document: &Doc, roots: &BTreeSet<NodeId>) -> Vec<Oper
                 node.data = NodeData::Text(text);
             }
         }
-        fanta_doc::solve_auto_layout_scoped(
-            &mut solved,
-            root,
-            roots,
-            #[cfg(feature = "render")]
-            &mut fanta_render::measure_text_node,
-            #[cfg(not(feature = "render"))]
-            &mut approximate_measure_text_node,
-        );
+        fanta_doc::solve_auto_layout_scoped(&mut solved, root, roots, &mut measure_text);
         for id in ids {
             let (Some(original), Some(solved)) = (document.scene.get(id), solved.get(id)) else {
                 continue;
@@ -396,10 +388,74 @@ pub fn apply_without_history(
 /// document's pending list once solved.
 pub fn solve_pending(document: &mut Doc) -> Result<BTreeSet<NodeId>> {
     let roots = pending_roots(document);
-    let operations = geometry_operations(document, &roots);
-    let changed = apply_without_history(document, operations)?;
+    let mut changed = BTreeSet::new();
+    // Twice, because the width a parent gives an instance can wrap its text and
+    // so change its height.
+    for _ in 0..2 {
+        let operations = pending_instance_sizes(document);
+        changed.extend(apply_without_history(document, operations)?);
+        let operations = geometry_operations(document, &roots);
+        changed.extend(apply_without_history(document, operations)?);
+    }
     document.pending_layout.clear();
     Ok(changed)
+}
+
+/// Give each pending instance the box its component takes with the instance's
+/// own content, as the renderer lays it out, in place of the size its source
+/// states or a placeholder.
+fn pending_instance_sizes(document: &Doc) -> Vec<Operation> {
+    let mut operations = Vec::new();
+    for id in &document.pending_layout {
+        let Some(node) = document.scene.get(*id) else {
+            continue;
+        };
+        let NodeData::Instance(instance) = &node.data else {
+            continue;
+        };
+        if !instance.derived.is_empty() {
+            continue;
+        }
+        let mut expanded = fanta_doc::expand_instance_with_context(
+            &document.scene,
+            &document.components,
+            instance,
+            &fanta_doc::InstanceExpansionContext::new(
+                &document.variables,
+                &document.active_modes,
+                *id,
+            ),
+        );
+        fanta_doc::solve_expanded(
+            &mut expanded,
+            fanta_doc::filled_axes(&document.scene, *id),
+            &mut measure_text,
+        );
+        let size = expanded
+            .iter()
+            .find(|entry| entry.def_path.is_empty())
+            .and_then(|root| root.node.data.as_group())
+            .and_then(|root| root.clip_size.or(root.local_size));
+        if let Some([width, height]) = size
+            && [width, height] != instance.local_size
+        {
+            let mut data = node.data.clone();
+            data.set_local_size(width, height);
+            operations.push(Operation::ReplaceData {
+                id: *id,
+                old: Box::new(node.data.clone()),
+                new: Box::new(data),
+            });
+        }
+    }
+    operations
+}
+
+fn measure_text(text: &fanta_doc::TextNode) -> (f64, f64) {
+    #[cfg(feature = "render")]
+    return fanta_render::measure_text_node(text);
+    #[cfg(not(feature = "render"))]
+    return approximate_measure_text_node(text);
 }
 
 /// Solve the layout islands whose inputs changed since `state` last caught up,
