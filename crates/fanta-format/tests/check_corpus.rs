@@ -1433,7 +1433,7 @@ fn linked_files_that_are_not_media_are_never_loaded() {
                 .flat_map(u16::to_le_bytes),
         )
         .collect();
-    let secrets: [(&str, &[u8]); 3] = [
+    let planted: [(&str, &[u8]); 3] = [
         (".env", &wide),
         (".env.example", b"API_KEY=never loaded\n"),
         (
@@ -1467,7 +1467,7 @@ fn linked_files_that_are_not_media_are_never_loaded() {
     fs::create_dir_all(root.join(".git")).unwrap();
     fs::create_dir_all(root.join(".hidden")).unwrap();
     fs::write(root.join(".hidden/photo.png"), &photo).unwrap();
-    for (path, bytes) in secrets {
+    for (path, bytes) in planted {
         fs::write(root.join(path), bytes).unwrap();
     }
     for (_, element, _) in links {
@@ -1480,7 +1480,7 @@ fn linked_files_that_are_not_media_are_never_loaded() {
 
     let (doc, assets, session) =
         fanta_format::WorkspaceSession::open_project_document(&root).unwrap();
-    for (path, bytes) in secrets {
+    for (path, bytes) in planted {
         assert!(
             !assets.values().any(|loaded| loaded == bytes),
             "{path} is loaded as an asset"
@@ -1523,7 +1523,7 @@ fn linked_files_that_are_not_media_are_never_loaded() {
             "{path}: {source}"
         );
     }
-    for (path, bytes) in secrets {
+    for (path, bytes) in planted {
         assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
     }
     assert!(source.contains("asset=\".hidden/photo.png\""), "{source}");
@@ -1546,9 +1546,9 @@ fn linked_files_that_are_not_media_are_never_loaded() {
     for copy in [&saved_as, &web] {
         let written = files_in(copy);
         for (file, bytes) in &written {
-            for (path, secret) in secrets {
+            for (path, content) in planted {
                 assert!(
-                    !bytes.windows(secret.len()).any(|window| window == secret),
+                    !bytes.windows(content.len()).any(|window| window == content),
                     "{} holds {path}",
                     file.display()
                 );

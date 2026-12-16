@@ -110,12 +110,12 @@ fn a_protected_export_holds_no_password_and_keeps_the_hosting_files_outside_publ
 
     let written = files(output.path())?;
     for (path, bytes) in &written {
-        for secret in [SENTINEL, SENTINEL_BASE64] {
+        for (form, value) in [("as typed", SENTINEL), ("in Base64", SENTINEL_BASE64)] {
             assert!(
                 !bytes
-                    .windows(secret.len())
-                    .any(|window| window == secret.as_bytes()),
-                "{} contains {secret}",
+                    .windows(value.len())
+                    .any(|window| window == value.as_bytes()),
+                "{} holds the password {form}",
                 path.display()
             );
         }

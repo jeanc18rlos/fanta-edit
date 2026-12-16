@@ -1767,7 +1767,7 @@ mod tests {
         };
         let wide = utf16("API_KEY=never published\r\n");
         let wide_local = utf16("API_KEY=never published from here\r\n");
-        let secrets: [(&str, &[u8], fanta_doc::ProjectAssetKind); 4] = [
+        let planted: [(&str, &[u8], fanta_doc::ProjectAssetKind); 4] = [
             (".env", &wide, fanta_doc::ProjectAssetKind::Image),
             (
                 ".env.local",
@@ -1799,7 +1799,7 @@ mod tests {
         screen.name = "Screen".into();
         screen.parent = Some(home);
         let screen = document.scene.insert(screen)?;
-        for (path, bytes, kind) in secrets.into_iter().chain([photo]) {
+        for (path, bytes, kind) in planted.into_iter().chain([photo]) {
             let asset = fanta_format::asset_id_for_bytes(bytes);
             let mut media = CanvasNode::new(match kind {
                 fanta_doc::ProjectAssetKind::Audio => NodeData::Audio(fanta_doc::AudioNode {
@@ -1831,7 +1831,7 @@ mod tests {
             );
         }
         let source = project(&document)?;
-        for (path, bytes, _) in secrets.into_iter().chain([photo]) {
+        for (path, bytes, _) in planted.into_iter().chain([photo]) {
             let file = source.path().join(path);
             std::fs::create_dir_all(file.parent().ok_or("a linked file has a folder")?)?;
             std::fs::write(file, bytes)?;
@@ -1861,9 +1861,9 @@ mod tests {
 
         let exported = files(output.path())?;
         for (path, bytes) in &exported {
-            for (linked, secret, _) in secrets {
+            for (linked, content, _) in planted {
                 assert!(
-                    !bytes.windows(secret.len()).any(|window| window == secret),
+                    !bytes.windows(content.len()).any(|window| window == content),
                     "{} publishes {linked}",
                     path.display()
                 );
